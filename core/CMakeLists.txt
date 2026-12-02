@@ -1,0 +1,20 @@
+# spatial_core: the acoustic simulation library.
+# It must not depend on JUCE; only the C++20 standard library is allowed
+# (CLAUDE.md, docs/architecture.md). The core-only preset builds it without
+# downloading JUCE to check this.
+
+add_library(spatial_core STATIC
+    src/Version.cpp)
+add_library(spatial::core ALIAS spatial_core)
+
+target_include_directories(spatial_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_compile_features(spatial_core PUBLIC cxx_std_20)
+target_compile_definitions(spatial_core PRIVATE
+    SPATIAL_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    SPATIAL_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    SPATIAL_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+    SPATIAL_VERSION_STRING="${PROJECT_VERSION}")
+set_target_properties(spatial_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+spatial_enable_strict_warnings(spatial_core)

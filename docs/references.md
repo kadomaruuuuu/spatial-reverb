@@ -1,6 +1,6 @@
 # 参考資料と出典
 
-状態: Step 0 時点。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
+状態: Step 1 時点（3 節の依存を Step 1 で確かめた）。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
 
 ## 1. 音響モデル
 
@@ -43,10 +43,25 @@ Step 0 では材質の数値を決めていない。Step 2 で、次の候補か
 
 | 依存 | 版 | ライセンス | 確認の方法 |
 |---|---|---|---|
-| JUCE | 9.0.6（タグ `9.0.6`） | AGPLv3 と商用ライセンス（JUCE 9 EULA）の二者択一 | リポジトリの `LICENSE.md` と https://juce.com/legal/juce-9-licence/ 、https://juce.com/get-juce/ を読んだ |
-| VST3 SDK | JUCE に同梱の版（Step 1 で `JUCE.spdx.json` を確認） | Steinberg のリポジトリ（`steinbergmedia/vst3sdk`）の master の `LICENSE.txt` は MIT License | `LICENSE.txt` を読んだ。JUCE 同梱版のライセンス表記と、「VST」の商標・ロゴの使用条件は未確認 |
-| Catch2 | v3.16.1 | BSL-1.0（未確認。Step 1 でリポジトリの `LICENSE.txt` を確認） | 版はタグの一覧で確認 |
-| pluginval | v1.0.4（最新は v2.0.0-beta3 だがベータ） | GPLv3（未確認。Step 1 で確認）。検証に使うだけで、製品にはリンクしない | 版はタグの一覧で確認 |
+| JUCE | 9.0.6（タグ `9.0.6`、コミット `654bdbc7a9db0dae90849b44abe91f339e9f0768`） | AGPLv3 と商用ライセンス（JUCE 9 EULA）の二者択一 | リポジトリの `LICENSE.md` と https://juce.com/legal/juce-9-licence/ 、https://juce.com/get-juce/ を読んだ |
+| VST3 SDK | 3.8.0（JUCE 9.0.6 に同梱） | MIT License | Step 1 で JUCE 9.0.6 の `JUCE.spdx.json` を読んだ（`VST3 SDK`、版 3.8.0、licenseConcluded と licenseDeclared がともに MIT）。Steinberg のリポジトリの master の `LICENSE.txt` も MIT。「VST」の商標・ロゴの使用条件は未確認（配布しないので、配布を決めるときに確認する） |
+| Catch2 | v3.16.1（タグ `v3.16.1`、コミット `08092139210881f01a34e60c5f2fd6afa0ea4024`） | BSL-1.0 | Step 1 で取得したアーカイブの `LICENSE.txt` を読んだ。テストの実行ファイルにだけリンクする |
+| pluginval | v1.0.4（タグ `v1.0.4`、コミット `ed19c2c16b57a6d94db391bea3ef4a80b769d5bf`。最新は v2.0.0-beta3 だがベータ） | GPL-3.0 | Step 1 で GitHub のライセンス情報（API が返す SPDX 識別子）を確認した。`LICENSE` の本文は読んでいない。検証に使うだけで、製品にはリンクしない |
+| actions/checkout | v7.0.1（コミット `3d3c42e5aac5ba805825da76410c181273ba90b1` で固定） | MIT | GitHub のライセンス情報で確認した。CI だけで使う |
+| libX11 | 1.8.14（OS のパッケージ。版はこのリポジトリでは固定しない） | MIT AND X11 | パッケージの表示と `/usr/share/licenses/libx11/COPYING` で確認した。Linux のテストのプログラムだけがリンクし、ウィンドウが表示されたかを X サーバーに問い合わせる。JUCE も実行時に読み込む |
+| Xvfb、xvfb-run | xorg-server-xvfb 21.1.25（CI のランナーの OS のパッケージ。2026-12-02 に導入。版はこのリポジトリでは固定しない） | Xvfb は MIT、xvfb-run は GPL-2.0-only | パッケージの表示（MIT と GPL-2.0-only）と、`/usr/share/licenses/xorg-server-xvfb/COPYING`、`/usr/bin/xvfb-run` の冒頭の著作権表示で確認した。CI と手元でテストを動かす道具で、製品にはリンクしない |
+
+### 依存の固定と取得（Step 1）
+
+| ファイル | 取得元 | SHA-256 |
+|---|---|---|
+| `JUCE-9.0.6.tar.gz` | https://github.com/juce-framework/JUCE/archive/refs/tags/9.0.6.tar.gz | `103e6c9d5f17f19bc7b5485a890573609d326513aad4db6b045181f4936ef424` |
+| `Catch2-3.16.1.tar.gz` | https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz | `d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d` |
+| `pluginval-1.0.4-Linux.zip` | https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip | `c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352` |
+
+- JUCE と Catch2 は `cmake/SpatialDependencies.cmake` が、pluginval は `scripts/run-pluginval.sh` が取得する。SHA-256 が合わなければ止まる。
+- JUCE と Catch2 のアーカイブは、GitHub がタグから作るものである。GitHub が作り方を変えるとハッシュが変わることがあり、そのときは取得が失敗して止まる（別の中身を黙って使うことはない）。中身がタグのコミットと同じことを確かめてから、ハッシュを更新する。
+- ビルドの道具の版（開発機と CI のランナーで共通）: CMake 4.4.4、Ninja 1.13.2、GCC 16.2.1、Clang 23.1.3。
 
 ### JUCE 9 のライセンスの要点
 

@@ -1,6 +1,6 @@
 # テスト戦略
 
-状態: Step 0 設計案（レビュー待ち）。
+状態: Step 0 で承認された設計（2026-12-02）。Step 1 でテストの骨組みと CI を整えた（2 節の後半と 7 節）。
 
 ## 1. 方針
 
@@ -18,6 +18,33 @@
 | DSP とプラグイン | `tests/plugin/` | 毎回の CI | 1、6、9 |
 | パフォーマンス | `tests/bench/` | 手動と、リリース前 | 4、5、6、10 |
 | プラグイン検証（pluginval） | CI のジョブ | 毎回の CI（Step 1 から） | 1、10 |
+
+CI（`.github/workflows/ci.yml`）は組織の自前のランナーで、毎回 Linux の 5 構成をビルドしてテストする。警告はエラーとして扱う。Windows と macOS の CI はない（known-limitations.md 4 節）。
+
+| 構成 | 内容 |
+|---|---|
+| `core-only` | JUCE なしで `spatial_core` とそのテストだけ。core が JUCE に依存していないことを確かめる |
+| `release` | すべてのテスト、pluginval（strictness 5）、手元のソースの確認（`scripts/check-local-sources.sh`） |
+| `asan` | AddressSanitizer＋UndefinedBehaviorSanitizer（GCC） |
+| `tsan` | ThreadSanitizer（GCC） |
+| `rtsan` | Clang の RealtimeSanitizer。`spatial::test::runAsAudioThread` に包んだ呼び出しの中で、メモリの確保やブロックするロックが起きると失敗する。わざとメモリを確保して止められることを期待するテストで、検査が働いていることも確かめる |
+
+ウィンドウを開くテスト（`[gui]` タグ）は、JUCE の判断だけでは成功にしない。テストが自分で X サーバーに接続し、表示する前と隠したあとはウィンドウが表示状態（`IsViewable`）でないこと、表示したあとは表示状態になること、JUCE がエディタを描いたことを確かめる。`DISPLAY` がないとスキップになり、`DISPLAY` があるのに接続できないと失敗になる。環境変数 `SPATIAL_REQUIRE_DISPLAY=1` のときは、`DISPLAY` がないときも失敗になる。
+
+CI では、テストを Xvfb（ウィンドウマネージャーのない仮想の X サーバー）の上で `xvfb-run` から動かし、`SPATIAL_REQUIRE_DISPLAY=1` にしている。仮想の画面が用意されていなければ、GUI のテストはスキップでなく失敗になる。ウィンドウマネージャーのある実際のデスクトップでの確認は、開発機（Hyprland 上の XWayland）で行い、結果を Step の報告に書く。
+
+テストの実行中に JUCE のアサーション（`jassert`）が 1 回でも出たら、Catch2 の判定が成功でも、テストのプログラムは失敗で終わる。テストのビルドは `JUCE_LOG_ASSERTIONS=1` で、Release でもアサーションが有効になる。
+
+テストの仕組みそのものも、次で確かめる。
+
+| テスト | 確かめること |
+|---|---|
+| `plugin self-test: a JUCE assertion fails the test program` | わざと出したアサーションで、テストのプログラムが失敗で終わる |
+| `plugin self-test: the window test fails when DISPLAY cannot be reached` | 接続できない `DISPLAY` で、ウィンドウのテストが失敗する |
+| `plugin self-test: without DISPLAY the window test fails when a display is required` | `SPATIAL_REQUIRE_DISPLAY=1` で `DISPLAY` がないと、ウィンドウのテストが失敗する |
+| `rtsan: an allocation on the audio thread is detected`（`rtsan` だけ） | RealtimeSanitizer が報告を出して止める |
+| `asan: a memory leak is detected`（`asan` だけ） | LeakSanitizer がリークを報告する。ptrace が使えない環境ではリークの検査が動かず、このテストが失敗する |
+| `scripts/check-local-sources.sh`（CI の `release`） | `FETCHCONTENT_SOURCE_DIR_<名前>` で手元のソースを指定すると、ダウンロードせずに構成できる。通信を遮断し、空のダウンロード置き場で確かめる。遮断した状態で、指定なしの構成が失敗することも確かめる |
 
 ## 3. 物理演算テスト
 
@@ -93,7 +120,7 @@ CI のマシンは性能が一定でないので、CI ではパフォーマン�
 
 ## 7. プラグイン検証
 
-- pluginval（安定版 v1.0.4 を固定。v2 はベータのため採用しない）を CI で strictness 5、リリース前に 10 で実行する。
+- pluginval（安定版 v1.0.4 を固定。v2 はベータのため採用しない）を CI で strictness 5、リリース前に 10 で実行する。実行には `scripts/run-pluginval.sh` を使う。CI では Xvfb の仮想の画面の上で、GUI のテストも含めて実行する。`DISPLAY` がないと `--skip-gui-tests` が付き、エディタを開くテストなど 4 項目が省かれる。`DISPLAY` があるのに X サーバーに接続できないとき、および `SPATIAL_REQUIRE_DISPLAY=1` で `DISPLAY` がないときは、スクリプトが止まる。
 - 実際の DAW での確認は手作業で行い、確認した DAW、バージョン、OS、確認した操作を記録する。開発機で使える候補: REAPER、Ableton Live（Wine 上。Linux 版 VST3 の読み込みには使えない）、自作ホスト。
 
 ## 8. 人の耳での評価が必要な項目
