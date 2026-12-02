@@ -51,7 +51,7 @@ spatial-reverb/
 | `RoomModel` | 部屋の形と各面の材質。レイとの交差判定。体積、表面積 | レイ → 衝突点、面、法線 |
 | `AcousticSource` | 音源の位置（向きは将来の指向性のために持つ） | — |
 | `AcousticListener` | 聴取者の位置と向き（向きは `Orientation`、ヨー角とピッチ角）。到達方向 → 左右の重み（Step 5） | — |
-| `Medium` | 気温と湿度 → 音速、帯域別の空気吸収 | — |
+| `Medium` | 気温と湿度 → 音速、帯域別の空気吸収（帯域の中の 32 個の純音の平均。acoustic-model.md 2.2 節）。レイトレーシング用には、経路長ごとの倍率の表 `AirAttenuationTable`（Step 4） | 経路長 → 帯域別のエネルギーの倍率 |
 | `ImageSourceEngine` | 鏡像音源の列挙と、描画用の反射経路（Step 3） | 部屋、音源、聴取者 → 反射の一覧（面ごとの反射回数、経路長、時間、方向、帯域別の振幅）。鏡像 1 つ → 反射点の列 |
 | `ReflectionRenderer` | 反射を分数遅延つきの FIR にして足し込む（Step 3。Step 5 で `ImpulseResponseGenerator` が使う） | 反射の一覧、サンプルレート、時間の原点と長さ → 直接音／初期反射の IR（モノラル） |
 | `RayTracingEngine` | レイトレーシング | 同上＋設定 → エネルギーヒストグラム、描画用のレイの見本 |

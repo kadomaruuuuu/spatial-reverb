@@ -2,6 +2,10 @@
 
 #include "spatial/FrequencyBands.h"
 
+#include <array>
+#include <cstddef>
+#include <vector>
+
 namespace spatial
 {
 
@@ -14,6 +18,18 @@ namespace spatial
 // 101.325 kPa, with the relative humidity converted to the molar
 // concentration of water vapour as in annex B (docs/acoustic-model.md 2.2).
 [[nodiscard]] double airAbsorptionDecibelsPerMetre (double frequencyHz, double temperatureC, double relativeHumidityPercent) noexcept;
+
+// Pure tones per band for the air absorption of a band (summation method,
+// docs/acoustic-model.md 2.2).
+inline constexpr std::size_t airSubBandCount = 32;
+
+// The index-th of the airSubBandCount pure tones of a simulation band: the
+// midpoints of equal slices of the band on a logarithmic frequency axis,
+// between the band edges f_m 10^(-0.15) and f_m 10^(+0.15):
+// f_i = f_m 10^(0.3 ((i + 0.5) / N - 0.5)).
+[[nodiscard]] double airSubBandFrequencyHz (std::size_t band, std::size_t index) noexcept;
+
+using AirSubBands = std::array<double, airSubBandCount>;
 
 // The air of the room: temperature and relative humidity, and what follows
 // from them. Values outside the supported range are clamped into it (NaN
@@ -38,12 +54,23 @@ public:
 
     [[nodiscard]] double speedOfSound() const noexcept { return soundSpeed; }
 
-    // Attenuation coefficient per simulation band, in dB per metre,
-    // evaluated at the exact midband frequency of the band.
+    // Pure-tone attenuation coefficient at the exact midband frequency of
+    // each band, in dB per metre. The simulation does not use it for the
+    // energy of a band (see airEnergyFactors); it is kept for comparison
+    // with the ISO 9613-1 table and for formulas such as Eyring's 4 m V.
     [[nodiscard]] const SimulationBands& airAbsorptionDecibelsPerMetre() const noexcept { return airAbsorption; }
 
-    // Factor on the energy of each band after travelling distanceM metres:
-    // 10^(-alpha * d / 10).
+    // Energy decay constants kappa_i = alpha(f_i) ln(10) / 10, in 1/m, of
+    // the airSubBandCount pure tones of each band (airSubBandFrequencyHz).
+    [[nodiscard]] const std::array<AirSubBands, simulationBandCount>& airSubBandDecayPerMetre() const noexcept { return subBandDecay; }
+
+    // Factor on the energy of each band after travelling distanceM metres,
+    // for sound whose spectrum is flat within the band on a logarithmic
+    // frequency axis (pink noise): the mean of the pure-tone factors
+    // exp(-kappa_i d) of the band (summation method). It falls more slowly
+    // than any single exponential once the upper part of the band is gone,
+    // so the factor of a long path is not the product of the factors of its
+    // parts.
     [[nodiscard]] SimulationBands airEnergyFactors (double distanceM) const noexcept;
 
 private:
@@ -51,6 +78,35 @@ private:
     double humidity;
     double soundSpeed;
     SimulationBands airAbsorption;
+    std::array<AirSubBands, simulationBandCount> subBandDecay;
+};
+
+// Medium::airEnergyFactors tabulated for the ray tracer, where the full sum
+// would cost airSubBandCount exponentials per band and contribution. The
+// natural logarithm of the factor is stored every stepM metres from 0 to
+// maxDistanceM and interpolated linearly; beyond maxDistanceM the last
+// interval is extrapolated. For stepM = 1 m the interpolation error is below
+// 0.001 dB (docs/acoustic-model.md 2.2). Negative and NaN distances count as
+// 0, an infinite one gives 0. A default-constructed table gives the factor 1
+// (no air).
+class AirAttenuationTable
+{
+public:
+    // Upper limit on the number of intervals; a longer distance gets a
+    // proportionally larger step.
+    static constexpr std::size_t maxIntervals = 65536;
+
+    AirAttenuationTable() = default;
+    AirAttenuationTable (const Medium& medium, double maxDistanceM, double stepM = 1.0);
+
+    [[nodiscard]] SimulationBands energyFactors (double distanceM) const noexcept;
+
+    [[nodiscard]] double stepM() const noexcept { return step; }
+    [[nodiscard]] std::size_t intervalCount() const noexcept { return logFactors.empty() ? 0 : logFactors.size() - 1; }
+
+private:
+    double step = 1.0;
+    std::vector<SimulationBands> logFactors; // ln of the factor at k * step
 };
 
 } // namespace spatial

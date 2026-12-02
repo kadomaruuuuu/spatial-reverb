@@ -317,21 +317,22 @@ TEST_CASE ("The IR changes continuously with the arrival position", "[core][earl
 
 TEST_CASE ("The direct sound keeps its air absorption", "[core][early]")
 {
-    // 100 m of air: the 16 kHz band is about 36 dB below the 125 Hz band.
+    // 120 m of air: the 16 kHz band is about 32 dB below the 125 Hz band
+    // (mean over the band, acoustic-model.md 2.2).
     // The direct sound sits on sample 0 of the Wet IR. A linear-phase FIR
     // lost its first half there (Step 3 review 1); the minimum-phase part
     // starts on the arrival and loses nothing.
     std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
     materials.fill (*spatial::findPresetMaterial ("concrete"));
     const spatial::SimulationScene scene { spatial::RoomModel ({ 100.0, 100.0, 50.0 }, materials),
-                                           { { 10.0, 10.0, 25.0 }, {} }, { { 70.0, 90.0, 25.0 }, {} }, {} };
+                                           { { 10.0, 2.0, 25.0 }, {} }, { { 82.0, 98.0, 25.0 }, {} }, {} };
     const auto frame = spatial::wetTimeFrame (scene, 1.0);
 
     spatial::ImageSourceSettings ism;
     ism.maxOrder = 0;
     const auto images = spatial::computeImageSources (scene, ism);
     REQUIRE (images.size() == 1);
-    REQUIRE_THAT (images[0].pathLengthM, WithinAbs (100.0, 1e-9));
+    REQUIRE_THAT (images[0].pathLengthM, WithinAbs (120.0, 1e-9));
     const auto& amplitude = images[0].amplitude;
     REQUIRE (decibels (amplitude[7] / amplitude[0]) < -30.0);
 

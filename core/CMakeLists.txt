@@ -12,6 +12,7 @@ add_library(spatial_core STATIC
     src/IrTimeFrame.cpp
     src/Medium.cpp
     src/Orientation.cpp
+    src/RayTracingEngine.cpp
     src/Reflection.cpp
     src/ReflectionRenderer.cpp
     src/RoomModel.cpp

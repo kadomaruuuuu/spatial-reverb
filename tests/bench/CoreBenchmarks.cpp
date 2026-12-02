@@ -8,6 +8,7 @@
 #include <spatial/IrTimeFrame.h>
 #include <spatial/Medium.h>
 #include <spatial/RandomStream.h>
+#include <spatial/RayTracingEngine.h>
 #include <spatial/Reflection.h>
 #include <spatial/ReflectionRenderer.h>
 #include <spatial/RoomModel.h>
@@ -16,15 +17,21 @@
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <numbers>
+#include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -76,7 +83,7 @@ TEST_CASE ("Core benchmarks", "[!benchmark]")
         return sum;
     };
 
-    BENCHMARK ("Medium construction (ISO 9613-1, 8 bands)")
+    BENCHMARK ("Medium construction (ISO 9613-1, 8 bands x 33 tones)")
     {
         return spatial::Medium (21.5, 43.0);
     };
@@ -87,6 +94,21 @@ TEST_CASE ("Core benchmarks", "[!benchmark]")
         auto sum = 0.0;
         for (int i = 0; i < 1024; ++i)
             sum += medium.airEnergyFactors (0.01 * i)[7];
+        return sum;
+    };
+
+    // L_max of a 10 s IR: about 3,430 m.
+    BENCHMARK ("AirAttenuationTable construction, 3430 m in 1 m steps")
+    {
+        return spatial::AirAttenuationTable (medium, 3430.0);
+    };
+
+    const spatial::AirAttenuationTable airTable (medium, 3430.0);
+    BENCHMARK ("AirAttenuationTable::energyFactors, 1024 distances")
+    {
+        auto sum = 0.0;
+        for (int i = 0; i < 1024; ++i)
+            sum += airTable.energyFactors (3.3 * i)[7];
         return sum;
     };
 
@@ -303,4 +325,338 @@ TEST_CASE ("Early reflection filter accuracy report", "[report]")
             std::cout << "\n";
         }
     }
+}
+
+namespace
+{
+std::array<spatial::AcousticMaterial, spatial::faceCount> flatMaterials (double absorption, double scattering)
+{
+    spatial::MaterialBands bands {};
+    bands.fill (absorption);
+    std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
+    materials.fill (spatial::makeCustomMaterial ("report", bands, scattering));
+    return materials;
+}
+
+std::array<spatial::AcousticMaterial, spatial::faceCount> mixedPresetMaterials()
+{
+    std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
+    const std::array ids { "concrete", "brick", "marble", "wood", "carpet", "plasterboard" };
+    for (std::size_t face = 0; face < spatial::faceCount; ++face)
+        materials[face] = *spatial::findPresetMaterial (ids[face]);
+    return materials;
+}
+
+// Traces the groups of several tracers on one pool of threads, taking the
+// groups in turn from each tracer (one shared pool, threading-model.md 1).
+// Returns the wall time at which each tracer's last group finished.
+std::vector<double> traceOnPool (const std::vector<const spatial::RayTracer*>& tracers, unsigned threadCount, std::vector<spatial::RayTracingResult>* results = nullptr,
+                                 const std::function<bool()>& keepGoing = {})
+{
+    const auto jobs = tracers.size() * spatial::RayTracingSettings::groupCount;
+    std::vector<spatial::RayGroupAccumulator> accumulators;
+    for (const auto* tracer : tracers)
+        accumulators.emplace_back (*tracer);
+    std::vector<double> finished (tracers.size(), 0.0);
+    std::mutex mutex;
+    std::atomic<std::size_t> next { 0 };
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<std::thread> threads;
+    for (unsigned i = 0; i < threadCount; ++i)
+        threads.emplace_back ([&] {
+            for (auto job = next++; job < jobs; job = next++)
+            {
+                const auto instance = job % tracers.size();
+                const auto group = job / tracers.size();
+                auto result = tracers[instance]->traceGroup (group, keepGoing);
+                const std::scoped_lock lock (mutex);
+                accumulators[instance].add (group, std::move (result));
+                if (accumulators[instance].complete())
+                    finished[instance] = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+            }
+        });
+    for (auto& thread : threads)
+        thread.join();
+    if (results != nullptr)
+        for (auto& accumulator : accumulators)
+            results->push_back (accumulator.take());
+    return finished;
+}
+
+double bandTotal (const spatial::EnergyHistogram& histogram, std::size_t band)
+{
+    auto total = 0.0;
+    for (std::size_t bin = 0; bin < histogram.binCount(); ++bin)
+        total += histogram.at (spatial::HistogramChannel::mono, bin)[band];
+    return total;
+}
+
+// The first 50 ms window where the histogram falls more than 1 dB below
+// the reference, and the level of the reference's decay curve there
+// (relative to its start). Negative time: no such window.
+std::pair<double, double> cutPoint (const spatial::EnergyHistogram& histogram, const spatial::EnergyHistogram& reference, std::size_t band)
+{
+    const auto binsPerWindow = static_cast<std::size_t> (std::lround (0.05 / histogram.binWidthSeconds()));
+    const auto total = bandTotal (reference, band);
+    auto before = 0.0;
+    for (std::size_t first = 0; first < histogram.binCount(); first += binsPerWindow)
+    {
+        auto value = 0.0;
+        auto target = 0.0;
+        for (auto bin = first; bin < std::min (first + binsPerWindow, histogram.binCount()); ++bin)
+        {
+            value += histogram.at (spatial::HistogramChannel::mono, bin)[band];
+            target += reference.at (spatial::HistogramChannel::mono, bin)[band];
+        }
+        if (target > 0.0 && value < target * std::pow (10.0, -0.1))
+            return { static_cast<double> (first) * histogram.binWidthSeconds(), 10.0 * std::log10 ((total - before) / total) };
+        before += target;
+    }
+    return { -1.0, 0.0 };
+}
+} // namespace
+
+// Not a benchmark: the time of the ray tracer and the energy that its limits
+// cut off (docs/performance.md 8, acoustic-model.md 4.6 and 4.7 condition
+// 7). Run with the tag [report] in the release preset.
+TEST_CASE ("Ray tracing cost and truncation report", "[report][raytracing]")
+{
+    struct Case
+    {
+        const char* name;
+        spatial::SimulationScene scene;
+        double irSeconds;
+        std::size_t band;
+    };
+    const std::vector<Case> cases {
+        { "1 x 1 x 1 m, alpha 0.02, s 0.2, IR 10 s", { spatial::RoomModel ({ 1.0, 1.0, 1.0 }, flatMaterials (0.02, 0.2)), { { 0.3, 0.3, 0.4 }, {} }, { { 0.7, 0.65, 0.6 }, {} }, {} }, 10.0, 3 },
+        { "10 x 8 x 4 m, alpha 0.02, s 0.2, IR 10 s", { spatial::RoomModel ({ 10.0, 8.0, 4.0 }, flatMaterials (0.02, 0.2)), { { 2.5, 2.0, 1.5 }, {} }, { { 7.0, 5.5, 1.7 }, {} }, {} }, 10.0, 3 },
+        { "100 x 100 x 50 m, alpha 0.02, s 0.2, IR 10 s", { spatial::RoomModel ({ 100.0, 100.0, 50.0 }, flatMaterials (0.02, 0.2)), { { 30.0, 40.0, 10.0 }, {} }, { { 70.0, 60.0, 12.0 }, {} }, {} }, 10.0, 3 },
+        { "10 x 8 x 4 m, six preset materials, IR 2 s", { spatial::RoomModel ({ 10.0, 8.0, 4.0 }, mixedPresetMaterials()), { { 2.5, 2.0, 1.5 }, {} }, { { 7.0, 5.5, 1.7 }, {} }, {} }, 2.0, 3 },
+    };
+    const std::array qualities { std::pair { "Draft ", spatial::SimulationQuality::draft }, std::pair { "Normal", spatial::SimulationQuality::normal },
+                                 std::pair { "High  ", spatial::SimulationQuality::high }, std::pair { "Ultra ", spatial::SimulationQuality::ultra } };
+    constexpr unsigned poolThreads = 16;
+
+    std::cout << std::fixed;
+    for (const auto& c : cases)
+    {
+        std::cout << c.name << " (band " << c.band << ", " << poolThreads << " threads)\n";
+        for (const auto& [label, quality] : qualities)
+        {
+            const auto preset = spatial::qualityPreset (quality);
+            spatial::RayTracingSettings settings;
+            settings.rayCount = preset.rayCount;
+            settings.maxReflections = preset.maxReflections;
+            settings.timeFrame = spatial::wetTimeFrame (c.scene, c.irSeconds);
+            settings.seed = 1;
+
+            const auto run = [&] (const spatial::RayTracingSettings& s, double& seconds) {
+                const spatial::RayTracer tracer (c.scene, s);
+                std::vector<spatial::RayTracingResult> results;
+                seconds = traceOnPool ({ &tracer }, poolThreads, &results).front();
+                return std::move (results.front());
+            };
+            auto productSeconds = 0.0;
+            const auto product = run (settings, productSeconds);
+            auto thresholdOnly = settings;
+            thresholdOnly.maxReflections = spatial::RayTracingSettings::maxMaxReflections;
+            auto thresholdSeconds = 0.0;
+            const auto onlyThreshold = run (thresholdOnly, thresholdSeconds);
+            auto unlimited = thresholdOnly;
+            unlimited.energyThreshold = 0.0;
+            auto unlimitedSeconds = 0.0;
+            const auto reference = run (unlimited, unlimitedSeconds);
+
+            const auto& st = product.statistics;
+            const auto reflectionsPerRay = static_cast<double> (st.reflections) / static_cast<double> (st.rays);
+            const auto loss = [&] (const spatial::RayTracingResult& r) { return 100.0 * (1.0 - bandTotal (r.histogram, c.band) / bandTotal (reference.histogram, c.band)); };
+            const auto [cutSeconds, cutLevel] = cutPoint (product.histogram, reference.histogram, c.band);
+            std::cout << "  " << label << " " << std::setw (7) << preset.rayCount << " rays, max " << std::setw (4) << preset.maxReflections
+                      << ": " << std::setprecision (3) << std::setw (7) << productSeconds << " s, " << std::setprecision (0) << std::setw (5) << reflectionsPerRay << " refl/ray, "
+                      << std::setprecision (1) << std::setw (5) << 1e9 * productSeconds * poolThreads / static_cast<double> (st.reflections) << " ns/refl/thread"
+                      << " | ended: path " << std::setprecision (3) << std::setw (6) << st.endedAtMaxPath[c.band]
+                      << " threshold " << std::setw (6) << st.endedBelowThreshold[c.band]
+                      << " max refl " << std::setw (6) << st.endedAtMaxReflections[c.band]
+                      << " | energy lost: product " << std::setprecision (2) << std::setw (6) << loss (product) << " %, threshold only " << std::setw (6) << loss (onlyThreshold) << " %"
+                      << " | cut " << (cutSeconds < 0.0 ? std::string ("none") : std::to_string (cutSeconds).substr (0, 5) + " s at " + std::to_string (cutLevel).substr (0, 6) + " dB")
+                      << " | unlimited " << std::setprecision (3) << unlimitedSeconds << " s\n";
+        }
+    }
+
+    // Threads, on the heaviest case of the product settings.
+    {
+        const auto& c = cases.front();
+        spatial::RayTracingSettings settings;
+        const auto preset = spatial::qualityPreset (spatial::SimulationQuality::ultra);
+        settings.rayCount = preset.rayCount;
+        settings.maxReflections = preset.maxReflections;
+        settings.timeFrame = spatial::wetTimeFrame (c.scene, c.irSeconds);
+        const spatial::RayTracer tracer (c.scene, settings);
+        std::cout << c.name << ", Ultra: threads";
+        for (const unsigned threads : { 1U, 4U, 8U, 16U, 30U })
+            std::cout << "  " << threads << ": " << std::setprecision (3) << traceOnPool ({ &tracer }, threads).front() << " s";
+        std::cout << "\n";
+    }
+
+    // The longest time between two keepGoing calls on one thread
+    // (threading-model.md 3 and 5: how soon a job sees a cancellation, and
+    // how often it can report that it is alive). The lossless room reaches
+    // the reflection limit of every preset.
+    {
+        const spatial::SimulationScene lossless { spatial::RoomModel ({ 1.0, 1.0, 1.0 }, flatMaterials (0.0, 0.2)), { { 0.3, 0.3, 0.4 }, {} }, { { 0.7, 0.65, 0.6 }, {} }, {} };
+        const std::array rooms { std::pair { "1 x 1 x 1 m, alpha 0.02", cases.front().scene }, std::pair { "1 x 1 x 1 m, alpha 0", lossless } };
+        for (const auto& [roomName, scene] : rooms)
+        {
+            std::cout << roomName << ", s 0.2, IR 10 s, longest time between keepGoing calls on one thread (" << poolThreads << " threads):";
+            for (const auto& [label, quality] : qualities)
+            {
+                const auto preset = spatial::qualityPreset (quality);
+                spatial::RayTracingSettings settings;
+                settings.rayCount = preset.rayCount;
+                settings.maxReflections = preset.maxReflections;
+                settings.timeFrame = spatial::wetTimeFrame (scene, 10.0);
+                const spatial::RayTracer tracer (scene, settings);
+                std::atomic<std::int64_t> longestNs { 0 };
+                const auto keepGoing = [&longestNs] {
+                    // Every pool thread is new, so its last call starts unset.
+                    thread_local std::chrono::steady_clock::time_point last {};
+                    const auto now = std::chrono::steady_clock::now();
+                    if (last != std::chrono::steady_clock::time_point {})
+                    {
+                        const auto gap = std::chrono::duration_cast<std::chrono::nanoseconds> (now - last).count();
+                        auto seen = longestNs.load();
+                        while (gap > seen && ! longestNs.compare_exchange_weak (seen, gap))
+                        {
+                        }
+                    }
+                    last = now;
+                    return true;
+                };
+                traceOnPool ({ &tracer }, poolThreads, nullptr, keepGoing);
+                std::cout << "  " << label << " " << std::setprecision (1) << 1e-6 * static_cast<double> (longestNs.load()) << " ms";
+            }
+            std::cout << "\n";
+        }
+    }
+
+    // Several instances on one shared pool of 16 threads, all asked at once.
+    for (const auto quality : { spatial::SimulationQuality::draft, spatial::SimulationQuality::normal })
+    {
+        const auto& c = cases.back();
+        spatial::RayTracingSettings settings;
+        const auto preset = spatial::qualityPreset (quality);
+        settings.rayCount = preset.rayCount;
+        settings.maxReflections = preset.maxReflections;
+        settings.timeFrame = spatial::wetTimeFrame (c.scene, c.irSeconds);
+        const spatial::RayTracer tracer (c.scene, settings);
+        std::cout << c.name << (quality == spatial::SimulationQuality::draft ? ", Draft" : ", Normal") << ", instances on one pool of 16 threads:";
+        for (const std::size_t instances : { std::size_t { 1 }, std::size_t { 4 }, std::size_t { 16 } })
+        {
+            const std::vector<const spatial::RayTracer*> tracers (instances, &tracer);
+            const auto finished = traceOnPool (tracers, poolThreads);
+            const auto last = *std::max_element (finished.begin(), finished.end());
+            const auto first = *std::min_element (finished.begin(), finished.end());
+            std::cout << "  " << instances << ": first " << std::setprecision (3) << first << " s, last " << last << " s";
+        }
+        std::cout << "\n";
+    }
+}
+
+// Not a benchmark: how much one ray's diffuse contribution stands out in a
+// time bin when the listener is near a face (acoustic-model.md 4.7,
+// condition 5). For every bin with energy: the largest single diffuse
+// contribution divided by the bin's total. Run with the tag [report].
+TEST_CASE ("Diffuse contribution spike report", "[report][raytracing]")
+{
+    std::cout << std::fixed;
+    for (const auto wallDistance : { 0.1, 0.3, 1.0 })
+        for (const std::uint64_t rays : { std::uint64_t { 4096 }, std::uint64_t { 16384 }, std::uint64_t { 65536 } })
+        {
+            const spatial::SimulationScene scene { spatial::RoomModel ({ 6.0, 5.0, 3.5 }, flatMaterials (0.1, 0.3)), { { 4.0, 2.0, 1.5 }, {} }, { { wallDistance, 2.5, 1.7 }, {} }, {} };
+            spatial::RayTracingSettings settings;
+            settings.rayCount = rays;
+            settings.timeFrame = spatial::wetTimeFrame (scene, 1.0);
+            settings.recordLargestDiffuseRain = true;
+            const auto result = spatial::traceRays (scene, settings);
+            for (const std::size_t band : { std::size_t { 3 }, std::size_t { 7 } })
+            {
+                std::vector<double> shares;
+                for (std::size_t bin = 0; bin < result.histogram.binCount(); ++bin)
+                {
+                    const auto total = result.histogram.at (spatial::HistogramChannel::mono, bin)[band];
+                    if (total > 0.0)
+                        shares.push_back (result.largestDiffuseRain[bin][band] / total);
+                }
+                std::sort (shares.begin(), shares.end());
+                const auto at = [&shares] (double q) { return shares[static_cast<std::size_t> (q * static_cast<double> (shares.size() - 1))]; };
+                const auto over = std::count_if (shares.begin(), shares.end(), [] (double share) { return share > 0.5; });
+                std::cout << "listener " << std::setprecision (1) << wallDistance << " m from the wall, " << std::setw (5) << rays << " rays, band " << band
+                          << ": share of the largest single contribution per bin: median " << std::setprecision (3) << at (0.5) << ", 99 % " << at (0.99)
+                          << ", max " << shares.back() << ", bins over 0.5: " << over << " of " << shares.size() << "\n";
+            }
+        }
+}
+
+// Not a benchmark: how much the histogram scatters from seed to seed when
+// the listener is near a face and the receiver sphere shrinks
+// (acoustic-model.md 4.4 and 4.7, condition 4). For 16 seeds: the
+// coefficient of variation (standard deviation / mean) of each time bin
+// between 20 and 500 ms, and of each 10 ms window, as the median over the
+// bins. Run with the tag [report].
+TEST_CASE ("Receiver sphere variance report", "[report][raytracing]")
+{
+    constexpr std::size_t band = 3;
+    constexpr std::size_t seeds = 16;
+    std::cout << std::fixed;
+    for (const auto wallDistance : { 0.1, 0.3, 1.0 })
+        for (const std::uint64_t rays : { std::uint64_t { 4096 }, std::uint64_t { 16384 }, std::uint64_t { 65536 } })
+            for (const bool sphereOnly : { true, false })
+            {
+                const spatial::SimulationScene scene { spatial::RoomModel ({ 6.0, 5.0, 3.5 }, flatMaterials (0.1, 0.3)), { { 4.0, 2.0, 1.5 }, {} }, { { wallDistance, 2.5, 1.7 }, {} }, {} };
+                std::vector<spatial::RayTracingResult> results;
+                auto radius = 0.0;
+                for (std::size_t seed = 0; seed < seeds; ++seed)
+                {
+                    spatial::RayTracingSettings settings;
+                    settings.rayCount = rays;
+                    settings.timeFrame = spatial::wetTimeFrame (scene, 1.0);
+                    settings.seed = seed;
+                    settings.addDiffuseRain = ! sphereOnly;
+                    const spatial::RayTracer tracer (scene, settings);
+                    radius = tracer.receiverRadiusM();
+                    traceOnPool ({ &tracer }, 16, &results);
+                }
+                const auto medianVariation = [&] (std::size_t binsPerValue) {
+                    std::vector<double> variations;
+                    const auto firstBin = static_cast<std::size_t> (0.02 / results.front().histogram.binWidthSeconds());
+                    const auto endBin = static_cast<std::size_t> (0.5 / results.front().histogram.binWidthSeconds());
+                    for (auto first = firstBin; first + binsPerValue <= endBin; first += binsPerValue)
+                    {
+                        std::vector<double> values;
+                        for (const auto& result : results)
+                        {
+                            auto value = 0.0;
+                            for (auto bin = first; bin < first + binsPerValue; ++bin)
+                                value += result.histogram.at (spatial::HistogramChannel::mono, bin)[band];
+                            values.push_back (value);
+                        }
+                        auto mean = 0.0;
+                        for (const auto value : values)
+                            mean += value / static_cast<double> (values.size());
+                        auto variance = 0.0;
+                        for (const auto value : values)
+                            variance += (value - mean) * (value - mean) / static_cast<double> (values.size() - 1);
+                        if (mean > 0.0)
+                            variations.push_back (std::sqrt (variance) / mean);
+                    }
+                    if (variations.empty())
+                        return 0.0;
+                    std::sort (variations.begin(), variations.end());
+                    return variations[variations.size() / 2];
+                };
+                std::cout << "listener " << std::setprecision (1) << wallDistance << " m from the wall (r_eff " << std::setprecision (2) << radius << " m), "
+                          << std::setw (5) << rays << " rays, " << (sphereOnly ? "sphere only" : "sphere and diffuse rain")
+                          << ": median variation per 1 ms bin " << std::setprecision (3) << medianVariation (1) << ", per 10 ms window " << medianVariation (10) << "\n";
+            }
 }

@@ -21,4 +21,8 @@ struct Orientation
 // (-sin(yaw) cos(pitch), cos(yaw) cos(pitch), sin(pitch)).
 [[nodiscard]] Vec3 forwardDirection (const Orientation& orientation) noexcept;
 
+// Unit vector towards the listener's left ear: (-cos(yaw), -sin(yaw), 0).
+// Without roll the ears stay level, so pitch does not change it.
+[[nodiscard]] Vec3 leftDirection (const Orientation& orientation) noexcept;
+
 } // namespace spatial
