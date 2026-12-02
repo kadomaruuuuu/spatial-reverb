@@ -32,4 +32,4 @@ C++20、JUCE 9.0.6、CMake、Catch2 v3。VST3 と Standalone。Linux、Windows�
 
 ## ライセンス
 
-未決定（[docs/references.md](docs/references.md) の 3 節）。
+配布しない方針（[docs/requirements.md](docs/requirements.md) の 6.6 節）。リポジトリは非公開。
