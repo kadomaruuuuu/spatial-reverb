@@ -1,0 +1,179 @@
+#include "CliOptions.h"
+
+#include <spatial/AcousticMaterial.h>
+#include <spatial/SimulationScene.h>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include <cmath>
+#include <initializer_list>
+#include <string_view>
+#include <vector>
+
+using Catch::Matchers::WithinAbs;
+using spatial::cli::OutputParts;
+using spatial::cli::parseArguments;
+
+namespace
+{
+spatial::cli::ParseResult parse (std::initializer_list<std::string_view> arguments)
+{
+    const std::vector<std::string_view> list (arguments);
+    return parseArguments (list);
+}
+} // namespace
+
+TEST_CASE ("Without options the CLI uses its defaults", "[cli]")
+{
+    const auto result = parse ({ "--output", "room.wav" });
+    REQUIRE (result.error.empty());
+    const auto& options = result.options;
+    CHECK (options.output == "room.wav");
+    CHECK (options.room.widthM == 10.0);
+    CHECK (options.room.depthM == 8.0);
+    CHECK (options.room.heightM == 4.0);
+    for (const auto& material : options.materials)
+        CHECK (material == "plasterboard");
+    CHECK (options.quality == spatial::SimulationQuality::normal);
+    CHECK (options.lengthSeconds == 2.0);
+    CHECK (options.sampleRateHz == 48000.0);
+    CHECK (options.imageSourceOrder == 3);
+    CHECK (options.parts == OutputParts::wet);
+    CHECK_FALSE (options.mono);
+    CHECK_FALSE (options.source.has_value());
+    CHECK_FALSE (options.yawDegrees.has_value());
+    CHECK_FALSE (options.scattering.has_value());
+}
+
+TEST_CASE ("The CLI reads every option", "[cli]")
+{
+    const auto result = parse ({ "--room", "12,9.5,+5", "--material", "brick", "--floor", "carpet", "--ceiling", "wood", "--source", "1,2,1.5",
+                                 "--listener", "6,5,1.2", "--yaw", "-45", "--pitch", "10", "--temperature", "25", "--humidity", "70", "--quality",
+                                 "draft", "--rays", "1000", "--max-reflections", "64", "--seed", "7", "--ism-order", "5", "--separation", "0.5",
+                                 "--receiver-radius", "0.2", "--scattering", "0.4", "--threads", "4", "--length", "3.5", "--rate", "96000", "--mono", "--split", "--quiet",
+                                 "-o", "out/hall.wav" });
+    REQUIRE (result.error.empty());
+    const auto& options = result.options;
+    CHECK (options.room.widthM == 12.0);
+    CHECK (options.room.depthM == 9.5);
+    CHECK (options.room.heightM == 5.0);
+    CHECK (options.materials[0] == "brick");
+    CHECK (options.materials[3] == "brick");
+    CHECK (options.materials[4] == "carpet");
+    CHECK (options.materials[5] == "wood");
+    REQUIRE (options.source.has_value());
+    CHECK (options.source->y == 2.0);
+    REQUIRE (options.listener.has_value());
+    CHECK (options.listener->z == 1.2);
+    CHECK (options.yawDegrees == -45.0);
+    CHECK (options.pitchDegrees == 10.0);
+    CHECK (options.temperatureC == 25.0);
+    CHECK (options.humidityPercent == 70.0);
+    CHECK (options.quality == spatial::SimulationQuality::draft);
+    CHECK (options.rays == 1000u);
+    CHECK (options.maxReflections == 64);
+    CHECK (options.seed == 7u);
+    CHECK (options.imageSourceOrder == 5);
+    CHECK (options.stereoSeparation == 0.5);
+    CHECK (options.receiverRadiusM == 0.2);
+    CHECK (options.scattering == 0.4);
+    CHECK (options.threads == 4u);
+    CHECK (options.lengthSeconds == 3.5);
+    CHECK (options.sampleRateHz == 96000.0);
+    CHECK (options.mono);
+    CHECK (options.parts == OutputParts::split);
+    CHECK (options.quiet);
+    CHECK (options.output == "out/hall.wav");
+
+    const auto paths = spatial::cli::outputPaths (options);
+    REQUIRE (paths.size() == 3);
+    CHECK (paths[0] == "out/hall-direct.wav");
+    CHECK (paths[1] == "out/hall-early.wav");
+    CHECK (paths[2] == "out/hall-late.wav");
+
+    CHECK (parse ({ "-o", "x.wav", "--direct" }).options.parts == OutputParts::withDirect);
+    CHECK (parse ({ "--help" }).options.help);
+    CHECK (parse ({ "--list-materials" }).options.listMaterials);
+}
+
+TEST_CASE ("The CLI refuses bad arguments with a message", "[cli]")
+{
+    CHECK (parse ({}).error == "--output is required");
+    CHECK (parse ({ "-o", "x.wav", "--room" }).error == "missing value after --room");
+    CHECK (parse ({ "-o", "x.wav", "--bogus", "1" }).error == "unknown option --bogus");
+    CHECK (parse ({ "-o", "x.wav", "--bogus", "word" }).error == "unknown option --bogus");
+    for (const auto& bad : { std::initializer_list<std::string_view> { "--room", "10,8" }, { "--room", "10,8,4,2" }, { "--room", "10,,4" },
+                             { "--source", "1,2,x" }, { "--length", "nan" }, { "--length", "inf" }, { "--rate", "48k" }, { "--yaw", "" },
+                             { "--quality", "best" }, { "--rays", "0" }, { "--rays", "-5" }, { "--max-reflections", "-1" },
+                             { "--ism-order", "7" }, { "--ism-order", "-1" }, { "--seed", "1.5" }, { "--threads", "two" },
+                             { "--scattering", "1.5" }, { "--scattering", "-0.1" } })
+    {
+        std::vector<std::string_view> arguments { "-o", "x.wav" };
+        arguments.insert (arguments.end(), bad.begin(), bad.end());
+        const auto result = parseArguments (arguments);
+        CAPTURE (std::string (*bad.begin()), std::string (*(bad.begin() + 1)));
+        CHECK (result.error.starts_with ("invalid value for "));
+    }
+}
+
+TEST_CASE ("The CLI scene places source and listener and faces the listener to the source", "[cli]")
+{
+    auto options = parse ({ "-o", "x.wav", "--room", "10,8,4" }).options;
+    auto built = spatial::cli::makeScene (options);
+    REQUIRE (built.scene.has_value());
+    CHECK_FALSE (built.positionsMoved);
+    const auto& scene = *built.scene;
+    CHECK (scene.source.positionM == spatial::Vec3 { 3.0, 2.8, 1.5 });
+    CHECK (scene.listener.positionM == spatial::Vec3 { 6.5, 4.8, 1.5 });
+    // The forward direction points at the source.
+    const auto forward = spatial::forwardDirection (scene.listener.orientation);
+    const auto towards = scene.source.positionM - scene.listener.positionM;
+    CHECK_THAT (forward.x * towards.y - forward.y * towards.x, WithinAbs (0.0, 1e-12));
+    CHECK (forward.x * towards.x + forward.y * towards.y > 0.0);
+    CHECK (spatial::satisfiesPositionConstraints (scene));
+
+    // A listener in the wall is moved into the room and reported.
+    options = parse ({ "-o", "x.wav", "--listener", "0,4,1.5", "--yaw", "90" }).options;
+    built = spatial::cli::makeScene (options);
+    REQUIRE (built.scene.has_value());
+    CHECK (built.positionsMoved);
+    CHECK (built.scene->listener.positionM.x > 0.0);
+    CHECK (built.scene->listener.orientation.yawDegrees == 90.0);
+    CHECK (spatial::satisfiesPositionConstraints (*built.scene));
+
+    // --scattering keeps each preset's absorption and sets the scattering.
+    options = parse ({ "-o", "x.wav", "--floor", "carpet", "--scattering", "0.6" }).options;
+    built = spatial::cli::makeScene (options);
+    REQUIRE (built.scene.has_value());
+    const auto& floor = built.scene->room.material (spatial::Face::floor);
+    CHECK (floor.scattering == 0.6);
+    CHECK (floor.absorption == spatial::findPresetMaterial ("carpet")->absorption);
+    CHECK (built.scene->room.material (spatial::Face::left).scattering == 0.6);
+
+    // An unknown material is an error.
+    options = parse ({ "-o", "x.wav", "--back", "cheese" }).options;
+    built = spatial::cli::makeScene (options);
+    CHECK_FALSE (built.scene.has_value());
+    CHECK (built.error.starts_with ("unknown material cheese"));
+}
+
+TEST_CASE ("The CLI ray tracing settings follow the quality preset unless overridden", "[cli]")
+{
+    auto options = parse ({ "-o", "x.wav", "--quality", "high", "--length", "1.5", "--seed", "3", "--ism-order", "2" }).options;
+    const auto scene = *spatial::cli::makeScene (options).scene;
+    auto settings = spatial::cli::makeRayTracingSettings (options, scene);
+    const auto preset = spatial::qualityPreset (spatial::SimulationQuality::high);
+    CHECK (settings.rayCount == preset.rayCount);
+    CHECK (settings.maxReflections == preset.maxReflections);
+    CHECK (settings.seed == 3u);
+    CHECK (settings.imageSourceOrder == 2);
+    CHECK (settings.timeFrame.lengthSeconds == 1.5);
+    CHECK (settings.timeFrame.originSeconds == spatial::wetTimeFrame (scene, 1.5).originSeconds);
+
+    options.rays = 123;
+    options.maxReflections = 9;
+    settings = spatial::cli::makeRayTracingSettings (options, scene);
+    CHECK (settings.rayCount == 123u);
+    CHECK (settings.maxReflections == 9);
+}

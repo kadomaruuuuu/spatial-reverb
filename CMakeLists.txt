@@ -30,6 +30,7 @@ include(SpatialWarnings)
 include(SpatialDependencies)
 
 add_subdirectory(core)
+add_subdirectory(cli)
 
 if(SPATIAL_BUILD_PLUGIN)
     add_subdirectory(plugin)

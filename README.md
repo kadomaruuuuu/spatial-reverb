@@ -6,7 +6,16 @@
 
 ## 現在の状態
 
-**Step 2（音響シミュレーション基盤）まで承認済み。Step 3（初期反射エンジン）はレビュー待ち。** ビルドの仕組み、テスト、CI と、入力をそのまま出すだけのプラグイン（VST3、Standalone）がある。Step 2 で、音響計算の部品（部屋と交差判定、出典つきの材質表、空気の音速と吸収、反射、乱数、位置の制約）を `core/` に入れた。Step 3 で、鏡像音源法による直接音と初期反射の計算と、初期反射のインパルス応答（モノラル）の生成を入れた。後期残響（レイトレーシング）と、プラグインでの畳み込みはまだない。
+**Step 4（音響レイトレーシング）まで承認済み。Step 5（ハイブリッド IR 生成）はレビュー待ち。** ビルドの仕組み、テスト、CI と、入力をそのまま出すだけのプラグイン（VST3、Standalone）がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）がある。プラグインでの畳み込みはまだない（Step 6）。それまでは、次の CLI で IR を WAV に書き出して聴ける。
+
+## CLI
+
+```sh
+build/release/cli/spatial_cli --room 20,14,8 --material wood --floor carpet --ceiling plasterboard \
+    --scattering 0.4 --source 10,3,1.5 --listener 8,10,1.5 --length 3 --output hall.wav
+```
+
+直方体の部屋の IR（既定は初期反射＋後期残響のステレオ、48 kHz、32 bit float）を書き、帯域ごとの T30、T20、EDT、C80 などの表を出す。直接音を含める `--direct`、3 つを別ファイルにする `--split`、品質の `--quality draft|normal|high|ultra` などは `--help` を見る。材質の識別子は `--list-materials`。試聴用の IR 一式は `scripts/render-listening-irs.sh` で作る。
 
 ## ドキュメント
 

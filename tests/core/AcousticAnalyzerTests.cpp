@@ -1,0 +1,279 @@
+#include <spatial/AcousticAnalyzer.h>
+#include <spatial/AcousticMaterial.h>
+#include <spatial/ImpulseResponseGenerator.h>
+#include <spatial/RandomStream.h>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <numbers>
+#include <vector>
+
+using Catch::Matchers::WithinAbs;
+using Catch::Matchers::WithinRel;
+using spatial::IrChannel;
+using spatial::SimulationBands;
+using spatial::simulationBandCount;
+
+namespace
+{
+constexpr double sampleRate = 48000.0;
+
+// White Gaussian noise with an exponential envelope of the given RT60
+// (the same in every band), plus a constant noise floor relative to the
+// power at t = 0. The last 20 ms fade out like an IR.
+std::vector<float> decayingNoise (double reverberationSeconds, double lengthSeconds, double floorDb = -400.0, std::uint64_t seed = 1)
+{
+    spatial::RandomStream random (seed, 7);
+    const auto gaussian = [&random] {
+        const auto u = 1.0 - random.nextDouble();
+        const auto v = random.nextDouble();
+        return std::sqrt (-2.0 * std::log (u)) * std::cos (2.0 * std::numbers::pi * v);
+    };
+    const auto samples = static_cast<std::size_t> (std::llround (lengthSeconds * sampleRate));
+    const auto floorAmplitude = std::pow (10.0, floorDb / 20.0);
+    std::vector<float> waveform (samples);
+    for (std::size_t n = 0; n < samples; ++n)
+    {
+        const auto t = static_cast<double> (n) / sampleRate;
+        const auto envelope = std::pow (10.0, -3.0 * t / reverberationSeconds);
+        auto value = 0.01 * (envelope * gaussian() + floorAmplitude * gaussian());
+        const auto fromEnd = lengthSeconds - t;
+        if (fromEnd < 0.02)
+            value *= 0.5 - 0.5 * std::cos (std::numbers::pi * fromEnd / 0.02);
+        waveform[n] = static_cast<float> (value);
+    }
+    return waveform;
+}
+
+spatial::ImpulseResponse responseOf (std::vector<float> direct, std::vector<float> late, double lengthSeconds)
+{
+    spatial::ImpulseResponse response;
+    response.accepted = true;
+    response.sampleRateHz = sampleRate;
+    response.timeFrame = { 0.01, lengthSeconds };
+    for (const auto channel : spatial::allIrChannels)
+    {
+        response.direct[spatial::channelIndex (channel)] = direct;
+        response.late[spatial::channelIndex (channel)] = late;
+    }
+    response.firstReflectionSeconds = 0.0123;
+    return response;
+}
+} // namespace
+
+TEST_CASE ("The analysis band filters are power complementary", "[core][analysis]")
+{
+    for (auto frequencyHz = 1.0; frequencyHz < 48000.0; frequencyHz *= 1.01)
+    {
+        auto power = 0.0;
+        for (const auto weight : spatial::analysisBandWeights (frequencyHz))
+        {
+            CHECK (weight >= 0.0);
+            power += weight * weight;
+        }
+        CHECK_THAT (power, WithinAbs (1.0, 1e-12));
+    }
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+        CHECK (spatial::analysisBandWeights (spatial::exactBandFrequenciesHz[band])[band] == 1.0);
+}
+
+TEST_CASE ("T30, T20 and EDT of an exponential decay are its RT60", "[core][analysis]")
+{
+    // One noise decay measures its RT60 with a random error: over 64 seeds
+    // the standard deviation of T30 was 0.3-6.7 % and of EDT 1-20 %
+    // (largest in the low bands and for short decays, which hold the fewest
+    // independent samples), while the means stayed within 1.6 % (T30) and
+    // 6.4 % (EDT, 125 Hz at RT60 0.4 s). So the mean over 16 seeds is
+    // compared with RT60: it passes within 4 standard errors (the same rule
+    // as the ray tracing tests), or within 1 %.
+    constexpr int seeds = 16;
+    for (const auto reverberationSeconds : { 0.4, 1.0, 2.5 })
+    {
+        CAPTURE (reverberationSeconds);
+        const auto lengthSeconds = std::min (10.0, 1.1 * reverberationSeconds + 0.3);
+        // [measure][band][seed]: measured / RT60.
+        std::array<std::array<std::vector<double>, simulationBandCount>, 3> ratios;
+        for (std::uint64_t seed = 1; seed <= seeds; ++seed)
+        {
+            const auto decay = spatial::analyzeDecay (decayingNoise (reverberationSeconds, lengthSeconds, -400.0, seed), sampleRate, lengthSeconds);
+            for (std::size_t band = 0; band < simulationBandCount; ++band)
+            {
+                CAPTURE (seed, band);
+                const auto& result = decay.bands[band];
+                CHECK (result.decayRangeDb > 45.0);
+                REQUIRE (result.t30Seconds.has_value());
+                REQUIRE (result.t20Seconds.has_value());
+                REQUIRE (result.edtSeconds.has_value());
+                CHECK (spatial::reverberationTimeSeconds (result) == result.t30Seconds);
+                ratios[0][band].push_back (*result.t30Seconds / reverberationSeconds);
+                ratios[1][band].push_back (*result.t20Seconds / reverberationSeconds);
+                ratios[2][band].push_back (*result.edtSeconds / reverberationSeconds);
+
+                // The EDC starts near 0 dB (the filters spread a little
+                // energy before t = 0, which EDC(start) includes) and never
+                // rises.
+                const auto& edc = decay.edcDb[band];
+                REQUIRE (! edc.empty());
+                CHECK (edc.front() <= 0.0f);
+                CHECK (edc.front() > -0.5f);
+                for (std::size_t i = 1; i < edc.size(); ++i)
+                    CHECK (edc[i] <= edc[i - 1]);
+            }
+        }
+        for (std::size_t measure = 0; measure < ratios.size(); ++measure)
+        {
+            for (std::size_t band = 0; band < simulationBandCount; ++band)
+            {
+                const auto& values = ratios[measure][band];
+                auto mean = 0.0;
+                for (const auto value : values)
+                    mean += value / seeds;
+                auto variance = 0.0;
+                for (const auto value : values)
+                    variance += (value - mean) * (value - mean) / (seeds - 1);
+                const auto standardError = std::sqrt (variance / seeds);
+                CAPTURE (measure, band, mean, standardError);
+                CHECK (std::abs (mean - 1.0) <= std::max (4.0 * standardError, 0.01));
+            }
+        }
+    }
+}
+
+TEST_CASE ("A noise floor ends the decay range, but not the reverberation time", "[core][analysis]")
+{
+    constexpr double reverberationSeconds = 1.0;
+    constexpr double lengthSeconds = 2.0;
+
+    // Floor 70 dB below the start: T30 still measured and close to RT60.
+    const auto deep = spatial::analyzeDecay (decayingNoise (reverberationSeconds, lengthSeconds, -70.0), sampleRate, lengthSeconds);
+    for (std::size_t band = 2; band < simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        const auto& result = deep.bands[band];
+        CHECK (result.decayRangeDb > 45.0);
+        REQUIRE (result.t30Seconds.has_value());
+        CHECK_THAT (*result.t30Seconds, WithinRel (reverberationSeconds, 0.05));
+    }
+
+    // Floor 30 dB below the start: neither T30 nor T20, EDT still.
+    const auto shallow = spatial::analyzeDecay (decayingNoise (reverberationSeconds, lengthSeconds, -30.0), sampleRate, lengthSeconds);
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        const auto& result = shallow.bands[band];
+        CHECK (result.decayRangeDb < 35.0);
+        CHECK (! result.t30Seconds.has_value());
+        CHECK (! result.t20Seconds.has_value());
+        CHECK (! spatial::reverberationTimeSeconds (result).has_value());
+        CHECK (result.edtSeconds.has_value());
+    }
+}
+
+TEST_CASE ("An IR far shorter than its decay gives no reverberation time", "[core][analysis]")
+{
+    // RT60 3 s cut at 0.6 s: the level falls only 12 dB inside the IR.
+    const auto decay = spatial::analyzeDecay (decayingNoise (3.0, 0.6), sampleRate, 0.6);
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        CHECK (! decay.bands[band].t30Seconds.has_value());
+        CHECK (! decay.bands[band].t20Seconds.has_value());
+    }
+}
+
+TEST_CASE ("A silent IR has no decay", "[core][analysis]")
+{
+    const std::vector<float> silence (48000, 0.0f);
+    const auto decay = spatial::analyzeDecay (silence, sampleRate, 1.0);
+    for (const auto& band : decay.bands)
+    {
+        CHECK (band.decayRangeDb == 0.0);
+        CHECK (! band.t30Seconds.has_value());
+        CHECK (! band.edtSeconds.has_value());
+        CHECK (! band.c80Db.has_value());
+        CHECK (band.energy == 0.0);
+    }
+    const auto empty = spatial::analyzeDecay ({}, sampleRate, 1.0);
+    CHECK (empty.bands[3].decayRangeDb == 0.0);
+}
+
+TEST_CASE ("C80 and the direct-to-reverberant ratio of two equal impulses", "[core][analysis]")
+{
+    // Direct sound at t = 0 and one reflection of the same size at 0.1 s:
+    // C80 and D/R are 0 dB, broadband and in every band.
+    constexpr double lengthSeconds = 0.5;
+    std::vector<float> direct (1, 1.0f);
+    std::vector<float> late (static_cast<std::size_t> (0.1 * sampleRate) + 1, 0.0f);
+    late.back() = 1.0f;
+    const auto analysis = spatial::analyzeImpulseResponse (responseOf (direct, late, lengthSeconds));
+
+    REQUIRE (analysis.c80Db.has_value());
+    CHECK_THAT (*analysis.c80Db, WithinAbs (0.0, 1e-6));
+    REQUIRE (analysis.directToReverberantDb.has_value());
+    CHECK_THAT (*analysis.directToReverberantDb, WithinAbs (0.0, 1e-6));
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        REQUIRE (analysis.directToReverberantBandsDb[band].has_value());
+        CHECK_THAT (*analysis.directToReverberantBandsDb[band], WithinAbs (0.0, 1e-6));
+        // The band filters spread each impulse a little in time.
+        REQUIRE (analysis.decay.bands[band].c80Db.has_value());
+        CHECK_THAT (*analysis.decay.bands[band].c80Db, WithinAbs (0.0, 0.2));
+    }
+    REQUIRE (analysis.firstReflectionSeconds.has_value());
+    CHECK (*analysis.firstReflectionSeconds == 0.0123);
+
+    // Without any energy after the direct sound, D/R and C80 are missing.
+    const auto dryOnly = spatial::analyzeImpulseResponse (responseOf (direct, {}, lengthSeconds));
+    CHECK (! dryOnly.directToReverberantDb.has_value());
+    CHECK (! dryOnly.c80Db.has_value());
+}
+
+TEST_CASE ("The third-octave spectrum of a unit impulse is flat at 0 dB", "[core][analysis]")
+{
+    std::vector<float> impulse (1000, 0.0f);
+    impulse[0] = 1.0f;
+    std::vector<double> frequencies, levels;
+    spatial::thirdOctaveSpectrum (impulse, sampleRate, frequencies, levels);
+    REQUIRE (frequencies.size() == levels.size());
+    REQUIRE (frequencies.size() >= 30);
+    CHECK (frequencies.front() < 25.0);
+    CHECK (frequencies.back() * std::pow (2.0, 1.0 / 6.0) <= 0.5 * sampleRate);
+    for (const auto level : levels)
+        CHECK_THAT (level, WithinAbs (0.0, 1e-9));
+}
+
+TEST_CASE ("Sabine and Eyring follow their formulas", "[core][analysis]")
+{
+    spatial::MaterialBands absorption {};
+    absorption.fill (0.2);
+    std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
+    materials.fill (spatial::makeCustomMaterial ("test", absorption, 0.0));
+    const spatial::RoomModel room ({ 10.0, 8.0, 4.0 }, materials);
+    const spatial::Medium medium;
+
+    const auto sabine = spatial::sabineReverberationTimeSeconds (room, medium);
+    const auto eyring = spatial::eyringReverberationTimeSeconds (room, medium);
+    const auto volume = room.volume();
+    const auto surface = room.surfaceArea();
+    const auto c = medium.speedOfSound();
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        const auto alpha = room.material (spatial::Face::left).simulationAbsorption()[band];
+        const auto m = medium.airAbsorptionDecibelsPerMetre()[band] * std::numbers::ln10 / 10.0;
+        CHECK_THAT (sabine[band], WithinRel (24.0 * std::numbers::ln10 * volume / (c * (surface * alpha + 4.0 * m * volume)), 1e-12));
+        CHECK_THAT (eyring[band], WithinRel (24.0 * std::numbers::ln10 * volume / (c * (-surface * std::log (1.0 - alpha) + 4.0 * m * volume)), 1e-12));
+        CHECK (eyring[band] < sabine[band]);
+    }
+
+    absorption.fill (1.0);
+    materials.fill (spatial::makeCustomMaterial ("test", absorption, 0.0));
+    const auto anechoic = spatial::eyringReverberationTimeSeconds (spatial::RoomModel ({ 10.0, 8.0, 4.0 }, materials), medium);
+    for (const auto value : anechoic)
+        CHECK (value == 0.0);
+}

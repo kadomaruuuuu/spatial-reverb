@@ -2,11 +2,14 @@ include(Catch)
 
 # Tests for spatial_core. They must not depend on JUCE.
 add_executable(spatial_core_tests
+    core/AcousticAnalyzerTests.cpp
     core/AcousticMaterialTests.cpp
     core/BandSplitTests.cpp
     core/FftTests.cpp
     core/GeometryTests.cpp
     core/ImageSourceEngineTests.cpp
+    core/ImpulseResponseGeneratorTests.cpp
+    core/LateReverbTests.cpp
     core/MediumTests.cpp
     core/OrientationTests.cpp
     core/PropagationTests.cpp
@@ -16,13 +19,23 @@ add_executable(spatial_core_tests
     core/ReflectionTests.cpp
     core/RoomModelTests.cpp
     core/SimulationSceneTests.cpp
-    core/VersionTests.cpp)
+    core/VersionTests.cpp
+    core/WavWriterTests.cpp)
 target_link_libraries(spatial_core_tests PRIVATE spatial::core Catch2::Catch2WithMain)
 spatial_enable_strict_warnings(spatial_core_tests)
 spatial_enable_realtime_sanitizer(spatial_core_tests)
 catch_discover_tests(spatial_core_tests
     DISCOVERY_MODE PRE_TEST
     TEST_PREFIX "core: ")
+
+# Tests of the command line of spatial_cli (no JUCE either).
+add_executable(spatial_cli_tests
+    cli/CliOptionsTests.cpp)
+target_link_libraries(spatial_cli_tests PRIVATE spatial_cli_options Catch2::Catch2WithMain)
+spatial_enable_strict_warnings(spatial_cli_tests)
+catch_discover_tests(spatial_cli_tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "cli: ")
 
 # Benchmarks of spatial_core (docs/performance.md). Built with the tests,
 # but not run by ctest: run build/<preset>/tests/spatial_core_bench by hand,

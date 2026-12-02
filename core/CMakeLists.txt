@@ -4,12 +4,15 @@
 # downloading JUCE to check this.
 
 add_library(spatial_core STATIC
+    src/AcousticAnalyzer.cpp
     src/AcousticMaterial.cpp
     src/BandSplit.cpp
     src/Fft.cpp
     src/Geometry.cpp
     src/ImageSourceEngine.cpp
+    src/ImpulseResponseGenerator.cpp
     src/IrTimeFrame.cpp
+    src/LateReverb.cpp
     src/Medium.cpp
     src/Orientation.cpp
     src/RayTracingEngine.cpp
@@ -17,7 +20,8 @@ add_library(spatial_core STATIC
     src/ReflectionRenderer.cpp
     src/RoomModel.cpp
     src/SimulationScene.cpp
-    src/Version.cpp)
+    src/Version.cpp
+    src/WavWriter.cpp)
 add_library(spatial::core ALIAS spatial_core)
 
 target_include_directories(spatial_core PUBLIC

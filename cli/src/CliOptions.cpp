@@ -1,0 +1,339 @@
+#include "CliOptions.h"
+
+#include <spatial/AcousticMaterial.h>
+#include <spatial/IrTimeFrame.h>
+#include <spatial/Medium.h>
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <numbers>
+#include <sstream>
+
+namespace spatial::cli
+{
+
+namespace
+{
+bool parseDouble (std::string_view text, double& value)
+{
+    if (text.empty())
+        return false;
+    const auto* first = text.data();
+    const auto* last = text.data() + text.size();
+    if (*first == '+')
+        ++first;
+    const auto [end, error] = std::from_chars (first, last, value);
+    return error == std::errc {} && end == last && std::isfinite (value);
+}
+
+template <typename Integer>
+bool parseInteger (std::string_view text, Integer& value)
+{
+    if (text.empty())
+        return false;
+    const auto [end, error] = std::from_chars (text.data(), text.data() + text.size(), value);
+    return error == std::errc {} && end == text.data() + text.size();
+}
+
+bool parseTriple (std::string_view text, std::array<double, 3>& values)
+{
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        const auto comma = text.find (',');
+        const auto last = i == 2;
+        if (last != (comma == std::string_view::npos))
+            return false;
+        if (! parseDouble (text.substr (0, comma), values[i]))
+            return false;
+        if (! last)
+            text.remove_prefix (comma + 1);
+    }
+    return true;
+}
+
+std::optional<std::size_t> faceOption (std::string_view name)
+{
+    constexpr std::array<std::string_view, faceCount> names { "--left", "--right", "--front", "--back", "--floor", "--ceiling" };
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (name == names[i])
+            return i;
+    return std::nullopt;
+}
+} // namespace
+
+ParseResult parseArguments (std::span<const std::string_view> arguments)
+{
+    ParseResult result;
+    auto& options = result.options;
+    const auto fail = [&] (std::string message) {
+        result.error = std::move (message);
+        return result;
+    };
+
+    for (std::size_t i = 0; i < arguments.size(); ++i)
+    {
+        const auto name = arguments[i];
+        if (name == "--help" || name == "-h")
+        {
+            options.help = true;
+            continue;
+        }
+        if (name == "--list-materials")
+        {
+            options.listMaterials = true;
+            continue;
+        }
+        if (name == "--mono")
+        {
+            options.mono = true;
+            continue;
+        }
+        if (name == "--direct")
+        {
+            options.parts = OutputParts::withDirect;
+            continue;
+        }
+        if (name == "--split")
+        {
+            options.parts = OutputParts::split;
+            continue;
+        }
+        if (name == "--quiet")
+        {
+            options.quiet = true;
+            continue;
+        }
+
+        if (i + 1 >= arguments.size())
+            return fail ("missing value after " + std::string (name));
+        const auto value = arguments[++i];
+        const auto badValue = [&] { return fail ("invalid value for " + std::string (name) + ": " + std::string (value)); };
+
+        std::array<double, 3> triple {};
+        double number = 0.0;
+        if (name == "--room")
+        {
+            if (! parseTriple (value, triple))
+                return badValue();
+            options.room = { triple[0], triple[1], triple[2] };
+        }
+        else if (name == "--source" || name == "--listener")
+        {
+            if (! parseTriple (value, triple))
+                return badValue();
+            (name == "--source" ? options.source : options.listener) = Vec3 { triple[0], triple[1], triple[2] };
+        }
+        else if (name == "--material")
+        {
+            options.materials.fill (std::string (value));
+        }
+        else if (const auto face = faceOption (name))
+        {
+            options.materials[*face] = std::string (value);
+        }
+        else if (name == "--quality")
+        {
+            if (value == "draft")
+                options.quality = SimulationQuality::draft;
+            else if (value == "normal")
+                options.quality = SimulationQuality::normal;
+            else if (value == "high")
+                options.quality = SimulationQuality::high;
+            else if (value == "ultra")
+                options.quality = SimulationQuality::ultra;
+            else
+                return badValue();
+        }
+        else if (name == "--rays")
+        {
+            std::uint64_t rays = 0;
+            if (! parseInteger (value, rays) || rays == 0)
+                return badValue();
+            options.rays = rays;
+        }
+        else if (name == "--max-reflections")
+        {
+            int reflections = 0;
+            if (! parseInteger (value, reflections) || reflections < 0)
+                return badValue();
+            options.maxReflections = reflections;
+        }
+        else if (name == "--seed")
+        {
+            if (! parseInteger (value, options.seed))
+                return badValue();
+        }
+        else if (name == "--ism-order")
+        {
+            if (! parseInteger (value, options.imageSourceOrder) || options.imageSourceOrder < ImageSourceSettings::minOrder
+                || options.imageSourceOrder > ImageSourceSettings::maxOrderLimit)
+                return badValue();
+        }
+        else if (name == "--threads")
+        {
+            if (! parseInteger (value, options.threads))
+                return badValue();
+        }
+        else if (name == "--output" || name == "-o")
+        {
+            options.output = std::filesystem::path (std::string (value));
+        }
+        else if (parseDouble (value, number))
+        {
+            if (name == "--yaw")
+                options.yawDegrees = number;
+            else if (name == "--pitch")
+                options.pitchDegrees = number;
+            else if (name == "--temperature")
+                options.temperatureC = number;
+            else if (name == "--humidity")
+                options.humidityPercent = number;
+            else if (name == "--length")
+                options.lengthSeconds = number;
+            else if (name == "--rate")
+                options.sampleRateHz = number;
+            else if (name == "--separation")
+                options.stereoSeparation = number;
+            else if (name == "--receiver-radius")
+                options.receiverRadiusM = number;
+            else if (name == "--scattering")
+            {
+                if (number < 0.0 || number > 1.0)
+                    return badValue();
+                options.scattering = number;
+            }
+            else
+                return fail ("unknown option " + std::string (name));
+        }
+        else if (name == "--yaw" || name == "--pitch" || name == "--temperature" || name == "--humidity" || name == "--length"
+                 || name == "--rate" || name == "--separation" || name == "--receiver-radius" || name == "--scattering")
+        {
+            return badValue();
+        }
+        else
+        {
+            return fail ("unknown option " + std::string (name));
+        }
+    }
+
+    if (! options.help && ! options.listMaterials && options.output.empty())
+        return fail ("--output is required");
+    return result;
+}
+
+std::string usageText()
+{
+    return R"(Usage: spatial_cli --output FILE.wav [options]
+
+Simulates a box room and writes its impulse response as a 32-bit float WAV
+(docs/acoustic-model.md 5). Positions outside the allowed range are moved
+into it (acoustic-model.md 1.1); the report shows the values used.
+
+Room
+  --room W,D,H             size in metres (default 10,8,4)
+  --material ID            material of every face (default plasterboard)
+  --left/--right/--front/--back/--floor/--ceiling ID
+                           material of one face (x = 0, x = W, y = 0,
+                           y = D, z = 0, z = H)
+  --scattering S           scattering coefficient 0..1 of every face
+                           (default: each material's own)
+  --list-materials         print the material identifiers and exit
+  --temperature C          air temperature (default 20)
+  --humidity PERCENT       relative humidity (default 50)
+
+Source and listener
+  --source X,Y,Z           default (0.3 W, 0.35 D, min(1.5, H/2))
+  --listener X,Y,Z         default (0.65 W, 0.6 D, same height)
+  --yaw DEG --pitch DEG    listener orientation (default: facing the source)
+
+Simulation
+  --quality draft|normal|high|ultra   (default normal)
+  --rays N --max-reflections N        override the quality preset
+  --ism-order N            image source order 0..6 (default 3)
+  --receiver-radius M      receiver sphere radius (default 0.3)
+  --seed N                 random seed (default 0)
+  --threads N              ray tracing threads (default: all)
+
+Output
+  --output FILE.wav        required
+  --length SECONDS         IR length 0.1..10 (default 2)
+  --rate HZ                sample rate (default 48000)
+  --separation K           stereo separation 0..1 (default 0.8)
+  --mono                   one channel instead of two
+  --direct                 include the direct sound (default: early + late)
+  --split                  three files: FILE-direct, FILE-early, FILE-late
+  --quiet                  print nothing but errors
+)";
+}
+
+SceneResult makeScene (const Options& options)
+{
+    SceneResult result;
+    std::array<AcousticMaterial, faceCount> materials;
+    for (std::size_t face = 0; face < faceCount; ++face)
+    {
+        const auto* material = findPresetMaterial (options.materials[face]);
+        if (material == nullptr)
+        {
+            result.error = "unknown material " + options.materials[face] + " (see --list-materials)";
+            return result;
+        }
+        materials[face] = options.scattering ? makeCustomMaterial (material->name, material->absorption, *options.scattering) : *material;
+    }
+
+    SimulationScene scene { RoomModel (options.room, materials), {}, {}, Medium (options.temperatureC, options.humidityPercent) };
+    const auto& size = scene.room.dimensions();
+    const auto height = std::min (1.5, 0.5 * size.heightM);
+    scene.source.positionM = options.source.value_or (Vec3 { 0.3 * size.widthM, 0.35 * size.depthM, height });
+    scene.listener.positionM = options.listener.value_or (Vec3 { 0.65 * size.widthM, 0.6 * size.depthM, height });
+
+    const auto before = scene;
+    scene = applyPositionConstraints (scene);
+    result.positionsMoved = ! (before.source.positionM == scene.source.positionM && before.listener.positionM == scene.listener.positionM);
+
+    if (options.yawDegrees)
+    {
+        scene.listener.orientation.yawDegrees = *options.yawDegrees;
+    }
+    else
+    {
+        // forward = (-sin yaw, cos yaw) in the horizontal plane.
+        const auto towards = scene.source.positionM - scene.listener.positionM;
+        scene.listener.orientation.yawDegrees = std::atan2 (-towards.x, towards.y) * 180.0 / std::numbers::pi;
+    }
+    scene.listener.orientation.pitchDegrees = options.pitchDegrees;
+    result.scene = scene;
+    return result;
+}
+
+RayTracingSettings makeRayTracingSettings (const Options& options, const SimulationScene& scene)
+{
+    RayTracingSettings settings;
+    const auto preset = qualityPreset (options.quality);
+    settings.rayCount = options.rays.value_or (preset.rayCount);
+    settings.maxReflections = options.maxReflections.value_or (preset.maxReflections);
+    settings.imageSourceOrder = options.imageSourceOrder;
+    settings.receiverRadiusM = options.receiverRadiusM;
+    settings.stereoSeparation = options.stereoSeparation;
+    settings.seed = options.seed;
+    settings.timeFrame = wetTimeFrame (scene, options.lengthSeconds);
+    return settings;
+}
+
+std::vector<std::filesystem::path> outputPaths (const Options& options)
+{
+    if (options.parts != OutputParts::split)
+        return { options.output };
+
+    std::vector<std::filesystem::path> paths;
+    for (const auto* part : { "-direct", "-early", "-late" })
+    {
+        auto path = options.output;
+        path.replace_filename (options.output.stem().string() + part + options.output.extension().string());
+        paths.push_back (path);
+    }
+    return paths;
+}
+
+} // namespace spatial::cli
