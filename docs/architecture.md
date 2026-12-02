@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 設計案（レビュー待ち）。
+状態: Step 0 で承認された設計（2026-12-02）。
 
 ## 1. リポジトリ構成
 
@@ -18,7 +18,10 @@ spatial-reverb/
 ├── tests/
 │   ├── core/               物理演算と音響特性のテスト
 │   ├── plugin/             DSP とプラグインのテスト
+│   ├── rtsan/              RealtimeSanitizer が働いていることの確認
+│   ├── support/            テストの補助（オーディオスレッド扱いの呼び出し、画面の有無）
 │   └── bench/              パフォーマンス計測
+├── scripts/                補助スクリプト（pluginval の取得と実行）
 ├── presets/                空間プリセット（JSON）
 ├── docs/
 └── .github/workflows/

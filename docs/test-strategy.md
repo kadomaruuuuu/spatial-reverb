@@ -1,6 +1,6 @@
 # テスト戦略
 
-状態: Step 0 設計案（レビュー待ち）。
+状態: Step 0 で承認された設計（2026-12-02）。Step 1 でテストの骨組みと CI を整えた（2 節の後半と 7 節）。
 
 ## 1. 方針
 
@@ -18,6 +18,18 @@
 | DSP とプラグイン | `tests/plugin/` | 毎回の CI | 1、6、9 |
 | パフォーマンス | `tests/bench/` | 手動と、リリース前 | 4、5、6、10 |
 | プラグイン検証（pluginval） | CI のジョブ | 毎回の CI（Step 1 から） | 1、10 |
+
+CI（`.github/workflows/ci.yml`）は組織の自前のランナーで、毎回 Linux の 5 構成をビルドしてテストする。警告はエラーとして扱う。Windows と macOS の CI はない（known-limitations.md 4 節）。
+
+| 構成 | 内容 |
+|---|---|
+| `core-only` | JUCE なしで `spatial_core` とそのテストだけ。core が JUCE に依存していないことを確かめる |
+| `release` | すべてのテストと pluginval（strictness 5） |
+| `asan` | AddressSanitizer＋UndefinedBehaviorSanitizer（GCC） |
+| `tsan` | ThreadSanitizer（GCC） |
+| `rtsan` | Clang の RealtimeSanitizer。`spatial::test::runAsAudioThread` に包んだ呼び出しの中で、メモリの確保やブロックするロックが起きると失敗する。わざとメモリを確保して止められることを期待するテストで、検査が働いていることも確かめる |
+
+`[gui]` タグのテスト（ウィンドウを開く）は、画面（`DISPLAY` か `WAYLAND_DISPLAY`）がないとスキップになる。CI のランナーには画面がないので、GUI のテストは開発機の画面のある環境で実行し、結果を Step の報告に書く。
 
 ## 3. 物理演算テスト
 
@@ -93,7 +105,7 @@ CI のマシンは性能が一定でないので、CI ではパフォーマン�
 
 ## 7. プラグイン検証
 
-- pluginval（安定版 v1.0.4 を固定。v2 はベータのため採用しない）を CI で strictness 5、リリース前に 10 で実行する。
+- pluginval（安定版 v1.0.4 を固定。v2 はベータのため採用しない）を CI で strictness 5、リリース前に 10 で実行する。実行には `scripts/run-pluginval.sh` を使う。CI のランナーには画面がないので、CI では `--skip-gui-tests` が付き、エディタを開くテストなど 4 項目が省かれる。GUI を含む検証は開発機で行う。
 - 実際の DAW での確認は手作業で行い、確認した DAW、バージョン、OS、確認した操作を記録する。開発機で使える候補: REAPER、Ableton Live（Wine 上。Linux 版 VST3 の読み込みには使えない）、自作ホスト。
 
 ## 8. 人の耳での評価が必要な項目

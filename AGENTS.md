@@ -11,4 +11,4 @@
 3. [docs/requirements.md](docs/requirements.md) — 要件と未決事項
 4. 担当する部分の設計書（`docs/acoustic-model.md`、`docs/dsp-design.md`、`docs/threading-model.md`、`docs/gui-design.md`）
 
-現在は Step 0（設計）のレビュー待ちで、承認が出るまで実装を始めない。
+現在は Step 1（プロジェクト基盤）のレビュー待ちで、承認が出るまで Step 2 を始めない。

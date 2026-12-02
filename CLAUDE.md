@@ -4,7 +4,7 @@ AI エージェントと人の両方に向けた作業ルール。`AGENTS.md` �
 
 ## 現在の位置
 
-Step 0（設計）完了、レビュー待ち。承認が出るまで実装を始めない。
+Step 0（設計）は承認され、マージ済み。Step 1（プロジェクト基盤）を実装し、Pull Request のレビュー待ち。承認が出るまで Step 2 を始めない。
 進み具合は `docs/development-plan.md` を見る。
 
 ## 進め方
@@ -47,4 +47,18 @@ Step 0（設計）完了、レビュー待ち。承認が出るまで実装を�
 
 ## ビルドとテスト
 
-Step 1 で整備する。整備したらここにコマンドを書く。
+必要なもの: CMake 3.25 以上、Ninja、C++20 の GCC か Clang（`rtsan` の構成だけは Clang 20 以上）。Linux では JUCE が使うパッケージ（X11、Xi、FreeType、fontconfig、ALSA など）。
+
+```sh
+cmake --preset debug          # 構成。初回は JUCE と Catch2 を取得し、SHA-256 を確かめる
+cmake --build --preset debug  # ビルド
+ctest --preset debug          # テスト
+scripts/run-pluginval.sh "build/debug/plugin/SpatialReverb_artefacts/Debug/VST3/Spatial Reverb.vst3" 5
+```
+
+- プリセット: `debug`、`release`、`asan`（AddressSanitizer＋UndefinedBehaviorSanitizer）、`tsan`（ThreadSanitizer）、`rtsan`（Clang の RealtimeSanitizer）、`core-only`（JUCE なしで `spatial_core` とそのテストだけ）。
+- CI と同じく警告をエラーにするには、構成のときに `-DSPATIAL_WARNINGS_AS_ERRORS=ON` を付ける。
+- 取得したアーカイブは `.cache/downloads/` に置いて使い回す（環境変数 `SPATIAL_DOWNLOAD_CACHE` で場所を変えられる）。手元のソースを使うときは `-DFETCHCONTENT_SOURCE_DIR_JUCE=<パス>` か `-DFETCHCONTENT_SOURCE_DIR_CATCH2=<パス>` を付ける。
+- 画面（`DISPLAY` か `WAYLAND_DISPLAY`）がないと、`[gui]` のテストはスキップになり、pluginval は GUI のテストを省く。GUI のテストは画面のある環境で実行する。
+- オーディオスレッドで呼ばれるコードをテストするときは、呼び出しを `spatial::test::runAsAudioThread` で包む。`rtsan` の構成では、その中でメモリの確保やブロックするロックが起きるとテストが止まる。
+- CI（`.github/workflows/ci.yml`）は組織の自前のランナー（ラベル `fast`）で、Linux の 5 構成（`core-only`、`release`＋pluginval、`asan`、`tsan`、`rtsan`）を動かす。

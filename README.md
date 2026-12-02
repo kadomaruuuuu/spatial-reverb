@@ -6,7 +6,7 @@
 
 ## 現在の状態
 
-**Step 0（要件定義と基本設計）が終わり、設計レビュー待ち。** 製品のコードはまだない。ビルドできるものもない。
+**Step 1（プロジェクト基盤）を実装し、レビュー待ち。** ビルドの仕組み、テスト、CI と、入力をそのまま出すだけのプラグイン（VST3、Standalone）がある。音響計算はまだない。
 
 ## ドキュメント
 
@@ -24,11 +24,20 @@
 | [docs/known-limitations.md](docs/known-limitations.md) | モデルの限界と近似 |
 | [docs/references.md](docs/references.md) | 出典、ライセンス |
 
-レビューでは、まず requirements.md の 6 節（仕様への指摘）と development-plan.md の 4 節（リスク）を見てほしい。
+## ビルド
 
-## 技術構成（予定）
+```sh
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
+```
 
-C++20、JUCE 9.0.6、CMake、Catch2 v3。VST3 と Standalone。Linux、Windows、macOS。
+できるもの: `build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3` と `build/release/plugin/SpatialReverb_artefacts/Release/Standalone/Spatial Reverb`。
+必要なもの、プリセットの一覧、手元のソースを使う方法、pluginval の実行は [CLAUDE.md](CLAUDE.md) の「ビルドとテスト」にある。
+
+## 技術構成
+
+C++20、JUCE 9.0.6、Catch2 v3.16.1、CMake（3.25 以上）と Ninja。VST3 と Standalone。対象は Linux、Windows、macOS で、いまビルドとテストをしているのは Linux だけ。
 
 ## ライセンス
 

@@ -2,7 +2,7 @@
 
 生成した IR を入力音声にリアルタイムで畳み込む部分の設計。
 
-状態: Step 0 設計案（レビュー待ち）。JUCE のタグ `9.0.6` の `modules/juce_dsp/frequency/juce_Convolution.{h,cpp}` を読んだ結果に基づく（2026-12-02 取得。同日の master と内容が同じことを確認した）。読んだだけで、動かして確かめてはいない。動作の確認は Step 6 で行う。
+状態: Step 0 で承認された設計（2026-12-02）。JUCE のタグ `9.0.6` の `modules/juce_dsp/frequency/juce_Convolution.{h,cpp}` を読んだ結果に基づく（2026-12-02 取得。同日の master と内容が同じことを確認した）。読んだだけで、動かして確かめてはいない。動作の確認は Step 6 で行う。
 
 ## 1. 信号の流れ
 

@@ -1,6 +1,6 @@
 # スレッドモデル
 
-状態: Step 0 設計案（レビュー待ち）。
+状態: Step 0 で承認された設計（2026-12-02）。
 
 ## 1. スレッドの一覧
 
@@ -305,7 +305,7 @@ R = latestRequested を、確かめるたびに読み直した値
 
 ## 6. リアルタイム安全性の確認方法
 
-- デバッグビルドで、オーディオスレッド上の `malloc` / `free` を検出する仕組みを入れたテストを用意する（Linux では `malloc` フックの差し替え、または Clang の RealtimeSanitizer `-fsanitize=realtime`。この PC の Clang 23 で使えるかを Step 1 で確認する）。
+- デバッグビルドで、オーディオスレッド上の `malloc` / `free` を検出する仕組みを入れたテストを用意する。Step 1 で、この PC の Clang 23 で RealtimeSanitizer（`-fsanitize=realtime`）が使えることを確かめ、`rtsan` の構成に入れた。テストの中で `spatial::test::runAsAudioThread` に包んだ呼び出しが検査の対象になる。実行時ライブラリを共有ライブラリにリンクできないので、検査はテストの実行ファイルの中だけで行い、DAW に読み込んだ VST3 では行わない。
 - ThreadSanitizer を付けたテストを CI で実行する。
 - `processBlock` の処理時間の分布（平均、p99、最大）を測る。
 
