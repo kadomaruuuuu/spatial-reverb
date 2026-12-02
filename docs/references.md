@@ -201,6 +201,7 @@ R2 の付録（303 ページ）は、吸音率の表の大半を、PTB の室内
 | actions/checkout | v7.0.1（コミット `3d3c42e5aac5ba805825da76410c181273ba90b1` で固定） | MIT | GitHub のライセンス情報で確認した。CI だけで使う |
 | libX11 | 1.8.14（OS のパッケージ。版はこのリポジトリでは固定しない） | MIT AND X11 | パッケージの表示と `/usr/share/licenses/libx11/COPYING` で確認した。Linux のテストのプログラムだけがリンクし、ウィンドウが表示されたかを X サーバーに問い合わせる。JUCE も実行時に読み込む |
 | Xvfb、xvfb-run | xorg-server-xvfb 21.1.25（CI のランナーの OS のパッケージ。2026-12-02 に導入。版はこのリポジトリでは固定しない） | Xvfb は MIT、xvfb-run は GPL-2.0-only | パッケージの表示（MIT と GPL-2.0-only）と、`/usr/share/licenses/xorg-server-xvfb/COPYING`、`/usr/bin/xvfb-run` の冒頭の著作権表示で確認した。CI と手元でテストを動かす道具で、製品にはリンクしない |
+| FFmpeg（`ffmpeg`、`ffprobe`） | 9.0.2（開発機の OS のパッケージ 2:9.0.2-2。2026-12-03 に確認。版はこのリポジトリでは固定しない） | GPL-3.0-only（このパッケージのビルド） | パッケージの表示と、`ffmpeg -L` の表示で確認した。`scripts/render-listening-irs.sh --sound` だけが、外部のコマンドとして呼ぶ（音源の読み込み、畳み込み、音量）。製品にもテストにもリンクせず、CI でも使わない |
 
 ### 依存の固定と取得（Step 1）
 
