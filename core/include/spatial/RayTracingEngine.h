@@ -149,6 +149,13 @@ struct QualityPreset
 
 [[nodiscard]] QualityPreset qualityPreset (SimulationQuality quality) noexcept;
 
+// g(k) of acoustic-model.md 4.4: the mean of 1 / rho^2 over a ball of
+// radius r whose centre is d from a point, times d^2, with k = r / d:
+//   g(k) = 3 / (2 k^3) (k - (1 - k^2) artanh k) = 1 + k^2 / 5 + 3 k^4 / 35 + ...
+// The receiver sphere divides the energy of rays from a point source by
+// g(k) to get the value at its centre. k is clamped into 0..1 (g(1) = 1.5).
+[[nodiscard]] double receiverSphereMeanFactor (double radiusOverDistance) noexcept;
+
 // Counts for the energy balance (acoustic-model.md 4.7, condition 7).
 // Weights are sums over rays, without air absorption; every ray starts
 // with 1 / N_ray in each band, so for every band
@@ -213,7 +220,8 @@ public:
 
 private:
     void traceRay (std::uint64_t ray, RayGroupResult& result) const;
-    void addReceiverSphere (const Vec3& start, const Vec3& direction, double segmentM, double pathM, const SimulationBands& weight, RayGroupResult& result) const;
+    void addReceiverSphere (const Vec3& start, const Vec3& direction, double segmentM, double pathM, double virtualSourcePathM, bool fromPointSource,
+                            const SimulationBands& weight, RayGroupResult& result) const;
     void addDiffuseRain (const Vec3& point, const Vec3& normal, double pathM, const SimulationBands& weight, double scattering, RayGroupResult& result) const;
     void addToHistogram (double pathM, const SimulationBands& energy, const Vec3& arrivalDirection, RayGroupResult& result) const;
 

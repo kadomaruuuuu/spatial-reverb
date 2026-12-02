@@ -49,6 +49,31 @@ QualityPreset qualityPreset (SimulationQuality quality) noexcept
     return { 16384, 2048 };
 }
 
+double receiverSphereMeanFactor (double radiusOverDistance) noexcept
+{
+    if (! (radiusOverDistance > 0.0))
+        return 1.0;
+    if (radiusOverDistance >= 1.0)
+        return 1.5;
+
+    const auto k = radiusOverDistance;
+    if (k < 0.25)
+    {
+        // g = 3 sum_{n >= 1} k^(2n - 2) / (4 n^2 - 1); the closed form loses
+        // digits to cancellation here. 12 terms leave less than 1e-15.
+        const auto k2 = k * k;
+        auto power = 1.0;
+        auto sum = 0.0;
+        for (auto n = 1; n <= 12; ++n)
+        {
+            sum += power / (4.0 * n * n - 1.0);
+            power *= k2;
+        }
+        return 3.0 * sum;
+    }
+    return 1.5 / (k * k * k) * (k - (1.0 - k * k) * std::atanh (k));
+}
+
 void RayTracingStatistics::add (const RayTracingStatistics& other) noexcept
 {
     rays += other.rays;
@@ -164,6 +189,9 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
     auto reflections = 0;
     auto mirrorOnly = true;  // every reflection so far was specular
     auto afterDiffuse = false; // the last reflection was diffuse
+    // Path length to the virtual source of acoustic-model.md 4.4: the
+    // source (0) while mirrorOnly, otherwise the last diffuse reflection.
+    auto virtualSourcePathM = 0.0;
 
     for (;;)
     {
@@ -178,7 +206,7 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
 
         // Contribution 2, with the counting rules of acoustic-model.md 4.4.
         if (config.addReceiverSphere && ! afterDiffuse && ! (mirrorOnly && reflections <= config.imageSourceOrder))
-            addReceiverSphere (segment.origin, segment.direction, hit->distanceM, pathM, weight, result);
+            addReceiverSphere (segment.origin, segment.direction, hit->distanceM, pathM, virtualSourcePathM, mirrorOnly, weight, result);
 
         if (pathM + hit->distanceM > maxPathM)
         {
@@ -226,6 +254,7 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
             segment.direction = lambertDirection (hit->normal, v1, v2);
             mirrorOnly = false;
             afterDiffuse = true;
+            virtualSourcePathM = pathM;
         }
         else
         {
@@ -235,7 +264,8 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
     }
 }
 
-void RayTracer::addReceiverSphere (const Vec3& start, const Vec3& direction, double segmentM, double pathM, const SimulationBands& weight, RayGroupResult& result) const
+void RayTracer::addReceiverSphere (const Vec3& start, const Vec3& direction, double segmentM, double pathM, double virtualSourcePathM, bool fromPointSource,
+                                   const SimulationBands& weight, RayGroupResult& result) const
 {
     // |start + t d - L|^2 = r^2 with |d| = 1: t = -b +- sqrt(r^2 - p^2),
     // b = (start - L) . d and p the distance from L to the line.
@@ -252,16 +282,25 @@ void RayTracer::addReceiverSphere (const Vec3& start, const Vec3& direction, dou
     if (! (leave > enter))
         return;
 
-    const auto middleM = pathM + 0.5 * (enter + leave);
-    if (middleM > maxPathM)
+    // The virtual source (acoustic-model.md 4.4) lies on the unfolded ray,
+    // pathM - L_v behind the start of the segment. Every ray through the
+    // sphere from it is counted at the centre: path L_v + d, direction of
+    // the virtual source.
+    const auto virtualSource = start - (pathM - virtualSourcePathM) * direction;
+    const auto toVirtual = virtualSource - scene.listener.positionM;
+    const auto distanceM = length (toVirtual);
+    const auto arrivalM = virtualSourcePathM + distanceM;
+    if (arrivalM > maxPathM)
         return;
 
-    // w_b 3 l / r^3 10^(-alpha_air,b path / 10).
-    const auto scale = 3.0 * (leave - enter) / (radius * radius * radius);
+    // w_b 3 l / r^3 / g 10^(-alpha_air,b (L_v + d) / 10), with g = 1 for a
+    // virtual source that is a diffuse reflection (its field is harmonic).
+    const auto correction = fromPointSource ? 1.0 / receiverSphereMeanFactor (radius / distanceM) : 1.0;
+    const auto scale = 3.0 * (leave - enter) / (radius * radius * radius) * correction;
     SimulationBands energy;
     for (std::size_t band = 0; band < simulationBandCount; ++band)
-        energy[band] = weight[band] * scale * std::exp (-airDecayPerMetre[band] * middleM);
-    addToHistogram (middleM, energy, -direction, result);
+        energy[band] = weight[band] * scale * std::exp (-airDecayPerMetre[band] * arrivalM);
+    addToHistogram (arrivalM, energy, toVirtual / distanceM, result);
 }
 
 void RayTracer::addDiffuseRain (const Vec3& point, const Vec3& normal, double pathM, const SimulationBands& weight, double scattering, RayGroupResult& result) const
@@ -297,9 +336,9 @@ void RayTracer::addDiffuseRain (const Vec3& point, const Vec3& normal, double pa
 
 void RayTracer::addToHistogram (double pathM, const SimulationBands& energy, const Vec3& arrivalDirection, RayGroupResult& result) const
 {
-    // t_wet = path / c - origin (acoustic-model.md 5.1). Arrivals before 0
-    // (the time blur of the receiver sphere) go to bin 0; a path of exactly
-    // L_max to the last bin.
+    // t_wet = path / c - origin (acoustic-model.md 5.1). No path is shorter
+    // than the direct sound; an arrival before 0 by rounding goes to bin 0,
+    // a path of exactly L_max to the last bin.
     const auto wetSeconds = pathM / speedOfSound - config.timeFrame.originSeconds;
     const auto bin = std::min (bins - 1, wetSeconds > 0.0 ? static_cast<std::size_t> (wetSeconds / config.binWidthSeconds) : std::size_t { 0 });
 

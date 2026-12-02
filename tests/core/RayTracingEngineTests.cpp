@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <mutex>
 #include <numbers>
@@ -306,6 +307,31 @@ Windows imageEnergies (const SimulationScene& scene, const RayTracingSettings& s
                     }
                 }
     return windows;
+}
+
+// Keeps the windows that hold at least minShare of the expected total
+// (1 kHz band), in samples and expected alike. Windows with less get few
+// rays or none, and are left to the check of the total.
+std::pair<Samples, Windows> mainWindows (const Samples& samples, const Windows& expected, double minShare)
+{
+    const auto total = totalOnly (expected)[0][3];
+    std::vector<std::size_t> kept;
+    for (std::size_t window = 0; window < expected.size(); ++window)
+        if (expected[window][3] >= minShare * total)
+            kept.push_back (window);
+
+    Samples keptSamples;
+    for (const auto& windows : samples)
+    {
+        Windows selected;
+        for (const auto window : kept)
+            selected.push_back (windows[window]);
+        keptSamples.push_back (selected);
+    }
+    Windows keptExpected;
+    for (const auto window : kept)
+        keptExpected.push_back (expected[window]);
+    return { keptSamples, keptExpected };
 }
 
 // The product's image sources of order 1..N, binned like imageEnergies.
@@ -812,27 +838,40 @@ namespace
 // Energy that reaches toM over one diffuse reflection on the floor (z = 0)
 // from a point source of power 1 at fromM (acoustic-model.md 4.1, 4.4):
 //   E_b = factor_b * int (cos(theta_in) / (4 pi r1^2)) * (4 cos(theta_out) / r2^2) * air_b(r1 + r2) dA
-// with the midpoint rule on a grid of cells over the whole floor.
-SimulationBands floorIntegral (const SimulationScene& scene, const Vec3& fromM, const Vec3& toM, const SimulationBands& factor)
+// with the midpoint rule on a grid of cells over the whole floor, binned
+// by the arrival r1 + r2 like the ray tracer (acoustic-model.md 4.5).
+// weight, if given, multiplies each cell by weight(r2).
+Windows floorIntegral (const SimulationScene& scene, const RayTracingSettings& settings, std::size_t binsPerWindow, const Vec3& fromM, const Vec3& toM,
+                       const SimulationBands& factor, const std::function<double (double)>& weight = {})
 {
+    const RayTracer tracer (scene, settings);
+    const auto speed = scene.medium.speedOfSound();
+    const auto bins = tracer.binCount();
+    Windows windows ((bins + binsPerWindow - 1) / binsPerWindow, SimulationBands {});
+
     const auto& size = scene.room.dimensions();
     constexpr int cellsX = 600;
     constexpr int cellsY = 480;
     const auto dx = size.widthM / cellsX;
     const auto dy = size.depthM / cellsY;
     const auto& alpha = scene.medium.airAbsorptionDecibelsPerMetre();
-    SimulationBands energy {};
     for (int i = 0; i < cellsX; ++i)
         for (int j = 0; j < cellsY; ++j)
         {
             const Vec3 point { (i + 0.5) * dx, (j + 0.5) * dy, 0.0 };
             const auto r1 = spatial::distance (fromM, point);
             const auto r2 = spatial::distance (toM, point);
-            const auto geometry = (fromM.z / r1) / (4.0 * std::numbers::pi * r1 * r1) * 4.0 * (toM.z / r2) / (r2 * r2) * dx * dy;
+            if (r1 + r2 > tracer.maxPathLengthM())
+                continue;
+            auto geometry = (fromM.z / r1) / (4.0 * std::numbers::pi * r1 * r1) * 4.0 * (toM.z / r2) / (r2 * r2) * dx * dy;
+            if (weight)
+                geometry *= weight (r2);
+            const auto wetSeconds = (r1 + r2) / speed - settings.timeFrame.originSeconds;
+            const auto bin = std::min (bins - 1, wetSeconds > 0.0 ? static_cast<std::size_t> (wetSeconds / settings.binWidthSeconds) : std::size_t { 0 });
             for (std::size_t band = 0; band < simulationBandCount; ++band)
-                energy[band] += factor[band] * geometry * std::pow (10.0, -alpha[band] * (r1 + r2) / 10.0);
+                windows[bin / binsPerWindow][band] += factor[band] * geometry * std::pow (10.0, -alpha[band] * (r1 + r2) / 10.0);
         }
-    return energy;
+    return windows;
 }
 } // namespace
 
@@ -871,18 +910,191 @@ TEST_CASE ("Condition 3: mixed second-order paths match a numerical integral", "
         settings.maxReflections = 2;
         const auto two = traceSeeds (scene, settings, 1);
         const Vec3 mirroredSource { source.x, source.y, 2.0 * room.heightM - source.z };
-        const auto expected = floorIntegral (scene, mirroredSource, listener, factor);
-        checkMeans (totals (differences (two, one)), Windows { expected }, fewComparisons);
+        const auto expected = floorIntegral (scene, settings, 1, mirroredSource, listener, factor);
+        checkMeans (totals (differences (two, one)), totalOnly (expected), fewComparisons);
     }
     SECTION ("Scatter, then mirror")
     {
+        // The receiver sphere, with virtual sources on the floor
+        // (acoustic-model.md 4.4: no correction). Also bin by bin, since the
+        // sphere counts every ray at its centre's arrival time: the bins
+        // with at least 2 % of the energy (4 SE).
         settings.addDiffuseRain = false;
         settings.maxReflections = 2;
-        settings.receiverRadiusM = 0.5; // r_eff = 0.5 m; the bias of the sphere average is below 0.3 % here
+        settings.receiverRadiusM = 0.5;
         const auto samples = traceSeeds (scene, settings, 1);
         const Vec3 mirroredListener { listener.x, listener.y, 2.0 * room.heightM - listener.z };
-        const auto expected = floorIntegral (scene, source, mirroredListener, factor);
-        checkMeans (totals (samples), Windows { expected }, fewComparisons);
+        const auto expected = floorIntegral (scene, settings, 1, source, mirroredListener, factor);
+        const auto [binSamples, binExpected] = mainWindows (samples, expected, 0.02);
+        CHECK (binExpected.size() >= 5);
+        checkMeans (binSamples, binExpected, manyComparisons);
+        checkMeans (totals (samples), totalOnly (expected), fewComparisons);
+    }
+}
+
+TEST_CASE ("Condition 3: next to a corner, rays from a diffuse reflection need no sphere correction", "[core][raytracing][statistics]")
+{
+    // The floor scatters everything, the left wall (x = 0) mirrors
+    // everything, the other faces absorb everything. With N_ism = 1 and
+    // maxReflections 2, only "scatter on the floor, then mirror on the left
+    // wall" reaches the receiver sphere. The listener is 1 m from both
+    // faces with r_eff = 1 m, so the virtual sources (floor points mirrored
+    // in the wall) come as close as 1.41 m: k = r / d up to 0.71. The
+    // source is above that corner, so that much of the energy comes from
+    // near it. The field of such a source, cos / rho^2, is harmonic, so its
+    // mean over the sphere is its value at the centre (acoustic-model.md
+    // 4.4). The expected value is the integral without correction, total
+    // and bin by bin; with the factor g of a point source the total would be
+    // 5.5 % (more than 6 SE) higher (checked below). 262144 rays: with 65536
+    // the difference was only 4.6 SE.
+    auto materials = uniformMaterials (1.0, 0.0);
+    materials[spatial::faceIndex (spatial::Face::floor)] = flatMaterial (0.2, 1.0);
+    materials[spatial::faceIndex (spatial::Face::left)] = flatMaterial (0.1, 0.0);
+    const RoomDimensions room { 5.0, 4.0, 3.0 };
+    const Vec3 source { 0.3, 2.0, 2.9 };
+    const Vec3 listener { 1.0, 2.0, 1.0 };
+    const auto scene = makeScene (room, materials, source, listener);
+
+    SimulationBands factor {};
+    const auto floor = spatial::reflectionEnergyFactors (materials[spatial::faceIndex (spatial::Face::floor)]);
+    const auto wall = spatial::reflectionEnergyFactors (materials[spatial::faceIndex (spatial::Face::left)]);
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+        factor[band] = floor[band] * wall[band];
+
+    auto settings = makeSettings (scene, 262144, 0.1);
+    settings.imageSourceOrder = 1;
+    settings.addDiffuseRain = false;
+    settings.maxReflections = 2;
+    settings.receiverRadiusM = 1.0;
+    const auto radius = RayTracer (scene, settings).receiverRadiusM();
+    REQUIRE_THAT (radius, WithinAbs (1.0, 1e-12));
+
+    const auto samples = traceSeeds (scene, settings, 1);
+    const Vec3 mirroredListener { -listener.x, listener.y, listener.z };
+    const auto expected = floorIntegral (scene, settings, 1, source, mirroredListener, factor);
+    const auto [binSamples, binExpected] = mainWindows (samples, expected, 0.02);
+    CHECK (binExpected.size() >= 5);
+    checkMeans (binSamples, binExpected, manyComparisons);
+    checkMeans (totals (samples), totalOnly (expected), fewComparisons);
+
+    const auto withPointFactor = totalOnly (floorIntegral (scene, settings, 1, source, mirroredListener, factor,
+                                                           [radius] (double distanceM) { return spatial::receiverSphereMeanFactor (radius / distanceM); }));
+    for (const std::size_t band : { std::size_t { 0 }, std::size_t { 3 }, std::size_t { 7 } })
+    {
+        const auto [mean, standardError] = estimate (totals (samples), 0, band);
+        CAPTURE (band, mean, standardError, withPointFactor[0][band], totalOnly (expected)[0][band]);
+        CHECK (withPointFactor[0][band] - totalOnly (expected)[0][band] > 6.0 * standardError);
+    }
+}
+
+TEST_CASE ("The sphere factor g is the mean of 1 / rho^2 over the sphere", "[core][raytracing]")
+{
+    // Independent of the closed form: shells of radius rho around the point
+    // cut a cap of area pi rho (r^2 - (rho - d)^2) / d out of the sphere, so
+    //   g = d^2 / V int_{d-r}^{d+r} pi (r^2 - (rho - d)^2) / (d rho) d rho,
+    // here with d = 1 and the midpoint rule.
+    const auto shells = [] (double k) {
+        constexpr int steps = 200000;
+        const auto step = 2.0 * k / steps;
+        auto integral = 0.0;
+        for (int i = 0; i < steps; ++i)
+        {
+            const auto rho = 1.0 - k + (i + 0.5) * step;
+            integral += std::numbers::pi * (k * k - (rho - 1.0) * (rho - 1.0)) / rho * step;
+        }
+        return integral / (4.0 / 3.0 * std::numbers::pi * k * k * k);
+    };
+    for (const double k : { 0.001, 0.01, 0.1, 0.2, 0.25, 0.3, 0.5, 0.71, 0.9, 0.99 })
+    {
+        CAPTURE (k);
+        CHECK_THAT (spatial::receiverSphereMeanFactor (k), WithinRel (shells (k), 1e-9));
+    }
+
+    // 1 + k^2 / 5 for small k; continuous where the series hands over to the
+    // closed form; the limits.
+    CHECK_THAT (spatial::receiverSphereMeanFactor (1e-4), WithinRel (1.0 + 1e-8 / 5.0, 1e-15));
+    CHECK_THAT (spatial::receiverSphereMeanFactor (std::nextafter (0.25, 0.0)), WithinRel (spatial::receiverSphereMeanFactor (0.25), 1e-14));
+    CHECK (spatial::receiverSphereMeanFactor (0.0) == 1.0);
+    CHECK (spatial::receiverSphereMeanFactor (-1.0) == 1.0);
+    CHECK (spatial::receiverSphereMeanFactor (std::numeric_limits<double>::quiet_NaN()) == 1.0);
+    CHECK (spatial::receiverSphereMeanFactor (1.0) == 1.5);
+    CHECK (spatial::receiverSphereMeanFactor (2.0) == 1.5);
+    CHECK_THAT (spatial::receiverSphereMeanFactor (std::nextafter (1.0, 0.0)), WithinAbs (1.5, 1e-6));
+}
+
+TEST_CASE ("Condition 4: the receiver sphere gives the value of a mirror image at its centre", "[core][raytracing][statistics]")
+{
+    // Only the left wall reflects (mirror, alpha 0); the other faces absorb
+    // everything; N_ism = 0. The receiver sphere then counts one first-order
+    // image source and nothing else. The rays through the sphere carry the
+    // mean of 1 / rho^2 over it, g(k) / d^2 (acoustic-model.md 4.4); divided
+    // by g they must give the image source's value exp(-kappa d) / d^2, all
+    // of it in the bin of d / c, from the image's direction. The source is
+    // 0.12 m from the wall and the listener 1 m, which allows r_eff = 1 m:
+    // k = 0.47, g = 1.049, and without the division the mean would be more
+    // than 6 SE off (checked below).
+    auto materials = uniformMaterials (1.0, 0.0);
+    materials[spatial::faceIndex (spatial::Face::left)] = flatMaterial (0.0, 0.0);
+    const Vec3 source { 0.12, 3.0, 2.0 };
+    const Vec3 listener { 1.0, 1.2, 2.0 };
+    const auto scene = makeScene ({ 6.0, 5.0, 4.0 }, materials, source, listener);
+    const Vec3 image { -source.x, source.y, source.z };
+    const auto imageM = spatial::distance (image, listener);
+
+    for (const double radius : { 1.0, 0.3 })
+    {
+        CAPTURE (radius);
+        auto settings = makeSettings (scene, 65536, 0.05);
+        settings.imageSourceOrder = 0;
+        settings.receiverRadiusM = radius;
+        const auto k = RayTracer (scene, settings).receiverRadiusM() / imageM;
+        CAPTURE (k);
+        REQUIRE_THAT (k, WithinAbs (radius / imageM, 1e-9));
+
+        const auto expected = imageEnergies (scene, settings, 1, 1, 1);
+        std::size_t imageBin = expected.size();
+        for (std::size_t bin = 0; bin < expected.size(); ++bin)
+            if (expected[bin][0] > 0.0)
+            {
+                REQUIRE (imageBin == expected.size());
+                imageBin = bin;
+            }
+        REQUIRE (imageBin < expected.size());
+
+        const auto weights = spatial::stereoEnergyWeights ((image - listener) / imageM, scene.listener.left(), settings.stereoSeparation);
+        REQUIRE (weights.left > weights.right);
+        Samples samples;
+        for (std::uint64_t seed = 0; seed < seedCount; ++seed)
+        {
+            settings.seed = seed;
+            const auto result = trace (scene, settings);
+            auto elsewhere = 0;
+            for (std::size_t bin = 0; bin < result.histogram.binCount(); ++bin)
+                for (const auto channel : { HistogramChannel::mono, HistogramChannel::left, HistogramChannel::right })
+                    if (bin != imageBin && sum (result.histogram.at (channel, bin)) != 0.0)
+                        ++elsewhere;
+            CHECK (elsewhere == 0);
+
+            const auto& mono = result.histogram.at (HistogramChannel::mono, imageBin);
+            const auto& left = result.histogram.at (HistogramChannel::left, imageBin);
+            const auto& right = result.histogram.at (HistogramChannel::right, imageBin);
+            for (std::size_t band = 0; band < simulationBandCount; ++band)
+            {
+                CHECK_THAT (left[band], WithinRel (weights.left * mono[band], 1e-12));
+                CHECK_THAT (right[band], WithinRel (weights.right * mono[band], 1e-12));
+            }
+            samples.push_back (Windows { mono });
+        }
+        checkMeans (samples, Windows { expected[imageBin] }, fewComparisons);
+
+        if (radius == 1.0)
+            for (const std::size_t band : { std::size_t { 0 }, std::size_t { 3 }, std::size_t { 7 } })
+            {
+                const auto [mean, standardError] = estimate (samples, 0, band);
+                const auto bias = (spatial::receiverSphereMeanFactor (k) - 1.0) * expected[imageBin][band];
+                CAPTURE (band, mean, standardError, bias);
+                CHECK (bias > 6.0 * standardError);
+            }
     }
 }
 
