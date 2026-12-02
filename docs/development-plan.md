@@ -1,6 +1,6 @@
 # 開発計画
 
-状態: Step 0 は承認され、マージ済み（2026-12-02、Pull Request #1）。Step 1 を実装し、レビュー待ち。
+状態: Step 0 は承認され、マージ済み（2026-12-02、Pull Request #1）。Step 1 も承認された（2026-12-02、Pull Request #2）。次は Step 2。
 
 ## 1. 進め方
 
@@ -46,6 +46,7 @@ Step 5 の時点で、GUI もプラグインもなしに IR を WAV で聴ける
 - 2: 依存はコミットハッシュではなく、タグのアーカイブを SHA-256 で固定した。中身そのものを固定でき、取得も 1 ファイルで済む。アーカイブは `.cache/downloads/` に保存して使い回す。タグの指すコミットと SHA-256 は references.md 3 節に記録した。手元のソースを指定する方法は CLAUDE.md の「ビルドとテスト」に書いた。
 - 1: プリセットに `rtsan`（Clang の RealtimeSanitizer）と `core-only` を足した。
 - 6: CI は Linux だけにした。ジョブを自前のランナー（この開発機、ラベル `fast`）で動かす決定に従い、Windows と macOS のジョブは作っていない（known-limitations.md 4 節、リスク 11）。JUCE なしで `spatial_core` だけをビルドするジョブ（`core-only`）は作った。
+- 承認のときの所有者の決定（2026-12-02）で、CI のランナーに Xvfb を入れ、GUI のテストと pluginval の GUI のテストも CI で動かすことにした。
 - 8: RealtimeSanitizer は Clang 23 で使えた。Clang はその実行時ライブラリを実行ファイルにしかリンクしないので、VST3（共有ライブラリ）には付けず、テストの実行ファイルにだけ付けた。
 
 ## 4. 技術的リスク
