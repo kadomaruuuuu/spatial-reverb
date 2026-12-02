@@ -18,8 +18,8 @@ spatial-reverb/
 ├── tests/
 │   ├── core/               物理演算と音響特性のテスト
 │   ├── plugin/             DSP とプラグインのテスト
-│   ├── rtsan/              RealtimeSanitizer が働いていることの確認
-│   ├── support/            テストの補助（オーディオスレッド扱いの呼び出し、画面の有無）
+│   ├── sanitizers/         サニタイザが働いていることの確認
+│   ├── support/            テストの補助（オーディオスレッド扱いの呼び出し、X サーバーへの問い合わせ）
 │   └── bench/              パフォーマンス計測
 ├── scripts/                補助スクリプト（pluginval の取得と実行）
 ├── presets/                空間プリセット（JSON）

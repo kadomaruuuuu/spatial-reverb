@@ -58,7 +58,8 @@ scripts/run-pluginval.sh "build/debug/plugin/SpatialReverb_artefacts/Debug/VST3/
 
 - プリセット: `debug`、`release`、`asan`（AddressSanitizer＋UndefinedBehaviorSanitizer）、`tsan`（ThreadSanitizer）、`rtsan`（Clang の RealtimeSanitizer）、`core-only`（JUCE なしで `spatial_core` とそのテストだけ）。
 - CI と同じく警告をエラーにするには、構成のときに `-DSPATIAL_WARNINGS_AS_ERRORS=ON` を付ける。
-- 取得したアーカイブは `.cache/downloads/` に置いて使い回す（環境変数 `SPATIAL_DOWNLOAD_CACHE` で場所を変えられる）。手元のソースを使うときは `-DFETCHCONTENT_SOURCE_DIR_JUCE=<パス>` か `-DFETCHCONTENT_SOURCE_DIR_CATCH2=<パス>` を付ける。
-- 画面（`DISPLAY` か `WAYLAND_DISPLAY`）がないと、`[gui]` のテストはスキップになり、pluginval は GUI のテストを省く。GUI のテストは画面のある環境で実行する。
+- 取得したアーカイブは `.cache/downloads/` に置いて使い回す（環境変数 `SPATIAL_DOWNLOAD_CACHE` で場所を変えられる）。手元のソースを使うときは `-DFETCHCONTENT_SOURCE_DIR_JUCE=<パス>` か `-DFETCHCONTENT_SOURCE_DIR_CATCH2=<パス>` を付ける。そのときアーカイブはダウンロードしない。`scripts/check-local-sources.sh <Catch2 のソース> [<JUCE のソース>]` で確かめられる（CI の `release` の構成で実行）。
+- JUCE は Linux では X11 だけを使う（Wayland のデスクトップでは XWayland 経由）。`DISPLAY` がないと、ウィンドウを開くテスト（`[gui]`）はスキップになり、pluginval は GUI のテストを省く。`DISPLAY` があるのに X サーバーに接続できないときは、テストは失敗し、pluginval のスクリプトは止まる。GUI のテストは画面のある環境で実行する。
+- テストの実行中に JUCE のアサーション（`jassert`）が 1 回でも出たら、テストのプログラムは失敗で終わる（`tests/plugin/TestMain.cpp`）。
 - オーディオスレッドで呼ばれるコードをテストするときは、呼び出しを `spatial::test::runAsAudioThread` で包む。`rtsan` の構成では、その中でメモリの確保やブロックするロックが起きるとテストが止まる。
-- CI（`.github/workflows/ci.yml`）は組織の自前のランナー（ラベル `fast`）で、Linux の 5 構成（`core-only`、`release`＋pluginval、`asan`、`tsan`、`rtsan`）を動かす。
+- CI（`.github/workflows/ci.yml`）は組織の自前のランナー（ラベル `fast`）で、Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）を動かす。

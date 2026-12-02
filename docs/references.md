@@ -48,6 +48,7 @@ Step 0 では材質の数値を決めていない。Step 2 で、次の候補か
 | Catch2 | v3.16.1（タグ `v3.16.1`、コミット `08092139210881f01a34e60c5f2fd6afa0ea4024`） | BSL-1.0 | Step 1 で取得したアーカイブの `LICENSE.txt` を読んだ。テストの実行ファイルにだけリンクする |
 | pluginval | v1.0.4（タグ `v1.0.4`、コミット `ed19c2c16b57a6d94db391bea3ef4a80b769d5bf`。最新は v2.0.0-beta3 だがベータ） | GPL-3.0 | Step 1 で GitHub のライセンス情報（API が返す SPDX 識別子）を確認した。`LICENSE` の本文は読んでいない。検証に使うだけで、製品にはリンクしない |
 | actions/checkout | v7.0.1（コミット `3d3c42e5aac5ba805825da76410c181273ba90b1` で固定） | MIT | GitHub のライセンス情報で確認した。CI だけで使う |
+| libX11 | 1.8.14（OS のパッケージ。版はこのリポジトリでは固定しない） | MIT AND X11 | パッケージの表示と `/usr/share/licenses/libx11/COPYING` で確認した。Linux のテストのプログラムだけがリンクし、ウィンドウが表示されたかを X サーバーに問い合わせる。JUCE も実行時に読み込む |
 
 ### 依存の固定と取得（Step 1）
 
