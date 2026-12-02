@@ -1,0 +1,65 @@
+# Linux CI on the organisation's self-hosted runner (label "fast").
+#
+# The repository is private, and the owner decided to run jobs on their own
+# runners only, so Windows and macOS are not built here (see
+# docs/known-limitations.md). The runner has no display: tests tagged [gui]
+# are reported as skipped, and pluginval runs with --skip-gui-tests.
+#
+# Downloaded archives (JUCE, Catch2, pluginval) are kept in the runner's tool
+# cache and checked against their SHA-256 on every run.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.preset }})
+    runs-on: [self-hosted, Linux, X64, fast]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # core-only: spatial_core and its tests without JUCE.
+        # release:   the plugin, all tests and pluginval.
+        # asan/tsan: AddressSanitizer + UBSan, ThreadSanitizer (GCC).
+        # rtsan:     RealtimeSanitizer (Clang) on the audio-thread calls.
+        preset: [core-only, release, asan, tsan, rtsan]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use the runner's download cache
+        run: echo "SPATIAL_DOWNLOAD_CACHE=$RUNNER_TOOL_CACHE/spatial-reverb" >> "$GITHUB_ENV"
+
+      - name: Show tool versions
+        run: |
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          c++ --version | head -n 1
+          clang++ --version | head -n 1
+
+      - name: Configure
+        run: cmake --preset "${{ matrix.preset }}" -DSPATIAL_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build --preset "${{ matrix.preset }}"
+
+      - name: Test
+        run: ctest --preset "${{ matrix.preset }}"
+
+      - name: pluginval (strictness 5)
+        if: matrix.preset == 'release'
+        run: scripts/run-pluginval.sh "build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3" 5
