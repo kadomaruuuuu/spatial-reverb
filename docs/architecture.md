@@ -46,13 +46,14 @@ spatial-reverb/
 
 | モジュール | 役割 | 主な入出力 |
 |---|---|---|
-| `Vec3` ほか数学 | ベクトル演算（`Vec3`）、レイと平面の交差（`Geometry`）、乱数（`RandomStream`。レイ番号から決まる乱数列）、帯域の定数（`FrequencyBands`）、反射の向きとエネルギーの分け方（`Reflection`）、伝搬の時間と距離減衰（`Propagation`） | — |
+| `Vec3` ほか数学 | ベクトル演算（`Vec3`）、レイと平面の交差（`Geometry`）、乱数（`RandomStream`。レイ番号から決まる乱数列）、帯域の定数（`FrequencyBands`）、帯域の重なり（`BandSplit`）、反射の向きとエネルギーの分け方（`Reflection`）、伝搬の時間と距離減衰（`Propagation`）、FFT（`Fft`）、IR の時間の原点と長さ（`IrTimeFrame`） | — |
 | `AcousticMaterial` | 7 帯域の吸音係数、散乱係数、出典。プリセット材質の表 | — |
 | `RoomModel` | 部屋の形と各面の材質。レイとの交差判定。体積、表面積 | レイ → 衝突点、面、法線 |
 | `AcousticSource` | 音源の位置（向きは将来の指向性のために持つ） | — |
 | `AcousticListener` | 聴取者の位置と向き（向きは `Orientation`、ヨー角とピッチ角）。到達方向 → 左右の重み（Step 5） | — |
 | `Medium` | 気温と湿度 → 音速、帯域別の空気吸収 | — |
-| `ImageSourceEngine` | 鏡像音源の列挙 | 部屋、音源、聴取者 → 反射の一覧（経路、回数、経路長、時間、方向、帯域別の減衰） |
+| `ImageSourceEngine` | 鏡像音源の列挙と、描画用の反射経路（Step 3） | 部屋、音源、聴取者 → 反射の一覧（面ごとの反射回数、経路長、時間、方向、帯域別の振幅）。鏡像 1 つ → 反射点の列 |
+| `ReflectionRenderer` | 反射を分数遅延つきの FIR にして足し込む（Step 3。Step 5 で `ImpulseResponseGenerator` が使う） | 反射の一覧、サンプルレート、時間の原点と長さ → 直接音／初期反射の IR（モノラル） |
 | `RayTracingEngine` | レイトレーシング | 同上＋設定 → エネルギーヒストグラム、描画用のレイの見本 |
 | `ImpulseResponseGenerator` | 波形の生成 | 反射の一覧、ヒストグラム、サンプルレート → 直接音／初期反射／後期残響の IR |
 | `AcousticAnalyzer` | EDC、RT60、EDT、C80 など | IR → 指標と信頼性の印 |

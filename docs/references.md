@@ -1,12 +1,12 @@
 # 参考資料と出典
 
-状態: Step 2 時点（R5 と 2 節の材質データを Step 2 で確かめた）。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
+状態: Step 3 時点（R5 と 2 節の材質データを Step 2 で、R1 を Step 3 で確かめた）。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
 
 ## 1. 音響モデル
 
 | 番号 | 資料 | 使っている箇所 | 確認の状況 |
 |---|---|---|---|
-| R1 | J. B. Allen, D. A. Berkley, "Image method for efficiently simulating small-room acoustics," J. Acoust. Soc. Am. 65(4), 943–950, 1979 | 直方体の鏡像音源の列挙（acoustic-model.md 4.2 節） | 式は広く知られた形を記載。原論文との照合は Step 3 で行う |
+| R1 | J. B. Allen, D. A. Berkley, "Image method for efficiently simulating small-room acoustics," J. Acoust. Soc. Am. 65(4), 943–950, 1979 | 直方体の鏡像音源の列挙（acoustic-model.md 4.2 節） | Step 3 で照合した。著者のサイトの PDF（https://jontalle.web.engr.illinois.edu/Public/Allen-pdf/AllenBerkley79.pdf 、2026-12-02 取得。本文は画像で、ページを画像として読んだ）で、式 (7)〜(11)、II 節、付録 B の FORTRAN を読んだ。結果は 1.1 節 |
 | R2 | M. Vorländer, "Auralization: Fundamentals of Acoustics, Modelling, Simulation, Algorithms and Acoustic Virtual Reality," Springer, 2008（第 2 版 2020） | レイトレーシング、受音球、ヒストグラムから IR への変換、材質データの表（付録） | 未確認（手元に原文なし）。Step 2 と Step 5 までに該当箇所を確認する |
 | R3 | D. Schröder, "Physically Based Real-Time Auralization of Interactive Virtual Environments," 学位論文, RWTH Aachen, 2011（Aachener Beiträge zur Technischen Akustik 11）。https://publications.rwth-aachen.de/record/50580 | ハイブリッド方式（ISM＋レイトレーシング）、拡散レイン、ポアソン分布のパルス列による後期残響の合成 | 書誌情報と「RAVEN が ISM とレイトレーシングを組み合わせる」ことは検索で確認。パルス列の発生率や密度上限などの細部は記憶に基づく記載で、原文との照合は Step 5 までに行う |
 | R4 | R. Scheibler, E. Bezzam, I. Dokmanić, "Pyroomacoustics: A Python package for audio room simulations and array processing algorithms," ICASSP 2018（arXiv:1710.04196）と、同ソフトウェアのドキュメント https://pyroomacoustics.readthedocs.io/ | ISM＋レイトレーシングのハイブリッドの実装例。数値の照合用の参照実装の候補 | ハイブリッド方式を持つこと、レイ数・散乱係数・エネルギー閾値・受音球半径が設定項目であることをドキュメントで確認。内部の式は未確認 |
@@ -18,6 +18,25 @@
 | R10 | W. G. Gardner, "Efficient convolution without input-output delay," J. Audio Eng. Soc. 43(3), 127–136, 1995 | 不均一分割の畳み込み（自前エンジンを作る場合） | 未確認 |
 
 「記憶に基づく記載」とした式と数値は、該当する Step で原文と照合し、違いがあれば設計書を直す。経路の分け方と寄与の式（R2、R3）の照合は Step 4 の受け入れ条件に含める（acoustic-model.md 4.7 節）。照合が済んだら、この表の状況を更新する。
+
+### 1.1 R1（Allen と Berkley）との照合（Step 3）
+
+読んだ範囲と結果:
+
+| 原論文の箇所 | 内容 | 本設計との対応 |
+|---|---|---|
+| 式 (7)（944 ページ） | `R_r = 2(nL_x, lL_y, mL_z)`。格子の整数の組 | 4.2 節の `2·nx·W` と同じ |
+| 式 (9)（944 ページ） | 一様な反射係数 β の面の吸音率は `α = 1 − β²` | 1 回の鏡面反射で振幅に `sqrt(1−α)` を掛けるのと同じ。本設計はさらに散乱の分 `(1−s)` を掛ける（4.1 節。原論文にはない） |
+| 式 (10)（945 ページ） | 振幅の係数 `β_x1^|n−q| · β_x2^|n| ·（y、z も同様）`。添字 1 は原点に接する面、2 は向かいの面 | 4.2 節の反射回数（x=0 の面で `|nx − qx|`、x=W の面で `|nx|`）と同じ |
+| 式 (11)（945 ページ） | `R_p = (x − x' + 2qx', …)`。x は音源、x' は受音点（式 (2)） | 下の注 |
+| 付録 B の `LTHIMAGE` と `SROOM`（948〜950 ページ） | `LTHIMAGE` は鏡像までの距離を `2·RL·NR − (DR + L·DR0)`（DR は受音点、DR0 は音源、L = −1 と 1）で求める。`SROOM` は同じ順のループ（L = 0 と 1）で、係数 `BETA(1,1)**IABS(NX−L) · BETA(2,1)**IABS(NX)` を掛ける | 鏡像を音源の側で `(1 − 2q)·x_s + 2nW` と置く形と同じ。4.2 節の式はこのコードと一致する |
+| II 節（945 ページ） | 到達時刻をサンプルに丸め、「帯域制限したパルスを使えば丸めの誤差はなくせる」と書く。標本化周波数の 1 % の高域通過フィルタを掛ける | 本設計は丸めず、分数遅延の FIR を使う（5.2 節）。高域通過フィルタは入れない（下の注） |
+| 943 ページ | 寄与する鏡像は「音速 × 残響時間の半径の中にあるもの」 | 最大経路長 L_max で打ち切るのと同じ考え方（5.1 節） |
+| 可視判定 | 原論文には可視判定の記述がない。式 (8) は剛壁の直方体の波動方程式の厳密解として、すべての鏡像を足す | 本設計も可視判定をしない（直方体は凸） |
+
+注: 式 (11) の形（受音点の座標を折り返す）を式 (10) の指数とそのまま組み合わせると、q = 1 の鏡像で反射回数が合わない。例: q = 1、n = 1 のとき、式 (11) の距離は `|x + x' + 2L_x|` で、この経路は x 方向に 3 回反射する（x=0、x=L、x=0）。一方、式 (10) の指数の和は `|1−1| + |1| = 1` になる。付録 B のコードは音源の側を折り返しており、この食い違いはない。本設計はコードの形を使い、反射回数が「鏡像と聴取点を結ぶ線分が横切る面の数」と一致することをテストで確かめた（`tests/core/ImageSourceEngineTests.cpp`）。この食い違いが原論文の誤植なのか読み方の問題なのかは確かめていない。
+
+高域通過フィルタを入れない理由: 原論文の注 19（950 ページ）は、0 Hz 付近のエネルギーの突出を、圧力解放のない境界条件と加速度の点音源の仮定によるものとしている。本設計の初期反射は最大 377 個のパルスの和で、後期残響は符号が ±1 のパルス列から作る（5.4 節）。低域の扱いは幾何音響の限界として known-limitations.md に書く。
 
 ## 2. 材質データ（Step 2）
 
@@ -66,6 +85,9 @@ R2（Vorländer）の付録は、出版社のページが自動取得を受け�
 | R12 | M. Pharr, W. Jakob, G. Humphreys, "Physically Based Rendering: From Theory to Implementation," 4th ed., 2023（オンライン版 https://pbr-book.org/ ）。13.6 節 "2D Sampling with Multidimensional Transformations" | 球面上の一様な向きと、ランバート分布（余弦に比例する向き）の作り方（acoustic-model.md 4.3 節） | 式は広く知られた形を記載。原文との照合はしていない。テストで分布の平均と分散を確かめた |
 | R13 | T. Duff, J. Burgess, P. Christensen, C. Hery, A. Kensler, M. Liani, R. Villemin, "Building an Orthonormal Basis, Revisited," Journal of Computer Graphics Techniques 6(1), 2017 | 法線から正規直交基底を作る式（`core/src/Reflection.cpp`） | 式は広く知られた形を記載。原文との照合はしていない。テストで、6 面の法線と斜めの法線で長さ 1 と分布を確かめた |
 | R14 | W. H. Press, S. A. Teukolsky, W. T. Vetterling, B. P. Flannery, "Numerical Recipes: The Art of Scientific Computing," 3rd ed., Cambridge University Press, 2007。5.6 節 "Quadratic and Cubic Equations" | 2 次方程式の解を桁落ちなしに求める形（ドラッグの制約で、線分が球に入る点。acoustic-model.md 1.1 節） | 式は広く知られた形を記載。原文との照合はしていない。テストで、球に触れる点を手計算の値と照合した |
+| R15 | J. W. Cooley, J. W. Tukey, "An algorithm for the machine calculation of complex Fourier series," Mathematics of Computation 19(90), 297–301, 1965 | 基数 2 の FFT（`core/include/spatial/Fft.h`） | 広く知られた方法を記載。原文との照合はしていない。テストで、定義どおりに足した DFT と照合した（1〜1024 点） |
+| R16 | T. I. Laakso, V. Välimäki, M. Karjalainen, U. K. Laine, "Splitting the unit delay: Tools for fractional delay filter design," IEEE Signal Processing Magazine 13(1), 30–60, 1996 | 分数遅延の FIR を、遅延の位置に合わせた窓で切り出す設計（acoustic-model.md 5.2 節） | 書誌情報だけを検索で確認。原文は読めていない（公開の写しが見つからなかった）。テストで、遅延、位相、振幅特性を確かめた |
+| R17 | A. V. Oppenheim, R. W. Schafer, "Discrete-Time Signal Processing," 3rd ed., Pearson, 2010。13 章 "Cepstrum Analysis and Homomorphic Deconvolution" | 振幅特性から実数ケプストラムで最小位相 FIR を作る方法（acoustic-model.md 5.2 節） | 書誌情報と 13 章の題は出版社のページで確認（https://pearson.com/us/higher-education/program/Oppenheim-Discrete-Time-Signal-Processing-3rd-Edition/PGM212808.html 、2026-12-02）。本文は読んでいない。方法は広く知られた形を記載。テストで、振幅特性と、整数サンプルの位置で到達より前に音がないことを確かめた |
 
 ## 3. ソフトウェアとライセンス
 
