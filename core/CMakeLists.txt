@@ -5,10 +5,15 @@
 
 add_library(spatial_core STATIC
     src/AcousticMaterial.cpp
+    src/BandSplit.cpp
+    src/Fft.cpp
     src/Geometry.cpp
+    src/ImageSourceEngine.cpp
+    src/IrTimeFrame.cpp
     src/Medium.cpp
     src/Orientation.cpp
     src/Reflection.cpp
+    src/ReflectionRenderer.cpp
     src/RoomModel.cpp
     src/SimulationScene.cpp
     src/Version.cpp)
