@@ -484,10 +484,12 @@ TEST_CASE ("Condition 5 with a steep step: the bands decay like an ideal band sp
     // band filters of the synthesis and of the analysis overlap, and the
     // 2 kHz decay takes over the end of the 4 kHz EDC (known-limitations.md
     // 2.4). An ideal signal shows the same: white noise split by the same
-    // band filters, each band with its exact exponential envelope. Means over
-    // 8 seeds: in the 4 kHz band the late reverberation within 10 % of the
-    // ideal signal and below 2.5 times the input (so that a larger error
-    // shows up), in the other bands within 5 % of the input.
+    // band filters, each band with its exact exponential envelope. Comparing
+    // with it shows what the pulse carrier and the gains add; the overlap of
+    // the band filters is watched by an upper bound. Means over 8 seeds: in
+    // the 4 kHz band the late reverberation within 10 % of the ideal signal
+    // and below 2.5 times the input (so that a larger error shows up), in
+    // the other bands within 5 % of the input.
     constexpr double sampleRate = 48000.0;
     constexpr double origin = 0.02;
     constexpr double lengthSeconds = 1.2;

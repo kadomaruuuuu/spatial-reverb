@@ -343,8 +343,8 @@ TEST_CASE ("More absorption at 4 and 8 kHz shortens only those bands", "[core][i
 {
     // alpha 0.15 everywhere, then 0.3 at 4 and 8 kHz (16 kHz follows 8 kHz):
     // RT60 at 4 and 8 kHz falls, at 500 Hz and 1 kHz it stays within 5 %.
-    // With 0.5 the step from 2 to 4 kHz is steeper than the analysis
-    // resolves: the next test.
+    // With 0.5 the step from 2 to 4 kHz is so steep that the overlapping
+    // band filters lengthen the 4 kHz T30 a lot: the next test.
     spatial::MaterialBands bands {};
     bands.fill (0.15);
     const auto plain = uniform (spatial::makeCustomMaterial ("plain", bands, 0.5));
@@ -377,9 +377,10 @@ TEST_CASE ("Much more absorption at 4 and 8 kHz: the 4 kHz T30 keeps much of the
 {
     // The rooms of the test above with alpha 0.5 at 4 and 8 kHz. The
     // histogram's T30 at 4 kHz falls from 0.82 to 0.23 s, about a quarter of
-    // the 2 kHz value (0.89 s). The analysis does not resolve so steep a step
-    // (known-limitations.md 2.4): the IR's T30 at 4 kHz comes out about 3.2
-    // times the histogram's. The test bounds that error: at 4 kHz the IR's
+    // the 2 kHz value (0.89 s). Around the band edge the band filters of the
+    // late reverberation and of the analysis overlap, so with so steep a step
+    // the IR's T30 at 4 kHz comes out about 3.2 times the histogram's
+    // (known-limitations.md 2.4). The test bounds that error: at 4 kHz the IR's
     // T30 is shorter than before and at most 4 times the histogram's, and
     // its EDT falls below half of before. From 500 Hz to 2 kHz and at 8 kHz
     // the IR's T30 is within 10 % of the histogram's.
