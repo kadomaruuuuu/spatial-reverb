@@ -2,8 +2,9 @@
 #
 # The repository is private, and the owner decided to run jobs on their own
 # runners only, so Windows and macOS are not built here (see
-# docs/known-limitations.md). The runner has no display: tests tagged [gui]
-# are reported as skipped, and pluginval runs with --skip-gui-tests.
+# docs/known-limitations.md). The runner has no display (DISPLAY is not
+# set): the window test is reported as skipped, and pluginval runs with
+# --skip-gui-tests.
 #
 # Downloaded archives (JUCE, Catch2, pluginval) are kept in the runner's tool
 # cache and checked against their SHA-256 on every run.
@@ -63,3 +64,7 @@ jobs:
       - name: pluginval (strictness 5)
         if: matrix.preset == 'release'
         run: scripts/run-pluginval.sh "build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3" 5
+
+      - name: Local source trees are used without downloading
+        if: matrix.preset == 'release'
+        run: scripts/check-local-sources.sh build/release/_deps/catch2-src build/release/_deps/juce-src

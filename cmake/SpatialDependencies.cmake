@@ -3,7 +3,9 @@
 # Each archive is downloaded once into SPATIAL_DOWNLOAD_CACHE, checked against
 # its SHA-256, and then handed to FetchContent as a local file. A dependency
 # can also be taken from a local source tree with
-# -DFETCHCONTENT_SOURCE_DIR_<NAME>=<path> (NAME is JUCE or CATCH2).
+# -DFETCHCONTENT_SOURCE_DIR_<NAME>=<path> (NAME is JUCE or CATCH2); then its
+# archive is neither downloaded nor checked (scripts/check-local-sources.sh
+# tests this).
 #
 # Versions, hashes and licences are recorded in docs/references.md.
 
@@ -38,18 +40,34 @@ function(spatial_download_archive out_path url file_name sha256)
     set(${out_path} "${archive}" PARENT_SCOPE)
 endfunction()
 
+# Declares a dependency for FetchContent. Without a local source tree the
+# pinned archive is downloaded (or taken from the cache) and checked first.
+function(spatial_declare_archive_dependency name url file_name sha256)
+    string(TOUPPER "${name}" upper_name)
+    set(local_source "${FETCHCONTENT_SOURCE_DIR_${upper_name}}")
+
+    if(local_source)
+        # FetchContent uses the local tree and ignores the URL below.
+        message(STATUS "Spatial Reverb: ${name} from ${local_source} (FETCHCONTENT_SOURCE_DIR_${upper_name}); nothing is downloaded")
+        set(location "${url}")
+    else()
+        spatial_download_archive(archive "${url}" "${file_name}" "${sha256}")
+        set(location "file://${archive}")
+    endif()
+
+    FetchContent_Declare(${name}
+        URL "${location}"
+        URL_HASH SHA256=${sha256}
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SYSTEM)
+endfunction()
+
 # Catch2 v3.16.1 (BSL-1.0)
 if(SPATIAL_BUILD_TESTS)
-    spatial_download_archive(catch2_archive
+    spatial_declare_archive_dependency(Catch2
         "https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz"
         "Catch2-3.16.1.tar.gz"
         "d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d")
-
-    FetchContent_Declare(Catch2
-        URL "file://${catch2_archive}"
-        URL_HASH SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        SYSTEM)
 
     set(CATCH_INSTALL_DOCS OFF CACHE BOOL "" FORCE)
     set(CATCH_INSTALL_EXTRAS OFF CACHE BOOL "" FORCE)
@@ -59,16 +77,10 @@ endif()
 
 # JUCE 9.0.6 (AGPLv3 or JUCE 9 EULA; used under AGPLv3, see docs/requirements.md 6.6)
 if(SPATIAL_BUILD_PLUGIN)
-    spatial_download_archive(juce_archive
+    spatial_declare_archive_dependency(JUCE
         "https://github.com/juce-framework/JUCE/archive/refs/tags/9.0.6.tar.gz"
         "JUCE-9.0.6.tar.gz"
         "103e6c9d5f17f19bc7b5485a890573609d326513aad4db6b045181f4936ef424")
-
-    FetchContent_Declare(JUCE
-        URL "file://${juce_archive}"
-        URL_HASH SHA256=103e6c9d5f17f19bc7b5485a890573609d326513aad4db6b045181f4936ef424
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        SYSTEM)
 
     set(JUCE_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
     set(JUCE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)

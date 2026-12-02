@@ -10,15 +10,24 @@ catch_discover_tests(spatial_core_tests
     DISCOVERY_MODE PRE_TEST
     TEST_PREFIX "core: ")
 
-# In the rtsan preset: a program that must be stopped by RealtimeSanitizer.
+# Sanitizer self-tests: programs that the sanitizer must stop with its
+# report. Each passes only when the report appears in the output.
 if(SPATIAL_RTSAN)
-    add_executable(spatial_rtsan_self_test rtsan/RealtimeSanitizerSelfTest.cpp)
+    add_executable(spatial_rtsan_self_test sanitizers/RealtimeSanitizerSelfTest.cpp)
     target_include_directories(spatial_rtsan_self_test PRIVATE support)
     spatial_enable_realtime_sanitizer(spatial_rtsan_self_test)
     add_test(NAME "rtsan: an allocation on the audio thread is detected" COMMAND spatial_rtsan_self_test)
     set_tests_properties("rtsan: an allocation on the audio thread is detected" PROPERTIES
-        WILL_FAIL TRUE
+        PASS_REGULAR_EXPRESSION "ERROR: RealtimeSanitizer: unsafe-library-call"
         ENVIRONMENT "RTSAN_OPTIONS=halt_on_error=1")
+endif()
+
+if("address" IN_LIST SPATIAL_SANITIZER)
+    add_executable(spatial_lsan_self_test sanitizers/LeakSanitizerSelfTest.cpp)
+    add_test(NAME "asan: a memory leak is detected" COMMAND spatial_lsan_self_test)
+    set_tests_properties("asan: a memory leak is detected" PROPERTIES
+        PASS_REGULAR_EXPRESSION "ERROR: LeakSanitizer: detected memory leaks"
+        ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1")
 endif()
 
 if(SPATIAL_BUILD_PLUGIN)
@@ -27,16 +36,53 @@ if(SPATIAL_BUILD_PLUGIN)
     target_sources(spatial_plugin_tests PRIVATE
         plugin/TestMain.cpp
         plugin/PluginProcessorTests.cpp
-        plugin/PluginEditorTests.cpp)
+        plugin/PluginEditorTests.cpp
+        support/DisplayConnection.cpp)
     target_include_directories(spatial_plugin_tests PRIVATE support)
     target_link_libraries(spatial_plugin_tests PRIVATE spatial_plugin_code Catch2::Catch2)
+    # JUCE_LOG_ASSERTIONS: jassert is active in every build type and reports
+    # to the logger in TestMain.cpp, which fails the program.
+    # JUCE_MODAL_LOOPS_PERMITTED: the window test runs JUCE's message loop.
+    target_compile_definitions(spatial_plugin_tests PRIVATE
+        JUCE_LOG_ASSERTIONS=1
+        JUCE_MODAL_LOOPS_PERMITTED=1)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # With jassert active in release builds (JUCE_LOG_ASSERTIONS), GCC 16
+        # at -O3 reports stringop-overflow inside JUCE's juce_dsp module:
+        # FilterDesign.cpp dereferences the coefficient objects that
+        # makeLowPass() and friends create with new, and GCC follows a path on
+        # which they are null. That path does not exist, so the warning is
+        # switched off for this one JUCE file of the test program only.
+        set_source_files_properties("${juce_SOURCE_DIR}/modules/juce_dsp/juce_dsp.cpp"
+            TARGET_DIRECTORY spatial_plugin_tests
+            PROPERTIES COMPILE_OPTIONS "-Wno-stringop-overflow")
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The window test checks the window on the X server itself.
+        find_package(X11 REQUIRED)
+        target_link_libraries(spatial_plugin_tests PRIVATE X11::X11)
+    endif()
     spatial_enable_realtime_sanitizer(spatial_plugin_tests)
     spatial_juce_warnings_as_errors(spatial_plugin_tests)
 
-    # Tests tagged [gui] open a window. Without a display they call SKIP()
-    # (tests/support/TestEnvironment.h) and ctest reports them as skipped.
+    # The test tagged [gui] opens a window. Without DISPLAY it calls SKIP()
+    # and ctest reports it as skipped; with a DISPLAY that cannot be reached
+    # it fails.
     catch_discover_tests(spatial_plugin_tests
         DISCOVERY_MODE PRE_TEST
         TEST_PREFIX "plugin: "
         PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=halt_on_error=1")
+
+    # Checks of the test program itself.
+    add_test(NAME "plugin self-test: a JUCE assertion fails the test program"
+        COMMAND spatial_plugin_tests "[assertion-self-test]")
+    set_tests_properties("plugin self-test: a JUCE assertion fails the test program" PROPERTIES
+        PASS_REGULAR_EXPRESSION "JUCE assertions failed during the tests: 1")
+
+    add_test(NAME "plugin self-test: the window test fails when DISPLAY cannot be reached"
+        COMMAND spatial_plugin_tests "The editor can be shown in a window")
+    set_tests_properties("plugin self-test: the window test fails when DISPLAY cannot be reached" PROPERTIES
+        ENVIRONMENT "DISPLAY=:98765"
+        PASS_REGULAR_EXPRESSION "DISPLAY=:98765 is set, but the X server cannot be reached"
+        FAIL_REGULAR_EXPRESSION "All tests passed")
 endif()

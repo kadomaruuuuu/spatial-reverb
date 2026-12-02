@@ -5,8 +5,11 @@
 #
 # pluginval v1.0.4 is downloaded once into $SPATIAL_DOWNLOAD_CACHE (default:
 # .cache/downloads in the repository) and checked against its SHA-256.
-# Without a display (DISPLAY / WAYLAND_DISPLAY unset) the GUI tests are
-# skipped with --skip-gui-tests, and the script says so.
+# pluginval and the plugin use JUCE, which draws through X11 only (XWayland
+# on a Wayland desktop). Without DISPLAY the GUI tests are skipped with
+# --skip-gui-tests, and the script says so. When DISPLAY is set but no X
+# server answers, the script stops with an error instead of letting the GUI
+# tests run without a window.
 
 set -euo pipefail
 
@@ -63,10 +66,42 @@ if [[ ! -x "$tool" ]]; then
     chmod +x "$tool"
 fi
 
+# True when the X server named by DISPLAY answers.
+display_answers() {
+    if command -v xprop > /dev/null 2>&1; then
+        xprop -root > /dev/null 2>&1
+    elif command -v python3 > /dev/null 2>&1; then
+        python3 -I - <<'PYTHON'
+import ctypes
+import ctypes.util
+import sys
+
+name = ctypes.util.find_library("X11")
+if not name:
+    sys.exit(1)
+x11 = ctypes.CDLL(name)
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+display = x11.XOpenDisplay(None)
+if not display:
+    sys.exit(1)
+x11.XCloseDisplay(display)
+PYTHON
+    else
+        echo "error: cannot check DISPLAY (needs xprop or python3)" >&2
+        return 1
+    fi
+}
+
 gui_args=()
-if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
-    echo "pluginval: no display, the GUI tests are skipped (--skip-gui-tests)" >&2
+if [[ -z "${DISPLAY:-}" ]]; then
+    echo "pluginval: DISPLAY is not set, the GUI tests are skipped (--skip-gui-tests)" >&2
     gui_args=(--skip-gui-tests)
+elif ! display_answers; then
+    echo "error: DISPLAY=$DISPLAY is set, but the X server cannot be reached." >&2
+    echo "       Unset DISPLAY to validate without the GUI tests." >&2
+    exit 2
 fi
 
 echo "pluginval v$version, strictness $strictness: $plugin" >&2
