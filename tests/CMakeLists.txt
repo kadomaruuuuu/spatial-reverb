@@ -66,8 +66,9 @@ if(SPATIAL_BUILD_PLUGIN)
     spatial_juce_warnings_as_errors(spatial_plugin_tests)
 
     # The test tagged [gui] opens a window. Without DISPLAY it calls SKIP()
-    # and ctest reports it as skipped; with a DISPLAY that cannot be reached
-    # it fails.
+    # and ctest reports it as skipped (it fails instead when
+    # SPATIAL_REQUIRE_DISPLAY=1); with a DISPLAY that cannot be reached it
+    # fails.
     catch_discover_tests(spatial_plugin_tests
         DISCOVERY_MODE PRE_TEST
         TEST_PREFIX "plugin: "
@@ -85,4 +86,11 @@ if(SPATIAL_BUILD_PLUGIN)
         ENVIRONMENT "DISPLAY=:98765"
         PASS_REGULAR_EXPRESSION "DISPLAY=:98765 is set, but the X server cannot be reached"
         FAIL_REGULAR_EXPRESSION "All tests passed")
+
+    add_test(NAME "plugin self-test: without DISPLAY the window test fails when a display is required"
+        COMMAND spatial_plugin_tests "The editor can be shown in a window")
+    set_tests_properties("plugin self-test: without DISPLAY the window test fails when a display is required" PROPERTIES
+        ENVIRONMENT_MODIFICATION "DISPLAY=unset:;SPATIAL_REQUIRE_DISPLAY=set:1"
+        PASS_REGULAR_EXPRESSION "SPATIAL_REQUIRE_DISPLAY=1, but DISPLAY is not set"
+        FAIL_REGULAR_EXPRESSION "All tests passed|skipped")
 endif()

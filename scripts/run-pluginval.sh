@@ -9,7 +9,9 @@
 # on a Wayland desktop). Without DISPLAY the GUI tests are skipped with
 # --skip-gui-tests, and the script says so. When DISPLAY is set but no X
 # server answers, the script stops with an error instead of letting the GUI
-# tests run without a window.
+# tests run without a window. With SPATIAL_REQUIRE_DISPLAY=1 (set in CI) a
+# missing DISPLAY is an error too, so the GUI tests cannot be left out
+# without anyone noticing.
 
 set -euo pipefail
 
@@ -95,7 +97,10 @@ PYTHON
 }
 
 gui_args=()
-if [[ -z "${DISPLAY:-}" ]]; then
+if [[ -z "${DISPLAY:-}" && "${SPATIAL_REQUIRE_DISPLAY:-}" == "1" ]]; then
+    echo "error: DISPLAY is not set, but SPATIAL_REQUIRE_DISPLAY=1 requires the GUI tests." >&2
+    exit 2
+elif [[ -z "${DISPLAY:-}" ]]; then
     echo "pluginval: DISPLAY is not set, the GUI tests are skipped (--skip-gui-tests)" >&2
     gui_args=(--skip-gui-tests)
 elif ! display_answers; then

@@ -79,9 +79,10 @@ TEST_CASE ("The editor opens with the default size and resize limits", "[plugin]
     CHECK (processor.getActiveEditor() == nullptr);
 }
 
-// Opens the editor in a real window. Without DISPLAY the test is skipped.
-// With a DISPLAY that cannot be reached it fails: a window test must never
-// pass without a window. The window counts as shown only when the X server
+// Opens the editor in a real window. Without DISPLAY the test is skipped,
+// unless SPATIAL_REQUIRE_DISPLAY=1 (set in CI), which makes it fail. With a
+// DISPLAY that cannot be reached it fails: a window test must never pass
+// without a window. The window counts as shown only when the X server
 // itself reports it as viewable and JUCE has painted the editor.
 TEST_CASE ("The editor can be shown in a window", "[plugin][editor][gui]")
 {
@@ -89,7 +90,13 @@ TEST_CASE ("The editor can be shown in a window", "[plugin][editor][gui]")
     INFO (display.describe());
 
     if (display.state() == DisplayConnection::State::notConfigured)
+    {
+        if (DisplayConnection::isRequired())
+            // Kept short: Catch2 wraps longer messages, and ctest matches this text.
+            FAIL ("SPATIAL_REQUIRE_DISPLAY=1, but DISPLAY is not set");
+
         SKIP ("no display (DISPLAY is not set)");
+    }
 
     REQUIRE (display.state() == DisplayConnection::State::connected);
 

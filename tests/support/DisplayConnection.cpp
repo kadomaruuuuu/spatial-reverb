@@ -38,6 +38,12 @@ DisplayConnection::~DisplayConnection()
 #endif
 }
 
+bool DisplayConnection::isRequired()
+{
+    const auto* value = std::getenv ("SPATIAL_REQUIRE_DISPLAY");
+    return value != nullptr && std::string (value) == "1";
+}
+
 std::string DisplayConnection::describe() const
 {
     switch (currentState)

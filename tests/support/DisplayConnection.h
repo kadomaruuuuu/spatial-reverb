@@ -21,7 +21,7 @@ class DisplayConnection
 public:
     enum class State
     {
-        notConfigured, // DISPLAY is not set: window tests are skipped
+        notConfigured, // DISPLAY is not set: window tests are skipped (or fail, see isRequired())
         unreachable,   // DISPLAY is set, but no X server answers: window tests fail
         connected
     };
@@ -40,6 +40,12 @@ public:
     // True when the X server reports the window as mapped and viewable
     // (map_state == IsViewable). Linux only; needs state() == connected.
     [[nodiscard]] bool windowIsViewable (std::uintptr_t windowId) const;
+
+    // True when the environment variable SPATIAL_REQUIRE_DISPLAY is "1".
+    // Then a missing DISPLAY makes window tests fail instead of being
+    // skipped. CI sets it, so that the window test cannot be skipped there
+    // without anyone noticing.
+    [[nodiscard]] static bool isRequired();
 
     static constexpr bool canCheckWindows() noexcept
     {
