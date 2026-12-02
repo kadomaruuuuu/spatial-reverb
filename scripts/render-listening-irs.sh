@@ -9,9 +9,11 @@
 # every room instead. The IRs are rendered at the sound's sample rate, split
 # into direct, early and late, and go with the reports to the subfolder ir/.
 # Each NAME.wav holds the sound with the direct sound alone (as if the room
-# had no walls), and from 1 s on the same sound in the room (direct + early
-# + late), so the level of the direct sound against the room keeps its
-# physical ratio. Each room gets its own gain, which puts its loudest peak at
+# had no walls), and from the start time on the same sound in the room
+# (direct + early + late), so the level of the direct sound against the room
+# keeps its physical ratio. The start time is 1 s, or for a sound of 0.9 s or
+# longer the first whole second at least 0.1 s after the sound ends; gain.txt
+# gives it. Each room gets its own gain, which puts its loudest peak at
 # -1 dBFS (the levels between the rooms are not physical: at the same source
 # power, a short clap peaked about 28 dB lower in the concert hall than in the
 # vocal booth); the three files
@@ -45,6 +47,8 @@ if [[ -n "$sound" ]]; then
     mkdir -p "$out/ir"
     if [[ "$channels" == 1 ]]; then pan="pan=stereo|c0=c0|c1=c0"; else pan="pan=stereo|c0=c0|c1=c1"; fi
     ffmpeg -v error -y -i "$sound" -af "$pan" -c:a pcm_f32le "$work/sound.wav"
+    duration=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$work/sound.wav")
+    start=$(awk "BEGIN { s = int($duration + 0.1); if (s < $duration + 0.1) s++; if (s < 1) s = 1; print s }")
     finished=()
 fi
 
@@ -72,8 +76,16 @@ render() {
         "[0][1][2]amix=inputs=3:normalize=0:duration=longest" -c:a pcm_f32le "$work/$name-room-ir.wav"
     convolve "$work/sound.wav" "$ir-direct.wav" "$work/$name-direct-only.wav"
     convolve "$work/sound.wav" "$work/$name-room-ir.wav" "$work/$name-room.wav"
+    # The direct-only part is padded with silence up to the start time. It
+    # must not be longer: the room part would then start late.
+    local length
+    length=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$work/$name-direct-only.wav")
+    if awk "BEGIN { exit !($length > $start) }"; then
+        echo "$name: the direct sound alone lasts $length s, past the start of the room part at $start s" >&2
+        exit 1
+    fi
     ffmpeg -v error -y -i "$work/$name-direct-only.wav" -i "$work/$name-room.wav" -filter_complex \
-        "[0]apad=whole_dur=1[a];[a][1]concat=n=2:v=0:a=1" -c:a pcm_f32le "$work/$name.wav"
+        "[0]apad=whole_dur=$start[a];[a][1]concat=n=2:v=0:a=1" -c:a pcm_f32le "$work/$name.wav"
     finished+=("$name")
 }
 
@@ -136,7 +148,10 @@ for name in "${finished[@]}"; do
         sed -n 's/.*Peak level dB: //p')
     if [[ -z "${loudest[$group]:-}" ]] || awk "BEGIN { exit !($peak > ${loudest[$group]}) }"; then loudest[$group]="$peak"; fi
 done
-echo "sound: $(basename "$sound") ($rate Hz). Gain on each file (the loudest peak of its group at -1 dBFS):" > "$out/gain.txt"
+{
+    echo "sound: $(basename "$sound") ($rate Hz, $duration s). Files 01-10: the room part starts at $start s."
+    echo "Gain on each file (the loudest peak of its group at -1 dBFS):"
+} > "$out/gain.txt"
 for name in "${finished[@]}"; do
     gain=$(awk "BEGIN { printf \"%.2f\", -1 - ${loudest[${name%%-*}]} }")
     ffmpeg -v error -y -i "$work/$name.wav" -af "volume=${gain}dB:precision=double" -c:a pcm_f32le "$out/$name.wav"

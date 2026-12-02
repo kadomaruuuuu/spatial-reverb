@@ -42,8 +42,11 @@ struct ImpulseResponse
     IrChannels early;
     IrChannels late;
     LateReverbStatistics lateStatistics;
-    // t_wet of the first reflection (order 1 or more) within the IR: the
-    // initial time delay gap. Empty if no reflection arrives within T_ir.
+    // t_wet of the first reflection within the IR: the earliest image source
+    // of order 1 or more whose amplitude is above 0 in at least one band (the
+    // initial time delay gap). Images that a fully absorbing or scattering
+    // face has silenced do not count. Empty if no such reflection arrives
+    // within T_ir.
     std::optional<double> firstReflectionSeconds;
 };
 

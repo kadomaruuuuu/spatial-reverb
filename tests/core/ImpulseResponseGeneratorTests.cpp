@@ -21,6 +21,7 @@
 #include <numbers>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -85,6 +86,39 @@ double energy (std::span<const float> samples)
 std::optional<double> reverberation (const ImpulseResponse& response, std::size_t band)
 {
     return spatial::reverberationTimeSeconds (spatial::analyzeImpulseResponse (response).decay.bands[band]);
+}
+
+// T30 of one band of the histogram (mono channel): the backward sum of the
+// bin energies in dB, a least-squares line from -5 to -35 dB.
+std::optional<double> histogramT30Seconds (const spatial::EnergyHistogram& histogram, std::size_t band)
+{
+    const auto bins = histogram.binCount();
+    std::vector<double> remaining (bins + 1, 0.0);
+    for (std::size_t bin = bins; bin-- > 0;)
+        remaining[bin] = remaining[bin + 1] + histogram.at (IrChannel::mono, bin)[band];
+    if (! (remaining[0] > 0.0))
+        return std::nullopt;
+
+    double sumT = 0.0, sumL = 0.0, sumTT = 0.0, sumTL = 0.0;
+    double count = 0.0;
+    for (std::size_t bin = 0; bin < bins; ++bin)
+    {
+        const auto levelDb = 10.0 * std::log10 (remaining[bin] / remaining[0]);
+        if (levelDb > -5.0 || levelDb < -35.0)
+            continue;
+        const auto timeSeconds = static_cast<double> (bin) * histogram.binWidthSeconds();
+        sumT += timeSeconds;
+        sumL += levelDb;
+        sumTT += timeSeconds * timeSeconds;
+        sumTL += timeSeconds * levelDb;
+        count += 1.0;
+    }
+    if (count < 2.0)
+        return std::nullopt;
+    const auto slopeDbPerSecond = (count * sumTL - sumT * sumL) / (count * sumTT - sumT * sumT);
+    if (! (slopeDbPerSecond < 0.0))
+        return std::nullopt;
+    return -60.0 / slopeDbPerSecond;
 }
 
 // Energies of two waveforms and of their sum in one band of
@@ -236,6 +270,28 @@ TEST_CASE ("With every face absorbing everything only the direct sound is left",
     }
     const auto analysis = spatial::analyzeImpulseResponse (response);
     CHECK_FALSE (analysis.directToReverberantDb.has_value());
+    // The image sources exist but are silent: no first reflection.
+    CHECK_FALSE (response.firstReflectionSeconds.has_value());
+    CHECK_FALSE (analysis.firstReflectionSeconds.has_value());
+}
+
+TEST_CASE ("The first reflection is the earliest one that carries sound", "[core][ir]")
+{
+    // The floor absorbs everything, the other faces do not. The floor's
+    // reflection would come first (path 5.03 m); the first one that sounds
+    // is the ceiling's (6.42 m).
+    auto materials = uniform (flatMaterial (0.2, 0.3));
+    materials[spatial::faceIndex (spatial::Face::floor)] = flatMaterial (1.0, 0.3);
+    const Vec3 source { 3.0, 2.8, 1.5 };
+    const Vec3 listener { 6.5, 4.8, 1.5 };
+    const auto scene = makeScene ({ 10.0, 8.0, 4.0 }, materials, source, listener);
+    const auto response = simulate (scene, makeSettings (scene, 256, 0.5));
+
+    const auto c = scene.medium.speedOfSound();
+    const auto direct = spatial::distance (listener, source);
+    const auto ceiling = spatial::distance (listener, Vec3 { source.x, source.y, 2.0 * 4.0 - source.z });
+    REQUIRE (response.firstReflectionSeconds.has_value());
+    CHECK_THAT (*response.firstReflectionSeconds, WithinAbs ((ceiling - direct) / c, 1e-12));
 }
 
 TEST_CASE ("More absorption gives a shorter reverberation", "[core][ir][acoustics]")
@@ -287,9 +343,8 @@ TEST_CASE ("More absorption at 4 and 8 kHz shortens only those bands", "[core][i
 {
     // alpha 0.15 everywhere, then 0.3 at 4 and 8 kHz (16 kHz follows 8 kHz):
     // RT60 at 4 and 8 kHz falls, at 500 Hz and 1 kHz it stays within 5 %.
-    // A step much steeper than this between neighbouring bands is not
-    // resolved by octave-band analysis: the 4 kHz band then shows much of
-    // the 2 kHz decay (known-limitations.md).
+    // With 0.5 the step from 2 to 4 kHz is steeper than the analysis
+    // resolves: the next test.
     spatial::MaterialBands bands {};
     bands.fill (0.15);
     const auto plain = uniform (spatial::makeCustomMaterial ("plain", bands, 0.5));
@@ -315,6 +370,63 @@ TEST_CASE ("More absorption at 4 and 8 kHz shortens only those bands", "[core][i
             CHECK (*after < 0.8 * *before);
         else if (band <= 3)
             CHECK (std::abs (*after / *before - 1.0) < 0.05);
+    }
+}
+
+TEST_CASE ("Much more absorption at 4 and 8 kHz: the 4 kHz T30 keeps much of the 2 kHz decay", "[core][ir][acoustics]")
+{
+    // The rooms of the test above with alpha 0.5 at 4 and 8 kHz. The
+    // histogram's T30 at 4 kHz falls from 0.82 to 0.23 s, about a quarter of
+    // the 2 kHz value (0.89 s). The analysis does not resolve so steep a step
+    // (known-limitations.md 2.4): the IR's T30 at 4 kHz comes out about 3.2
+    // times the histogram's. The test bounds that error: at 4 kHz the IR's
+    // T30 is shorter than before and at most 4 times the histogram's, and
+    // its EDT falls below half of before. From 500 Hz to 2 kHz and at 8 kHz
+    // the IR's T30 is within 10 % of the histogram's.
+    spatial::MaterialBands bands {};
+    bands.fill (0.15);
+    const auto plain = uniform (spatial::makeCustomMaterial ("plain", bands, 0.5));
+    bands[5] = 0.5; // 4 kHz
+    bands[6] = 0.5; // 8 kHz
+    const auto damped = uniform (spatial::makeCustomMaterial ("damped", bands, 0.5));
+
+    const Vec3 source { 2.0, 2.0, 1.5 };
+    const Vec3 listener { 5.5, 4.0, 1.7 };
+    const auto run = [&] (const Materials& materials) {
+        const auto scene = makeScene ({ 8.0, 6.0, 4.0 }, materials, source, listener);
+        const auto settings = makeSettings (scene, 4096, 2.0);
+        const spatial::RayTracer tracer (scene, settings);
+        const auto traced = spatial::traceRays (scene, settings, {}, {});
+        REQUIRE (traced.completed);
+        return std::pair { spatial::analyzeImpulseResponse (spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, {})).decay,
+                           traced.histogram };
+    };
+    const auto [plainDecay, plainHistogram] = run (plain);
+    const auto [dampedDecay, dampedHistogram] = run (damped);
+
+    for (std::size_t band = 2; band <= 6; ++band)
+    {
+        const auto histogramT30 = histogramT30Seconds (dampedHistogram, band);
+        const auto& after = dampedDecay.bands[band];
+        const auto& before = plainDecay.bands[band];
+        CAPTURE (band, histogramT30.value_or (-1.0), after.t30Seconds.value_or (-1.0), before.t30Seconds.value_or (-1.0),
+                 after.edtSeconds.value_or (-1.0), before.edtSeconds.value_or (-1.0));
+        REQUIRE (histogramT30.has_value());
+        REQUIRE (after.t30Seconds.has_value());
+        if (band == 5)
+        {
+            REQUIRE (before.t30Seconds.has_value());
+            REQUIRE (after.edtSeconds.has_value());
+            REQUIRE (before.edtSeconds.has_value());
+            CHECK (*histogramT30 < 0.35 * *histogramT30Seconds (plainHistogram, band));
+            CHECK (*after.t30Seconds < *before.t30Seconds);
+            CHECK (*after.t30Seconds < 4.0 * *histogramT30);
+            CHECK (*after.edtSeconds < 0.5 * *before.edtSeconds);
+        }
+        else
+        {
+            CHECK (std::abs (*after.t30Seconds / *histogramT30 - 1.0) < 0.1);
+        }
     }
 }
 

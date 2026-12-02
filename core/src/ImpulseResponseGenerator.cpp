@@ -43,9 +43,12 @@ ImpulseResponse generateImpulseResponse (const SimulationScene& scene, const Ray
     render.maxOrder = ImageSourceSettings::maxOrderLimit;
     result.early = renderReflectionChannels (images, render, leftEar, rayTracing.stereoSeparation);
 
+    // The first reflection: the earliest image of order 1 or more that
+    // carries sound in at least one band. A face that absorbs or scatters
+    // everything leaves its images silent; they do not count.
     for (const auto& image : images)
     {
-        if (image.order < 1)
+        if (image.order < 1 || std::none_of (image.amplitude.begin(), image.amplitude.end(), [] (double a) { return a > 0.0; }))
             continue;
         const auto arrival = image.arrivalTimeSeconds - result.timeFrame.originSeconds;
         if (arrival < result.timeFrame.lengthSeconds && (! result.firstReflectionSeconds || arrival < *result.firstReflectionSeconds))

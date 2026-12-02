@@ -3,6 +3,7 @@
 #include <spatial/Fft.h>
 #include <spatial/IrChannel.h>
 #include <spatial/LateReverb.h>
+#include <spatial/RandomStream.h>
 #include <spatial/RayTracingEngine.h>
 #include <spatial/ReflectionRenderer.h>
 
@@ -436,7 +437,7 @@ TEST_CASE ("Condition 5: each band keeps its own reverberation time", "[core][la
     // the analyzer (acoustic-model.md 6): the mean over 8 seeds within 5 % of
     // the input. Two profiles: a gentle one (neighbouring bands differ by at
     // most 9 %) and a hall (up to 43 % between 4 and 8 kHz). Steeper steps
-    // between neighbours bias the shorter band upwards (known-limitations.md).
+    // between neighbours bias the shorter band upwards: the next test.
     constexpr double sampleRate = 48000.0;
     struct Profile
     {
@@ -471,6 +472,96 @@ TEST_CASE ("Condition 5: each band keeps its own reverberation time", "[core][la
         {
             CAPTURE (band, mean[band], profile.reverberationSeconds[band]);
             CHECK (std::abs (mean[band] / profile.reverberationSeconds[band] - 1.0) < 0.05);
+        }
+    }
+}
+
+TEST_CASE ("Condition 5 with a steep step: the bands decay like an ideal band split", "[core][late][reanalysis]")
+{
+    // RT60 0.95 s up to 2 kHz and 0.30 s from 4 kHz (V = 300 m3), a step
+    // far steeper than the profiles above. The analyzer gives the 4 kHz band
+    // a T30 of about 2.3 times the input: around the edge at 2.82 kHz the
+    // band filters of the synthesis and of the analysis overlap, and the
+    // 2 kHz decay takes over the end of the 4 kHz EDC (known-limitations.md
+    // 2.4). An ideal signal shows the same: white noise split by the same
+    // band filters, each band with its exact exponential envelope. Means over
+    // 8 seeds: in the 4 kHz band the late reverberation within 10 % of the
+    // ideal signal and below 2.5 times the input (so that a larger error
+    // shows up), in the other bands within 5 % of the input.
+    constexpr double sampleRate = 48000.0;
+    constexpr double origin = 0.02;
+    constexpr double lengthSeconds = 1.2;
+    constexpr std::size_t stepBand = 5;
+    const SimulationBands reverberationSeconds { 0.95, 0.95, 0.95, 0.95, 0.95, 0.3, 0.3, 0.3 };
+    const auto histogram = makeHistogram (lengthSeconds, [&] (double t) {
+        SimulationBands bands;
+        for (std::size_t band = 0; band < simulationBandCount; ++band)
+            bands[band] = 1e-6 * std::pow (10.0, -6.0 * t / reverberationSeconds[band]);
+        return bands;
+    });
+
+    const auto samples = static_cast<std::size_t> (std::llround (lengthSeconds * sampleRate));
+    const auto fftSize = spatial::nextPowerOfTwo (2 * samples);
+    const spatial::Fft fft (static_cast<unsigned> (std::countr_zero (fftSize)));
+    std::vector<SimulationBands> weights (fftSize / 2 + 1);
+    for (std::size_t k = 0; k < weights.size(); ++k)
+        weights[k] = spatial::lateReverbBandWeights (static_cast<double> (k) * sampleRate / static_cast<double> (fftSize));
+    const auto ideal = [&] (std::uint64_t seed) {
+        spatial::RandomStream random (seed, 0);
+        std::vector<std::complex<double>> noise (fftSize);
+        for (std::size_t n = 0; n < samples; ++n)
+            noise[n] = 2.0 * random.nextDouble() - 1.0;
+        fft.forward (noise);
+        std::vector<double> sum (samples, 0.0);
+        std::vector<std::complex<double>> band (fftSize);
+        for (std::size_t b = 0; b < simulationBandCount; ++b)
+        {
+            for (std::size_t k = 0; k < fftSize; ++k)
+                band[k] = noise[k] * weights[std::min (k, fftSize - k)][b];
+            fft.inverse (band);
+            // Histogram bin k covers t_wet = k dt .. (k + 1) dt, as sample n
+            // covers t_wet = n / fs.
+            for (std::size_t n = 0; n < samples; ++n)
+            {
+                const auto t = static_cast<double> (n) / sampleRate;
+                sum[n] += std::pow (10.0, -3.0 * t / reverberationSeconds[b]) * band[n].real();
+            }
+        }
+        spatial::applyIrFadeOut (sum, sampleRate);
+        std::vector<float> waveform (samples);
+        for (std::size_t n = 0; n < samples; ++n)
+            waveform[n] = static_cast<float> (sum[n]);
+        return waveform;
+    };
+
+    constexpr int seeds = 8;
+    SimulationBands lateMean {};
+    SimulationBands idealMean {};
+    for (std::uint64_t seed = 1; seed <= seeds; ++seed)
+    {
+        const auto late = spatial::renderLateReverb (histogram, settingsFor (300.0, origin, lengthSeconds, seed));
+        const auto lateDecay = spatial::analyzeDecay (late.channels[0], sampleRate, lengthSeconds);
+        const auto idealDecay = spatial::analyzeDecay (ideal (seed), sampleRate, lengthSeconds);
+        for (std::size_t band = 0; band < simulationBandCount; ++band)
+        {
+            CAPTURE (seed, band);
+            REQUIRE (lateDecay.bands[band].t30Seconds.has_value());
+            REQUIRE (idealDecay.bands[band].t30Seconds.has_value());
+            lateMean[band] += *lateDecay.bands[band].t30Seconds / reverberationSeconds[band] / seeds;
+            idealMean[band] += *idealDecay.bands[band].t30Seconds / reverberationSeconds[band] / seeds;
+        }
+    }
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        CAPTURE (band, lateMean[band], idealMean[band]);
+        if (band == stepBand)
+        {
+            CHECK (std::abs (lateMean[band] / idealMean[band] - 1.0) < 0.1);
+            CHECK (lateMean[band] < 2.5);
+        }
+        else
+        {
+            CHECK (std::abs (lateMean[band] - 1.0) < 0.05);
         }
     }
 }
