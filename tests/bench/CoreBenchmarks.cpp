@@ -83,7 +83,7 @@ TEST_CASE ("Core benchmarks", "[!benchmark]")
         return sum;
     };
 
-    BENCHMARK ("Medium construction (ISO 9613-1, 8 bands)")
+    BENCHMARK ("Medium construction (ISO 9613-1, 8 bands x 33 tones)")
     {
         return spatial::Medium (21.5, 43.0);
     };
@@ -94,6 +94,21 @@ TEST_CASE ("Core benchmarks", "[!benchmark]")
         auto sum = 0.0;
         for (int i = 0; i < 1024; ++i)
             sum += medium.airEnergyFactors (0.01 * i)[7];
+        return sum;
+    };
+
+    // L_max of a 10 s IR: about 3,430 m.
+    BENCHMARK ("AirAttenuationTable construction, 3430 m in 1 m steps")
+    {
+        return spatial::AirAttenuationTable (medium, 3430.0);
+    };
+
+    const spatial::AirAttenuationTable airTable (medium, 3430.0);
+    BENCHMARK ("AirAttenuationTable::energyFactors, 1024 distances")
+    {
+        auto sum = 0.0;
+        for (int i = 0; i < 1024; ++i)
+            sum += airTable.energyFactors (3.3 * i)[7];
         return sum;
     };
 

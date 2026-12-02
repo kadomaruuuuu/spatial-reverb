@@ -232,7 +232,7 @@ private:
     double maxPathM = 0.0;
     std::size_t bins = 0;
     double speedOfSound = 0.0;
-    SimulationBands airDecayPerMetre {}; // energy factor exp(-kappa_b d)
+    AirAttenuationTable air; // Medium::airEnergyFactors, tabulated up to maxPathM
     Vec3 leftEar;
     std::array<SimulationBands, faceCount> faceEnergyFactors {};
     std::array<double, faceCount> faceScattering {};

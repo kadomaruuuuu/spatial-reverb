@@ -124,10 +124,8 @@ RayTracer::RayTracer (const SimulationScene& sceneToTrace, const RayTracingSetti
     maxPathM = config.timeFrame.maxPathLengthM (speedOfSound);
     bins = std::max<std::size_t> (1, static_cast<std::size_t> (std::ceil (config.timeFrame.lengthSeconds / config.binWidthSeconds - 1e-9)));
 
-    // 10^(-alpha d / 10) = exp(-kappa d), kappa = alpha ln(10) / 10.
-    const auto& alpha = scene.medium.airAbsorptionDecibelsPerMetre();
-    for (std::size_t band = 0; band < simulationBandCount; ++band)
-        airDecayPerMetre[band] = alpha[band] * std::numbers::ln10 / 10.0;
+    // Every contribution is counted at a path length of at most L_max.
+    air = AirAttenuationTable (scene.medium, maxPathM);
 
     leftEar = scene.listener.left();
     for (const auto face : allFaces)
@@ -293,13 +291,15 @@ void RayTracer::addReceiverSphere (const Vec3& start, const Vec3& direction, dou
     if (arrivalM > maxPathM)
         return;
 
-    // w_b 3 l / r^3 / g 10^(-alpha_air,b (L_v + d) / 10), with g = 1 for a
-    // virtual source that is a diffuse reflection (its field is harmonic).
+    // w_b 3 l / r^3 / g A_b(L_v + d), with g = 1 for a virtual source that
+    // is a diffuse reflection (its field is harmonic) and A_b the air factor
+    // of the band (acoustic-model.md 2.2).
     const auto correction = fromPointSource ? 1.0 / receiverSphereMeanFactor (radius / distanceM) : 1.0;
     const auto scale = 3.0 * (leave - enter) / (radius * radius * radius) * correction;
+    const auto airFactors = air.energyFactors (arrivalM);
     SimulationBands energy;
     for (std::size_t band = 0; band < simulationBandCount; ++band)
-        energy[band] = weight[band] * scale * std::exp (-airDecayPerMetre[band] * arrivalM);
+        energy[band] = weight[band] * scale * airFactors[band];
     addToHistogram (arrivalM, energy, toVirtual / distanceM, result);
 }
 
@@ -316,11 +316,12 @@ void RayTracer::addDiffuseRain (const Vec3& point, const Vec3& normal, double pa
     if (totalM > maxPathM)
         return;
 
-    // 4 w_b s cos(theta) / R^2 10^(-alpha_air,b (L + R) / 10).
+    // 4 w_b s cos(theta) / R^2 A_b(L + R).
     const auto scale = 4.0 * scattering * cosine / squared;
+    const auto airFactors = air.energyFactors (totalM);
     SimulationBands energy;
     for (std::size_t band = 0; band < simulationBandCount; ++band)
-        energy[band] = weight[band] * scale * std::exp (-airDecayPerMetre[band] * totalM);
+        energy[band] = weight[band] * scale * airFactors[band];
 
     if (config.recordLargestDiffuseRain)
     {

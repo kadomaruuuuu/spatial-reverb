@@ -4,14 +4,18 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
+#include <vector>
 
 using Catch::Matchers::WithinAbs;
 using Catch::Matchers::WithinRel;
 using spatial::Medium;
+using spatial::SimulationBands;
 
 namespace
 {
@@ -154,25 +158,283 @@ TEST_CASE ("Temperature and humidity are clamped to the supported range", "[core
         CHECK (std::isfinite (alpha));
 }
 
-TEST_CASE ("Air energy factors follow 10^(-alpha d / 10)", "[core][medium]")
+namespace
 {
+// 10 log10(a / b): the level difference in dB.
+double levelDifference (double a, double b)
+{
+    return 10.0 * std::log10 (a / b);
+}
+
+// The band factor by the definition: the mean of 10^(-alpha(f_i) d / 10)
+// over the pure tones of the band, from the free function.
+double bandFactorByDefinition (std::size_t band, double distanceM, double temperatureC, double humidityPercent)
+{
+    auto sum = 0.0;
+    for (std::size_t i = 0; i < spatial::airSubBandCount; ++i)
+    {
+        const auto alpha = spatial::airAbsorptionDecibelsPerMetre (spatial::airSubBandFrequencyHz (band, i), temperatureC, humidityPercent);
+        sum += std::pow (10.0, -alpha * distanceM / 10.0);
+    }
+    return sum / static_cast<double> (spatial::airSubBandCount);
+}
+} // namespace
+
+TEST_CASE ("The pure tones of a band split it into equal logarithmic slices", "[core][medium]")
+{
+    constexpr auto count = static_cast<double> (spatial::airSubBandCount);
+    for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        const auto midbandHz = spatial::exactBandFrequenciesHz[band];
+        const auto lowerEdgeHz = midbandHz * std::pow (10.0, -0.15);
+        const auto upperEdgeHz = midbandHz * std::pow (10.0, 0.15);
+        auto logSum = 0.0;
+        for (std::size_t i = 0; i < spatial::airSubBandCount; ++i)
+        {
+            CAPTURE (i);
+            const auto frequencyHz = spatial::airSubBandFrequencyHz (band, i);
+            CHECK (frequencyHz > lowerEdgeHz);
+            CHECK (frequencyHz < upperEdgeHz);
+            // Tone i sits in the middle of slice i of the band.
+            CHECK_THAT (std::log10 (frequencyHz / lowerEdgeHz), WithinAbs (0.3 * (static_cast<double> (i) + 0.5) / count, 1e-12));
+            logSum += std::log10 (frequencyHz / midbandHz);
+        }
+        // Symmetric about the midband frequency.
+        CHECK_THAT (logSum, WithinAbs (0.0, 1e-12));
+    }
+}
+
+TEST_CASE ("The air factor of a band is the mean of its pure-tone factors", "[core][medium]")
+{
+    struct Air
+    {
+        double temperatureC;
+        double humidityPercent;
+    };
+    for (const auto air : { Air { 20.0, 50.0 }, Air { 10.0, 70.0 }, Air { -20.0, 0.0 }, Air { 50.0, 100.0 } })
+    {
+        CAPTURE (air.temperatureC, air.humidityPercent);
+        const Medium medium (air.temperatureC, air.humidityPercent);
+
+        for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+            for (std::size_t i = 0; i < spatial::airSubBandCount; ++i)
+            {
+                const auto alpha = spatial::airAbsorptionDecibelsPerMetre (spatial::airSubBandFrequencyHz (band, i), air.temperatureC, air.humidityPercent);
+                CHECK_THAT (medium.airSubBandDecayPerMetre()[band][i], WithinRel (alpha * std::numbers::ln10 / 10.0, 1e-15));
+            }
+
+        for (const auto factor : medium.airEnergyFactors (0.0))
+            CHECK (factor == 1.0);
+
+        for (const auto distanceM : { 1.0, 30.0, 100.0, 343.0, 686.0, 2000.0 })
+        {
+            CAPTURE (distanceM);
+            const auto factors = medium.airEnergyFactors (distanceM);
+            for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+            {
+                CAPTURE (band);
+                CHECK_THAT (factors[band], WithinRel (bandFactorByDefinition (band, distanceM, air.temperatureC, air.humidityPercent), 1e-12));
+            }
+        }
+    }
+}
+
+TEST_CASE ("32 pure tones per band follow a fine integral over the band within 0.05 dB", "[core][medium]")
+{
+    // 4096 tones, equally spaced on a logarithmic axis over the band, as the
+    // integral of a flat (pink) band spectrum. Down to 60 dB of attenuation,
+    // from 1 m in steps of 25 %.
+    constexpr std::size_t fineCount = 4096;
+    auto largestDb = 0.0;
+    for (const auto temperatureC : { -20.0, 0.0, 20.0, 35.0, 50.0 })
+        for (const auto humidityPercent : { 0.0, 10.0, 30.0, 60.0, 100.0 })
+        {
+            const Medium medium (temperatureC, humidityPercent);
+            for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+            {
+                std::vector<double> decayPerMetre (fineCount);
+                for (std::size_t i = 0; i < fineCount; ++i)
+                {
+                    const auto position = (static_cast<double> (i) + 0.5) / static_cast<double> (fineCount) - 0.5;
+                    const auto frequencyHz = spatial::exactBandFrequenciesHz[band] * std::pow (10.0, 0.3 * position);
+                    decayPerMetre[i] = spatial::airAbsorptionDecibelsPerMetre (frequencyHz, temperatureC, humidityPercent) * std::numbers::ln10 / 10.0;
+                }
+                for (auto distanceM = 1.0;; distanceM *= 1.25)
+                {
+                    auto fine = 0.0;
+                    for (const auto kappa : decayPerMetre)
+                        fine += std::exp (-kappa * distanceM);
+                    fine /= static_cast<double> (fineCount);
+                    if (fine < 1e-6)
+                        break;
+                    const auto errorDb = std::abs (levelDifference (medium.airEnergyFactors (distanceM)[band], fine));
+                    if (errorDb > largestDb)
+                    {
+                        largestDb = errorDb;
+                        UNSCOPED_INFO ("largest so far: " << errorDb << " dB at " << temperatureC << " C, " << humidityPercent << " %, band " << band << ", "
+                                                          << distanceM << " m");
+                    }
+                }
+            }
+        }
+    CHECK (largestDb < 0.05);
+}
+
+TEST_CASE ("Air band factors agree with an independent implementation", "[core][medium]")
+{
+    // 20 degrees Celsius, 60 %. Expected values from a separate Python
+    // implementation of ISO 9613-1 with the same 32 tones per band
+    // (docs/acoustic-model.md 2.2); in brackets the pure tone at the
+    // midband frequency, which the simulation used before.
+    const Medium medium (20.0, 60.0);
+    struct Row
+    {
+        std::size_t band;
+        double distanceM;
+        double attenuationDb;
+    };
+    for (const auto row : { Row { 5, 686.0, 15.3984 },   // 4 kHz, 2 s (17.45 dB)
+                            Row { 6, 343.0, 23.5217 },   // 8 kHz, 1 s (30.11 dB)
+                            Row { 6, 686.0, 42.1018 },   // 8 kHz, 2 s (60.21 dB)
+                            Row { 7, 343.0, 69.7951 },   // 16 kHz, 1 s (107.22 dB)
+                            Row { 3, 686.0, 3.3214 } })  // 1 kHz, 2 s (3.29 dB)
+    {
+        CAPTURE (row.band, row.distanceM);
+        CHECK_THAT (-10.0 * std::log10 (medium.airEnergyFactors (row.distanceM)[row.band]), WithinAbs (row.attenuationDb, 1e-3));
+    }
+}
+
+TEST_CASE ("A long path loses less than its parts, and the loss per metre falls", "[core][medium]")
+{
+    // The upper part of a band is gone first; what is left decays more
+    // slowly. The factor of 100 m is larger than that of 30 m times that of
+    // 70 m (unlike a single exponential, where they are equal).
     const Medium medium (20.0, 50.0);
-    const auto& alpha = medium.airAbsorptionDecibelsPerMetre();
-
-    for (const auto factor : medium.airEnergyFactors (0.0))
-        CHECK (factor == 1.0);
-
+    const auto at30 = medium.airEnergyFactors (30.0);
+    const auto at70 = medium.airEnergyFactors (70.0);
     const auto at100 = medium.airEnergyFactors (100.0);
     for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
     {
-        CHECK_THAT (at100[band], WithinRel (std::pow (10.0, -alpha[band] * 100.0 / 10.0), 1e-12));
-        // A level drop of alpha * d dB.
-        CHECK_THAT (-10.0 * std::log10 (at100[band]), WithinRel (alpha[band] * 100.0, 1e-12));
+        CAPTURE (band);
+        CHECK (at100[band] > at30[band] * at70[band]);
+
+        // Between the slowest pure tone and the mean of the pure tones:
+        // kappa_min d <= -ln A(d) <= mean(kappa) d (Jensen's inequality).
+        const auto& kappa = medium.airSubBandDecayPerMetre()[band];
+        const auto smallest = *std::min_element (kappa.begin(), kappa.end());
+        auto mean = 0.0;
+        for (const auto value : kappa)
+            mean += value / static_cast<double> (spatial::airSubBandCount);
+
+        auto previousPerMetre = std::numeric_limits<double>::infinity();
+        for (auto distanceM = 1.0; distanceM < 3000.0; distanceM *= 1.5)
+        {
+            CAPTURE (distanceM);
+            const auto loss = -std::log (medium.airEnergyFactors (distanceM)[band]);
+            CHECK (loss >= smallest * distanceM * (1.0 - 1e-12));
+            CHECK (loss <= mean * distanceM * (1.0 + 1e-12));
+            CHECK (loss / distanceM <= previousPerMetre * (1.0 + 1e-12));
+            previousPerMetre = loss / distanceM;
+        }
+
+        // A very short path loses mean(kappa) per metre.
+        CHECK_THAT (-std::log (medium.airEnergyFactors (1e-3)[band]) / 1e-3, WithinRel (mean, 1e-4));
+    }
+}
+
+TEST_CASE ("The air table follows the band factors within 0.001 dB", "[core][medium]")
+{
+    struct Air
+    {
+        double temperatureC;
+        double humidityPercent;
+    };
+    for (const auto air : { Air { 20.0, 50.0 }, Air { -20.0, 0.0 }, Air { 0.0, 10.0 }, Air { 50.0, 100.0 } })
+    {
+        CAPTURE (air.temperatureC, air.humidityPercent);
+        const Medium medium (air.temperatureC, air.humidityPercent);
+        const spatial::AirAttenuationTable table (medium, 4000.0);
+        CHECK (table.stepM() == 1.0);
+        CHECK (table.intervalCount() == 4000);
+
+        SimulationBands largestDb {};
+        SimulationBands largestOnGridDb {};
+        for (auto distanceM = 0.0; distanceM <= 4000.0; distanceM += 0.37)
+        {
+            const auto exact = medium.airEnergyFactors (distanceM);
+            const auto tabulated = table.energyFactors (distanceM);
+            for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+            {
+                REQUIRE (std::isfinite (tabulated[band]));
+                REQUIRE (tabulated[band] >= 0.0);
+                if (exact[band] > 1e-280)
+                    largestDb[band] = std::max (largestDb[band], std::abs (levelDifference (tabulated[band], exact[band])));
+            }
+        }
+        for (auto distanceM = 0.0; distanceM <= 4000.0; distanceM += 1.0)
+        {
+            const auto exact = medium.airEnergyFactors (distanceM);
+            const auto tabulated = table.energyFactors (distanceM);
+            for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+                if (exact[band] > 1e-280)
+                    largestOnGridDb[band] = std::max (largestOnGridDb[band], std::abs (levelDifference (tabulated[band], exact[band])));
+        }
+        for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+        {
+            CAPTURE (band);
+            CHECK (largestDb[band] < 0.001);
+            CHECK (largestOnGridDb[band] < 1e-9);
+        }
+    }
+}
+
+TEST_CASE ("The air table handles no air, odd distances and very long ranges", "[core][medium]")
+{
+    // A default table is no air.
+    const spatial::AirAttenuationTable none;
+    for (const auto factor : none.energyFactors (100.0))
+        CHECK (factor == 1.0);
+
+    const Medium medium;
+    const spatial::AirAttenuationTable table (medium, 50.0);
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto infinity = std::numeric_limits<double>::infinity();
+    for (const auto distanceM : { 0.0, -1.0, nan, -infinity })
+        for (const auto factor : table.energyFactors (distanceM))
+            CHECK (factor == 1.0);
+    for (const auto factor : table.energyFactors (infinity))
+        CHECK (factor == 0.0);
+
+    // Beyond the end, the loss per metre of the last interval goes on. (The
+    // ray tracer never asks there: its table reaches L_max.)
+    const auto beforeEnd = table.energyFactors (49.0);
+    const auto atEnd = table.energyFactors (50.0);
+    const auto beyond = table.energyFactors (60.0);
+    for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        CHECK (beyond[band] < atEnd[band]);
+        CHECK_THAT (std::log (beyond[band] / atEnd[band]), WithinRel (10.0 * std::log (atEnd[band] / beforeEnd[band]), 1e-9));
     }
 
-    // Travelling 30 m and then 70 m attenuates as much as 100 m at once.
-    const auto at30 = medium.airEnergyFactors (30.0);
-    const auto at70 = medium.airEnergyFactors (70.0);
-    for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
-        CHECK_THAT (at30[band] * at70[band], WithinRel (at100[band], 1e-12));
+    // A longer range takes a larger step, with at most maxIntervals intervals.
+    const spatial::AirAttenuationTable longRange (medium, 1e7);
+    CHECK (longRange.intervalCount() == spatial::AirAttenuationTable::maxIntervals);
+    CHECK_THAT (longRange.stepM(), WithinRel (1e7 / static_cast<double> (spatial::AirAttenuationTable::maxIntervals), 1e-12));
+    for (const auto factor : longRange.energyFactors (1e7))
+    {
+        CHECK (std::isfinite (factor));
+        CHECK (factor >= 0.0);
+    }
+
+    // A broken range or step falls back to one interval of 1 m.
+    const spatial::AirAttenuationTable broken (medium, nan, nan);
+    CHECK (broken.stepM() == 1.0);
+    CHECK (broken.intervalCount() == 1);
+
+    // A finer step on request.
+    const spatial::AirAttenuationTable fine (medium, 10.0, 0.25);
+    CHECK (fine.stepM() == 0.25);
+    CHECK (fine.intervalCount() == 40);
 }

@@ -840,7 +840,9 @@ namespace
 //   E_b = factor_b * int (cos(theta_in) / (4 pi r1^2)) * (4 cos(theta_out) / r2^2) * air_b(r1 + r2) dA
 // with the midpoint rule on a grid of cells over the whole floor, binned
 // by the arrival r1 + r2 like the ray tracer (acoustic-model.md 4.5).
-// weight, if given, multiplies each cell by weight(r2).
+// weight, if given, multiplies each cell by weight(r2). air_b is
+// Medium::airEnergyFactors from its table (within 0.001 dB, MediumTests),
+// so that 288000 cells cost one exponential per band each.
 Windows floorIntegral (const SimulationScene& scene, const RayTracingSettings& settings, std::size_t binsPerWindow, const Vec3& fromM, const Vec3& toM,
                        const SimulationBands& factor, const std::function<double (double)>& weight = {})
 {
@@ -854,7 +856,7 @@ Windows floorIntegral (const SimulationScene& scene, const RayTracingSettings& s
     constexpr int cellsY = 480;
     const auto dx = size.widthM / cellsX;
     const auto dy = size.depthM / cellsY;
-    const auto& alpha = scene.medium.airAbsorptionDecibelsPerMetre();
+    const spatial::AirAttenuationTable air (scene.medium, tracer.maxPathLengthM());
     for (int i = 0; i < cellsX; ++i)
         for (int j = 0; j < cellsY; ++j)
         {
@@ -868,8 +870,9 @@ Windows floorIntegral (const SimulationScene& scene, const RayTracingSettings& s
                 geometry *= weight (r2);
             const auto wetSeconds = (r1 + r2) / speed - settings.timeFrame.originSeconds;
             const auto bin = std::min (bins - 1, wetSeconds > 0.0 ? static_cast<std::size_t> (wetSeconds / settings.binWidthSeconds) : std::size_t { 0 });
+            const auto airFactors = air.energyFactors (r1 + r2);
             for (std::size_t band = 0; band < simulationBandCount; ++band)
-                windows[bin / binsPerWindow][band] += factor[band] * geometry * std::pow (10.0, -alpha[band] * (r1 + r2) / 10.0);
+                windows[bin / binsPerWindow][band] += factor[band] * geometry * airFactors[band];
         }
     return windows;
 }
@@ -1205,6 +1208,74 @@ TEST_CASE ("Condition 9: a short IR far from the source still has energy at its 
     }
 }
 
+TEST_CASE ("Every contribution gets the air factor of the band for its whole path", "[core][raytracing]")
+{
+    // The same scene at 30 % and at 70 % relative humidity: the speed of
+    // sound, the rays and their weights are the same, only the air differs.
+    // A bin collects energies w_j A_b(L_j) with L_j inside the bin, so the
+    // ratio of the two histograms lies between the smallest and the largest
+    // A_b^70(L) / A_b^30(L) over the bin (plus the 0.001 dB of the table,
+    // twice). With one pure tone at the midband frequency the ratio would be
+    // far outside that range on long paths in the upper bands (checked
+    // below).
+    const RoomDimensions room { 20.0, 15.0, 8.0 };
+    const auto materials = uniformMaterials (0.05, 0.5);
+    const Vec3 source { 4.0, 5.0, 2.0 };
+    const Vec3 listener { 13.0, 9.0, 1.6 };
+    const SimulationScene dry { spatial::RoomModel (room, materials), { source, {} }, { listener, {} }, spatial::Medium (20.0, 30.0) };
+    const SimulationScene humid { spatial::RoomModel (room, materials), { source, {} }, { listener, {} }, spatial::Medium (20.0, 70.0) };
+    REQUIRE (dry.medium.speedOfSound() == humid.medium.speedOfSound());
+
+    auto settings = makeSettings (dry, 2048, 1.5);
+    settings.binWidthSeconds = 5e-4;
+    const auto a = trace (dry, settings);
+    const auto b = trace (humid, settings);
+    REQUIRE (a.histogram.binCount() == b.histogram.binCount());
+
+    const auto speed = dry.medium.speedOfSound();
+    const auto slackDb = 0.002 + 1e-9;
+    std::size_t checkedBins = 0;
+    std::size_t longPathBins = 0;
+    for (std::size_t bin = 1; bin + 1 < a.histogram.binCount(); ++bin)
+    {
+        const auto startM = speed * (settings.timeFrame.originSeconds + static_cast<double> (bin) * settings.binWidthSeconds);
+        const auto endM = speed * (settings.timeFrame.originSeconds + static_cast<double> (bin + 1) * settings.binWidthSeconds);
+        for (std::size_t band = 0; band < simulationBandCount; ++band)
+        {
+            const auto energyDry = a.histogram.at (HistogramChannel::mono, bin)[band];
+            const auto energyHumid = b.histogram.at (HistogramChannel::mono, bin)[band];
+            REQUIRE ((energyDry > 0.0) == (energyHumid > 0.0));
+            if (! (energyDry > 1e-280 && energyHumid > 1e-280))
+                continue;
+
+            auto lowestDb = std::numeric_limits<double>::infinity();
+            auto highestDb = -std::numeric_limits<double>::infinity();
+            for (int step = 0; step <= 8; ++step)
+            {
+                const auto pathM = startM + (endM - startM) * step / 8.0;
+                const auto ratioDb = 10.0 * std::log10 (humid.medium.airEnergyFactors (pathM)[band] / dry.medium.airEnergyFactors (pathM)[band]);
+                lowestDb = std::min (lowestDb, ratioDb);
+                highestDb = std::max (highestDb, ratioDb);
+            }
+            const auto observedDb = 10.0 * std::log10 (energyHumid / energyDry);
+            CAPTURE (bin, band, startM, observedDb, lowestDb, highestDb);
+            CHECK (observedDb >= lowestDb - slackDb);
+            CHECK (observedDb <= highestDb + slackDb);
+            ++checkedBins;
+
+            // The midband pure tone would give exp(-(kappa_70 - kappa_30) L).
+            if (band >= 5 && startM > 300.0)
+            {
+                const auto midbandDb = -(humid.medium.airAbsorptionDecibelsPerMetre()[band] - dry.medium.airAbsorptionDecibelsPerMetre()[band]) * startM;
+                CHECK (std::abs (midbandDb - observedDb) > 1.0);
+                ++longPathBins;
+            }
+        }
+    }
+    CHECK (checkedBins > 10000);
+    CHECK (longPathBins > 1000);
+}
+
 TEST_CASE ("In a fully diffuse room the decay is close to Eyring's formula", "[core][raytracing][statistics]")
 {
     // Every face alpha = 0.15, s = 1: the image sources give only the direct
@@ -1212,6 +1283,9 @@ TEST_CASE ("In a fully diffuse room the decay is close to Eyring's formula", "[c
     // histogram (direct sound added at bin 0) against Eyring with air
     // absorption (test-strategy.md 4: within 15 %, initial value):
     //   T = 24 ln(10) V / (c (-S ln(1 - alpha) + 4 m V)),  m = alpha_air ln(10) / 10.
+    // m is taken from the pure tone at the midband frequency. The simulation
+    // uses the mean over the band (acoustic-model.md 2.2); in these bands it
+    // differs from the midband value by about 1 % over the 1.5 s.
     const RoomDimensions room { 8.0, 6.0, 4.0 };
     constexpr double absorption = 0.15;
     const auto scene = makeScene (room, uniformMaterials (absorption, 1.0), { 2.0, 2.0, 1.5 }, { 5.5, 4.0, 1.7 });
