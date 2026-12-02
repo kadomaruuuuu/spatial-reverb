@@ -6,7 +6,7 @@
 
 ## 現在の状態
 
-**Step 1（プロジェクト基盤）まで承認済み。** ビルドの仕組み、テスト、CI と、入力をそのまま出すだけのプラグイン（VST3、Standalone）がある。音響計算はまだない。
+**Step 1（プロジェクト基盤）まで承認済み。Step 2（音響シミュレーション基盤）はレビュー待ち。** ビルドの仕組み、テスト、CI と、入力をそのまま出すだけのプラグイン（VST3、Standalone）がある。Step 2 で、音響計算の部品（部屋と交差判定、出典つきの材質表、空気の音速と吸収、反射、乱数、位置の制約）を `core/` に入れた。インパルス応答の計算はまだない。
 
 ## ドキュメント
 
@@ -19,10 +19,10 @@
 | [docs/threading-model.md](docs/threading-model.md) | スレッド、世代管理、キャンセル、ライフサイクル |
 | [docs/gui-design.md](docs/gui-design.md) | 画面の構成 |
 | [docs/test-strategy.md](docs/test-strategy.md) | テストの方針と項目 |
-| [docs/performance.md](docs/performance.md) | 計測環境、試算、計測計画 |
-| [docs/development-plan.md](docs/development-plan.md) | Step の一覧、Step 1 の計画、技術的リスク |
+| [docs/performance.md](docs/performance.md) | 計測環境、試算、計測計画、計測結果 |
+| [docs/development-plan.md](docs/development-plan.md) | Step の一覧、Step ごとの計画、技術的リスク |
 | [docs/known-limitations.md](docs/known-limitations.md) | モデルの限界と近似 |
-| [docs/references.md](docs/references.md) | 出典、ライセンス |
+| [docs/references.md](docs/references.md) | 出典（材質データを含む）、ライセンス |
 
 ## ビルド
 

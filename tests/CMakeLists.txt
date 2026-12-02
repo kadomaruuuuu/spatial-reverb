@@ -2,6 +2,15 @@ include(Catch)
 
 # Tests for spatial_core. They must not depend on JUCE.
 add_executable(spatial_core_tests
+    core/AcousticMaterialTests.cpp
+    core/GeometryTests.cpp
+    core/MediumTests.cpp
+    core/OrientationTests.cpp
+    core/PropagationTests.cpp
+    core/RandomStreamTests.cpp
+    core/ReflectionTests.cpp
+    core/RoomModelTests.cpp
+    core/SimulationSceneTests.cpp
     core/VersionTests.cpp)
 target_link_libraries(spatial_core_tests PRIVATE spatial::core Catch2::Catch2WithMain)
 spatial_enable_strict_warnings(spatial_core_tests)
@@ -9,6 +18,14 @@ spatial_enable_realtime_sanitizer(spatial_core_tests)
 catch_discover_tests(spatial_core_tests
     DISCOVERY_MODE PRE_TEST
     TEST_PREFIX "core: ")
+
+# Benchmarks of spatial_core (docs/performance.md). Built with the tests,
+# but not run by ctest: run build/<preset>/tests/spatial_core_bench by hand,
+# preferably in the release preset.
+add_executable(spatial_core_bench
+    bench/CoreBenchmarks.cpp)
+target_link_libraries(spatial_core_bench PRIVATE spatial::core Catch2::Catch2WithMain)
+spatial_enable_strict_warnings(spatial_core_bench)
 
 # Sanitizer self-tests: programs that the sanitizer must stop with its
 # report. Each passes only when the report appears in the output.
