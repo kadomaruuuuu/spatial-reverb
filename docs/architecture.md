@@ -94,7 +94,9 @@ spatial_cli ──▶ spatial_core
 | 種類 | 内容 | 保持の方法 |
 |---|---|---|
 | DSP パラメータ | Mix、ゲイン、Pre-Delay など 11 個 | `AudioProcessorValueTreeState`（ホストに公開、オートメーション対応） |
-| 空間の状態 | `SimulationScene`（寸法、材質、位置、向き、気温、湿度、品質、IR の長さ、乱数シード、ISM の次数など） | プラグインの状態の中の `ValueTree`。ホストのパラメータにはしない（requirements.md 6.3） |
+| 空間の状態 | `SimulationScene`（寸法、材質、位置、向き、気温、湿度、品質、IR の長さ、乱数シード、ISM の次数など） | プラグインの状態の中の `ValueTree`。ホストのパラメータにするかどうかは未決定（下記） |
+
+空間の状態をホストのパラメータにしない（オートメーションの対象から外す）案は、承認待ちの提案であり、決定ではない（requirements.md 6.3）。承認されない場合は、寸法、位置、向き、気温、湿度のような数値の項目を `AudioProcessorValueTreeState` のパラメータとしても公開する。どちらの場合も、`SimulationScene` を状態として保存する形は変わらない。Step 6 でパラメータを実装する前に決める必要がある。
 
 ### 5.2 保存形式
 

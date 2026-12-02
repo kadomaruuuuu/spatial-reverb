@@ -55,7 +55,8 @@
 | Wet IR の時刻 0 | 直接音の到達時刻 | acoustic-model.md 5.1 節 |
 | コンボルバ | `juce::dsp::Convolution` の不均一分割、ゼロレイテンシー。初期反射と後期残響で別系統 | dsp-design.md 1、3 節 |
 | IR の切り替え | 入力側クロスフェード＋旧 IR の鳴り終わり（JUCE 内蔵の 50 ms フェードは使わない）。同時 2 スロットまで。連続した更新では古い尾を 100 ms で切る | dsp-design.md 3.3、3.4 節 |
-| 受音球の半径 | 壁と音源をまたがないように制限する | acoustic-model.md 4.4 節 |
+| 受音球の半径 | 壁と音源をまたがないように制限する。音源と聴取者は 0.2 m 以上離す | acoustic-model.md 1.1、4.4 節 |
+| 最大経路長 | IR の長さに直接音の伝搬距離を足す（Wet IR の末尾まで計算する） | acoustic-model.md 5.1 節 |
 | オフラインレンダリング | IR の準備を待つ（`processBlock` で待つ唯一の例外） | threading-model.md 5 節 |
 | ステレオ入力 | 並列ステレオ（2 経路） | dsp-design.md 2 節 |
 | テストフレームワーク | Catch2 v3（ベンチマーク機能と浮動小数点の比較が標準で使える） | test-strategy.md |
