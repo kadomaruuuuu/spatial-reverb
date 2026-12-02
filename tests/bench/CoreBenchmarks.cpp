@@ -23,6 +23,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numbers>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -143,6 +144,10 @@ TEST_CASE ("Early reflection benchmarks", "[!benchmark]")
         {
             return designer.design ({ 0.9, 0.9, 0.8, 0.7, 0.7, 0.6, 0.5, 0.4 }, 1234.56).taps.size();
         };
+        BENCHMARK ("ReflectionFilterDesigner::designMinimumPhase, " + std::to_string (static_cast<int> (sampleRate)) + " Hz")
+        {
+            return designer.designMinimumPhase ({ 0.9, 0.9, 0.8, 0.7, 0.7, 0.6, 0.5, 0.4 }, 12.34).taps.size();
+        };
 
         for (const auto order : { 3, 6 })
         {
@@ -163,15 +168,16 @@ TEST_CASE ("Early reflection benchmarks", "[!benchmark]")
     }
 }
 
-// Not a benchmark: prints how closely the reflection FIR follows the band
-// amplitudes of one and three reflections on each preset material
-// (docs/known-limitations.md). Run with the tag [report].
+// Not a benchmark: prints how closely the reflection FIRs (linear and
+// minimum phase) follow the band amplitudes of one and three reflections on
+// each preset material, and how closely the direct sound follows its air
+// absorption (docs/known-limitations.md 2.2). Run with the tag [report].
 TEST_CASE ("Early reflection filter accuracy report", "[report]")
 {
     for (const auto sampleRate : { 44100.0, 48000.0, 96000.0 })
     {
         const spatial::ReflectionFilterDesigner designer (sampleRate);
-        std::cout << "fs = " << sampleRate << " Hz, " << designer.filterLength() << " taps; error at the midband frequencies [dB]\n";
+        std::cout << "fs = " << static_cast<int> (sampleRate) << " Hz, " << designer.filterLength() << " taps; error at the midband frequencies [dB]\n";
         for (const auto& material : spatial::presetMaterials())
         {
             for (const auto order : { 1, 3 })
@@ -181,21 +187,72 @@ TEST_CASE ("Early reflection filter accuracy report", "[report]")
                     amplitude[band] = std::pow ((1.0 - material.simulationAbsorption()[band]) * (1.0 - material.scattering), 0.5 * order);
 
                 const auto position = 321.37;
-                const auto filter = designer.design (amplitude, position);
-                std::cout << std::setw (16) << material.id << " x" << order;
-                for (std::size_t band = 0; band < amplitude.size(); ++band)
+                for (const auto minimumPhase : { false, true })
                 {
-                    std::complex<double> sum;
-                    for (std::size_t k = 0; k < filter.taps.size(); ++k)
+                    const auto filter = minimumPhase ? designer.designMinimumPhase (amplitude, position) : designer.design (amplitude, position);
+                    std::cout << std::setw (16) << material.id << " x" << order << (minimumPhase ? " minimum" : " linear ");
+                    for (std::size_t band = 0; band < amplitude.size(); ++band)
                     {
-                        const auto t = static_cast<double> (filter.firstSample) + static_cast<double> (k) - position;
-                        const auto angle = -2.0 * std::numbers::pi * spatial::exactBandFrequenciesHz[band] * t / sampleRate;
-                        sum += filter.taps[k] * std::complex<double> { std::cos (angle), std::sin (angle) };
+                        std::complex<double> sum;
+                        for (std::size_t k = 0; k < filter.taps.size(); ++k)
+                        {
+                            const auto t = static_cast<double> (filter.firstSample) + static_cast<double> (k) - position;
+                            const auto angle = -2.0 * std::numbers::pi * spatial::exactBandFrequenciesHz[band] * t / sampleRate;
+                            sum += filter.taps[k] * std::complex<double> { std::cos (angle), std::sin (angle) };
+                        }
+                        std::cout << std::setw (8) << std::fixed << std::setprecision (2) << 20.0 * std::log10 (std::abs (sum) / amplitude[band]);
                     }
-                    std::cout << std::setw (8) << std::fixed << std::setprecision (2) << 20.0 * std::log10 (std::abs (sum) / amplitude[band]);
+                    std::cout << "\n";
                 }
-                std::cout << "\n";
             }
+        }
+
+        // The direct sound on sample 0 of the Wet IR, through air only
+        // (20 degC, 50 %): the largest error from 20 Hz to 20 kHz (61
+        // frequencies on a log scale) and at the midband frequencies.
+        const spatial::Medium air;
+        for (const auto distance : { 1.0, 10.0, 30.0, 100.0, 150.0 })
+        {
+            spatial::ImageSource direct;
+            direct.order = 0;
+            direct.arrivalTimeSeconds = 1.0;
+            const auto energy = air.airEnergyFactors (distance);
+            for (std::size_t band = 0; band < direct.amplitude.size(); ++band)
+                direct.amplitude[band] = std::sqrt (energy[band]) / distance;
+
+            spatial::ReflectionRenderSettings settings;
+            settings.sampleRateHz = sampleRate;
+            settings.timeFrame = { 1.0, 1.0 };
+            settings.minOrder = 0;
+            settings.maxOrder = 0;
+            const auto ir = spatial::renderReflections (std::span { &direct, 1 }, settings);
+
+            const auto errorDb = [&] (double frequency)
+            {
+                const auto weights = spatial::bandSplitWeights (frequency);
+                auto target = 0.0;
+                for (std::size_t band = 0; band < weights.size(); ++band)
+                    target += direct.amplitude[band] * weights[band];
+                std::complex<double> sum;
+                for (std::size_t n = 0; n < ir.size(); ++n)
+                {
+                    const auto angle = -2.0 * std::numbers::pi * frequency * static_cast<double> (n) / sampleRate;
+                    sum += static_cast<double> (ir[n]) * std::complex<double> { std::cos (angle), std::sin (angle) };
+                }
+                return 20.0 * std::log10 (std::abs (sum) / target);
+            };
+
+            auto largest = 0.0;
+            for (int i = 0; i <= 60; ++i)
+            {
+                const auto error = errorDb (20.0 * std::pow (1000.0, i / 60.0));
+                if (std::abs (error) > std::abs (largest))
+                    largest = error;
+            }
+            std::cout << "  direct " << std::setw (5) << std::setprecision (0) << distance << " m";
+            for (const auto frequency : spatial::exactBandFrequenciesHz)
+                std::cout << std::setw (8) << std::setprecision (2) << errorDb (frequency);
+            std::cout << "  largest " << std::setprecision (2) << largest << "\n";
         }
     }
 }

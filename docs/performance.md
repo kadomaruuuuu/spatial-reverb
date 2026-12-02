@@ -143,28 +143,30 @@ Xvfb の上（GUI のテストを含む）では、strictness 5 が 4.7 秒、10
 
 ## 7. 鏡像音源と初期反射 IR の速さ（Step 3、2026-12-02）
 
-方法と条件は 6 節と同じ（`spatial_core_bench "[!benchmark]" --benchmark-samples 100`、1 スレッド、電源プロファイル performance、ターボ有効）。部屋は 10 × 8 × 4 m、全面 plasterboard、音源 (2, 3, 1.5)、聴取者 (7, 5, 1.2)、IR の長さ 10 秒（L_max は約 3,436 m で、次数 6 までのすべての鏡像が入る）。100 サンプルの平均で、2 回実行して差は 7 % 以内だった。表は 1 回目の値。
+方法と条件は 6 節と同じ（`spatial_core_bench "[!benchmark]" --benchmark-samples 100`、1 スレッド、電源プロファイル performance、ターボ有効）。部屋は 10 × 8 × 4 m、全面 plasterboard、音源 (2, 3, 1.5)、聴取者 (7, 5, 1.2)、IR の長さ 10 秒（L_max は約 3,436 m で、次数 6 までのすべての鏡像が入る）。100 サンプルの平均で、2 回実行して差は 7 % 以内だった。表は 1 回目の値。1 回目のレビューの指摘（IR の先頭の近くの反射を最小位相にする）を直したあとで測り直した。この部屋で最小位相になる反射は、直接音の 1.8 ms あとに届く床の 1 次反射だけである。
 
 | 測ったもの | 中身 | 平均 |
 |---|---|---:|
-| `computeImageSources`、N = 3 | 鏡像 63 個の列挙、振幅、並べ替え | 5.5 µs |
-| `computeImageSources`、N = 6 | 鏡像 377 個 | 35 µs |
-| `ReflectionFilterDesigner` の作成、48 kHz | 1,024 点の FFT の表と帯域の重みの表 | 16 µs |
-| `ReflectionFilterDesigner::design`、48 kHz | 反射 1 つの FIR（256 タップ、1,024 点の逆 FFT） | 8.1 µs |
-| `renderReflections`、N = 3、48 kHz | 反射 62 個（次数 1〜3）を 10 秒の IR に足す。IR の確保とフェードを含む | 0.74 ms |
-| `renderReflections`、N = 6、48 kHz | 反射 376 個 | 3.2 ms |
-| `ReflectionFilterDesigner` の作成、192 kHz | 4,096 点 | 55 µs |
+| `computeImageSources`、N = 3 | 鏡像 63 個の列挙、振幅、並べ替え | 5.8 µs |
+| `computeImageSources`、N = 6 | 鏡像 377 個 | 36 µs |
+| `ReflectionFilterDesigner` の作成、48 kHz | 1,024 点の FFT の表と帯域の重みの表 | 17 µs |
+| `ReflectionFilterDesigner::design`、48 kHz | 反射 1 つの直線位相の FIR（256 タップ、1,024 点の逆 FFT） | 8.2 µs |
+| `ReflectionFilterDesigner::designMinimumPhase`、48 kHz | 反射 1 つの最小位相の FIR（1,024 点の FFT 3 回と、対数と指数） | 25 µs |
+| `renderReflections`、N = 3、48 kHz | 反射 62 個（次数 1〜3）を 10 秒の IR に足す。IR の確保とフェードを含む | 0.79 ms |
+| `renderReflections`、N = 6、48 kHz | 反射 376 個 | 3.4 ms |
+| `ReflectionFilterDesigner` の作成、192 kHz | 4,096 点 | 57 µs |
 | `ReflectionFilterDesigner::design`、192 kHz | 1,024 タップ、4,096 点の逆 FFT | 37 µs |
-| `renderReflections`、N = 3、192 kHz | 反射 62 個 | 3.5 ms |
+| `ReflectionFilterDesigner::designMinimumPhase`、192 kHz | 4,096 点の FFT 3 回 | 116 µs |
+| `renderReflections`、N = 3、192 kHz | 反射 62 個 | 3.7 ms |
 | `renderReflections`、N = 6、192 kHz | 反射 376 個 | 16 ms |
 
 わかったこと:
 
-- 鏡像の列挙は N = 6 でも 35 µs。鏡像の列挙と初期反射 IR の生成を合わせた時間は、ほとんど初期反射 IR の生成で決まる。
-- 初期反射 IR の時間は、ほぼ「反射の数 × FIR 1 つの設計の時間」になる（48 kHz、N = 6 で 376 × 8.1 µs ≈ 3.0 ms）。FIR の長さと FFT の大きさはサンプルレートに比例するので、192 kHz では 48 kHz の約 5 倍になった。
+- 鏡像の列挙は N = 6 でも 36 µs。鏡像の列挙と初期反射 IR の生成を合わせた時間は、ほとんど初期反射 IR の生成で決まる。
+- 初期反射 IR の時間は、ほぼ「反射の数 × FIR 1 つの設計の時間」になる（48 kHz、N = 6 で 376 × 8.2 µs ≈ 3.1 ms）。最小位相の FIR は直線位相の約 3 倍かかるが、使うのは IR の先頭の約 2.6 ms に届く反射だけなので、全体への影響は小さい。FIR の長さと FFT の大きさはサンプルレートに比例するので、192 kHz では 48 kHz の約 5 倍になった。
 - threading-model.md の生存通知: ISM の段階は鏡像が 377 個以下（N ≤ 6）なので、段階の始めと終わりだけで足りる。IR 生成の段階のうち初期反射 IR は、この条件で最大 16 ms だった。
 
 この計測から言えないこと: ほかの部屋や IR の長さでの時間（IR の確保の時間は IR の長さに比例する）、複数のインスタンスが同時に計算する場合。
 
-テストの時間（Step 3 のコミット前の作業ツリー、Xvfb の上、`SPATIAL_REQUIRE_DISPLAY=1`、1 回だけの計測）: `core-only` 1.18 秒（97 件）、`debug` 1.41 秒（110 件）、`release` 0.59 秒（110 件）、`asan` 8.61 秒（111 件）、`tsan` 7.70 秒（110 件）、`rtsan` 3.46 秒（111 件）。Step 3 のテストでいちばん長いのは、ランダムな 50 の部屋で次数 6 までの経路を確かめるテスト（`tsan` で 1.12 秒）。
+テストの時間（Step 3 の 1 回目のレビューの指摘を直した作業ツリー、Xvfb の上、`SPATIAL_REQUIRE_DISPLAY=1`、1 回だけの計測）: `core-only` 1.17 秒（102 件）、`debug` 1.47 秒（115 件）、`release` 0.60 秒（115 件）、`asan` 8.78 秒（116 件）、`tsan` 7.77 秒（115 件）、`rtsan` 3.42 秒（116 件）。Step 3 のテストでいちばん長いのは、ランダムな 50 の部屋で次数 6 までの経路を確かめるテスト（`tsan` で 1.12 秒）。
 

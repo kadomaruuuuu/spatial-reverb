@@ -70,11 +70,8 @@ ReflectionFilter ReflectionFilterDesigner::design (const SimulationBands& amplit
             phase = { std::cos (angle), std::sin (angle) };
         }
 
-        auto magnitude = 0.0;
-        for (std::size_t band = 0; band < simulationBandCount; ++band)
-            magnitude += amplitude[band] * bandWeights[bin][band];
-
-        spectrum[bin] = { magnitude * phase.real(), magnitude * phase.imag() };
+        const auto value = magnitude (amplitude, bin);
+        spectrum[bin] = { value * phase.real(), value * phase.imag() };
         phase = { phase.real() * rotation.real() - phase.imag() * rotation.imag(),
                   phase.real() * rotation.imag() + phase.imag() * rotation.real() };
     }
@@ -100,6 +97,80 @@ ReflectionFilter ReflectionFilterDesigner::design (const SimulationBands& amplit
     return filter;
 }
 
+ReflectionFilter ReflectionFilterDesigner::designMinimumPhase (const SimulationBands& amplitude, double positionSamples) const
+{
+    ReflectionFilter filter;
+    if (! std::isfinite (positionSamples))
+        return filter;
+
+    const auto m = fft.size();
+    std::vector<double> magnitudes (m / 2 + 1);
+    auto largest = 0.0;
+    for (std::size_t bin = 0; bin <= m / 2; ++bin)
+    {
+        magnitudes[bin] = magnitude (amplitude, bin);
+        largest = std::max (largest, magnitudes[bin]);
+    }
+    if (! (largest > 0.0))
+        return filter;
+
+    // 1. The real cepstrum of A(f): the inverse FFT of log A(f), which is
+    // real and even.
+    const auto smallest = minimumPhaseFloor * largest;
+    std::vector<std::complex<double>> work (m);
+    for (std::size_t bin = 0; bin <= m / 2; ++bin)
+        work[bin] = std::log (std::max (magnitudes[bin], smallest));
+    for (std::size_t bin = 1; bin < m / 2; ++bin)
+        work[m - bin] = work[bin];
+    fft.inverse (work);
+
+    // 2. Fold onto the positive quefrencies.
+    work[0] = work[0].real();
+    for (std::size_t n = 1; n < m / 2; ++n)
+        work[n] = 2.0 * work[n].real();
+    work[m / 2] = work[m / 2].real();
+    for (std::size_t n = m / 2 + 1; n < m; ++n)
+        work[n] = 0.0;
+
+    // 3. Back to the spectrum, exp, and to the time domain.
+    fft.forward (work);
+    for (auto& value : work)
+        value = std::exp (value);
+    fft.inverse (work);
+
+    // 4. and 5.
+    filter.firstSample = static_cast<std::ptrdiff_t> (std::llround (positionSamples));
+    filter.taps.resize (taps);
+    const auto half = static_cast<double> (taps / 2);
+    for (std::size_t k = 0; k < taps; ++k)
+    {
+        const auto x = static_cast<double> (k) - half;
+        const auto window = x < 0.0 ? 1.0 : 0.5 * (1.0 + std::cos (std::numbers::pi * x / half));
+        filter.taps[k] = work[k].real() * window;
+    }
+
+    return filter;
+}
+
+bool ReflectionFilterDesigner::startsBeforeZero (double positionSamples) const noexcept
+{
+    return std::floor (positionSamples) - static_cast<double> (taps / 2) + 1.0 < 0.0;
+}
+
+ReflectionFilter ReflectionFilterDesigner::designForIr (const SimulationBands& amplitude, double positionSamples) const
+{
+    return startsBeforeZero (positionSamples) ? designMinimumPhase (amplitude, positionSamples)
+                                              : design (amplitude, positionSamples);
+}
+
+double ReflectionFilterDesigner::magnitude (const SimulationBands& amplitude, std::size_t bin) const noexcept
+{
+    auto sum = 0.0;
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+        sum += amplitude[band] * bandWeights[bin][band];
+    return sum;
+}
+
 std::vector<float> renderReflections (std::span<const ImageSource> images, const ReflectionRenderSettings& settings)
 {
     const ReflectionFilterDesigner designer (settings.sampleRateHz);
@@ -121,7 +192,7 @@ std::vector<float> renderReflections (std::span<const ImageSource> images, const
         if (! (positionSamples > -halfLength && positionSamples < static_cast<double> (totalSamples) + halfLength))
             continue;
 
-        const auto filter = designer.design (image.amplitude, positionSamples);
+        const auto filter = designer.designForIr (image.amplitude, positionSamples);
         for (std::size_t k = 0; k < filter.taps.size(); ++k)
         {
             const auto sample = filter.firstSample + static_cast<std::ptrdiff_t> (k);
