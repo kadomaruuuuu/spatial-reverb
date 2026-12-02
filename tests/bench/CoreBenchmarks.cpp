@@ -144,9 +144,13 @@ TEST_CASE ("Early reflection benchmarks", "[!benchmark]")
         {
             return designer.design ({ 0.9, 0.9, 0.8, 0.7, 0.7, 0.6, 0.5, 0.4 }, 1234.56).taps.size();
         };
-        BENCHMARK ("ReflectionFilterDesigner::designMinimumPhase, " + std::to_string (static_cast<int> (sampleRate)) + " Hz")
+        BENCHMARK ("ReflectionFilterDesigner::design on a whole sample, " + std::to_string (static_cast<int> (sampleRate)) + " Hz")
         {
-            return designer.designMinimumPhase ({ 0.9, 0.9, 0.8, 0.7, 0.7, 0.6, 0.5, 0.4 }, 12.34).taps.size();
+            return designer.design ({ 0.9, 0.9, 0.8, 0.7, 0.7, 0.6, 0.5, 0.4 }, 1234.0).taps.size();
+        };
+        BENCHMARK ("ReflectionFilterDesigner::design, flat, " + std::to_string (static_cast<int> (sampleRate)) + " Hz")
+        {
+            return designer.design ({ 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9 }, 1234.56).taps.size();
         };
 
         for (const auto order : { 3, 6 })
@@ -168,10 +172,11 @@ TEST_CASE ("Early reflection benchmarks", "[!benchmark]")
     }
 }
 
-// Not a benchmark: prints how closely the reflection FIRs (linear and
-// minimum phase) follow the band amplitudes of one and three reflections on
-// each preset material, and how closely the direct sound follows its air
-// absorption (docs/known-limitations.md 2.2). Run with the tag [report].
+// Not a benchmark: prints how closely the reflection FIR follows the band
+// amplitudes of one and three reflections on each preset material, how
+// closely the direct sound follows its air absorption, and the error of
+// reflections just after the origin (docs/known-limitations.md 2.2). Run
+// with the tag [report].
 TEST_CASE ("Early reflection filter accuracy report", "[report]")
 {
     for (const auto sampleRate : { 44100.0, 48000.0, 96000.0 })
@@ -187,10 +192,9 @@ TEST_CASE ("Early reflection filter accuracy report", "[report]")
                     amplitude[band] = std::pow ((1.0 - material.simulationAbsorption()[band]) * (1.0 - material.scattering), 0.5 * order);
 
                 const auto position = 321.37;
-                for (const auto minimumPhase : { false, true })
                 {
-                    const auto filter = minimumPhase ? designer.designMinimumPhase (amplitude, position) : designer.design (amplitude, position);
-                    std::cout << std::setw (16) << material.id << " x" << order << (minimumPhase ? " minimum" : " linear ");
+                    const auto filter = designer.design (amplitude, position);
+                    std::cout << std::setw (16) << material.id << " x" << order;
                     for (std::size_t band = 0; band < amplitude.size(); ++band)
                     {
                         std::complex<double> sum;
@@ -253,6 +257,50 @@ TEST_CASE ("Early reflection filter accuracy report", "[report]")
             for (const auto frequency : spatial::exactBandFrequenciesHz)
                 std::cout << std::setw (8) << std::setprecision (2) << errorDb (frequency);
             std::cout << "  largest " << std::setprecision (2) << largest << "\n";
+        }
+
+        // Reflections just after the origin of the Wet IR: the part of the
+        // fractional delay before sample 0 is dropped. The largest error
+        // from 20 Hz to 20 kHz, for a flat reflection and for one on the
+        // absorber panel.
+        const auto* panel = spatial::findPresetMaterial ("absorber_panel");
+        for (const auto position : { 0.25, 0.5, 1.0, 1.5, 2.5, 4.5, 8.5, 16.5, 32.5, 64.5, 126.5 })
+        {
+            std::cout << "  after the origin " << std::setw (6) << std::setprecision (2) << position << " samples:";
+            for (const auto flatAmplitude : { true, false })
+            {
+                spatial::ImageSource reflection;
+                reflection.order = 1;
+                reflection.arrivalTimeSeconds = 1.0 + position / sampleRate;
+                for (std::size_t band = 0; band < reflection.amplitude.size(); ++band)
+                    reflection.amplitude[band] = flatAmplitude ? 1.0 : std::sqrt ((1.0 - panel->simulationAbsorption()[band]) * (1.0 - panel->scattering));
+
+                spatial::ReflectionRenderSettings settings;
+                settings.sampleRateHz = sampleRate;
+                settings.timeFrame = { 1.0, 1.0 };
+                const auto ir = spatial::renderReflections (std::span { &reflection, 1 }, settings);
+
+                auto largest = 0.0;
+                for (int i = 0; i <= 60; ++i)
+                {
+                    const auto frequency = 20.0 * std::pow (1000.0, i / 60.0);
+                    const auto weights = spatial::bandSplitWeights (frequency);
+                    auto target = 0.0;
+                    for (std::size_t band = 0; band < weights.size(); ++band)
+                        target += reflection.amplitude[band] * weights[band];
+                    std::complex<double> sum;
+                    for (std::size_t n = 0; n < ir.size(); ++n)
+                    {
+                        const auto angle = -2.0 * std::numbers::pi * frequency * static_cast<double> (n) / sampleRate;
+                        sum += static_cast<double> (ir[n]) * std::complex<double> { std::cos (angle), std::sin (angle) };
+                    }
+                    const auto error = 20.0 * std::log10 (std::abs (sum) / target);
+                    if (std::abs (error) > std::abs (largest))
+                        largest = error;
+                }
+                std::cout << (flatAmplitude ? "  flat " : "  absorber_panel ") << std::setw (6) << largest;
+            }
+            std::cout << "\n";
         }
     }
 }

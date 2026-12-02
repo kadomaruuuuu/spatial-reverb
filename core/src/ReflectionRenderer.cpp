@@ -49,60 +49,75 @@ ReflectionFilter ReflectionFilterDesigner::design (const SimulationBands& amplit
 
     const auto wholeSamples = std::floor (positionSamples);
     const auto fraction = positionSamples - wholeSamples;
-    const auto half = static_cast<double> (taps / 2);
-    const auto delay = half - 1.0 + fraction; // D: the centre, counted from tap 0
+    filter.firstSample = static_cast<std::ptrdiff_t> (wholeSamples) - static_cast<std::ptrdiff_t> (taps / 2) + 1;
+
+    // The fractional delay: sinc(x) w(x) at x = j - D, D = N/2 - 1 + frac.
+    // sin(pi x) = -(-1)^m sin(pi frac) for x = m - frac, written so that
+    // frac = 0 gives exact zeros away from the centre. sin(pi frac) is taken
+    // as sin(pi (1 - frac)) above 1/2: 1 - frac is exact there, so a frac
+    // just below 1 still gives the centre tap sinc(1 - frac) accurately.
+    const auto length = static_cast<double> (taps);
+    const auto sinFraction = std::sin (std::numbers::pi * (fraction <= 0.5 ? fraction : 1.0 - fraction));
+    std::vector<double> delay (taps);
+    for (std::size_t j = 0; j < taps; ++j)
+    {
+        const auto m = static_cast<double> (j) - static_cast<double> (taps / 2 - 1);
+        const auto x = m - fraction;
+        if (x == 0.0)
+        {
+            delay[j] = 1.0;
+            continue;
+        }
+        const auto sign = (static_cast<std::ptrdiff_t> (m) % 2 == 0) ? -1.0 : 1.0;
+        const auto window = std::abs (x) < 0.5 * length ? 0.5 * (1.0 + std::cos (2.0 * std::numbers::pi * x / length)) : 0.0;
+        delay[j] = sign * sinFraction / (std::numbers::pi * x) * window;
+    }
+
+    // A flat A(f): the minimum-phase part is the single tap a_0.
+    if (std::all_of (amplitude.begin(), amplitude.end(), [&] (double value) { return value == amplitude[0]; }))
+    {
+        filter.taps.resize (taps);
+        for (std::size_t j = 0; j < taps; ++j)
+            filter.taps[j] = amplitude[0] * delay[j];
+        return filter;
+    }
 
     const auto m = fft.size();
-    const auto mDouble = static_cast<double> (m);
-    std::vector<std::complex<double>> spectrum (m);
+    std::vector<std::complex<double>> minimumPhase (m);
+    minimumPhasePart (amplitude, minimumPhase);
 
-    // A(f) exp(-j 2 pi f D / fs) at f = bin fs / M. The phase factor is
-    // advanced by multiplication and recomputed exactly every 64 bins.
-    const auto phaseStep = -2.0 * std::numbers::pi * delay / mDouble;
-    const std::complex<double> rotation { std::cos (phaseStep), std::sin (phaseStep) };
-    std::complex<double> phase { 1.0, 0.0 };
-
-    for (std::size_t bin = 0; bin <= m / 2; ++bin)
+    // On a whole sample the fractional delay is the single tap 1 at D: the
+    // FIR is the minimum-phase part, starting on the arrival sample.
+    if (fraction == 0.0)
     {
-        if (bin % 64 == 0)
-        {
-            const auto angle = phaseStep * static_cast<double> (bin);
-            phase = { std::cos (angle), std::sin (angle) };
-        }
-
-        const auto value = magnitude (amplitude, bin);
-        spectrum[bin] = { value * phase.real(), value * phase.imag() };
-        phase = { phase.real() * rotation.real() - phase.imag() * rotation.imag(),
-                  phase.real() * rotation.imag() + phase.imag() * rotation.real() };
+        filter.firstSample = static_cast<std::ptrdiff_t> (wholeSamples);
+        filter.taps.resize (taps);
+        for (std::size_t k = 0; k < taps; ++k)
+            filter.taps[k] = minimumPhase[k].real();
+        return filter;
     }
 
-    // A real filter: the Nyquist bin is real and the upper half mirrors the
-    // lower half.
-    spectrum[m / 2] = { spectrum[m / 2].real(), 0.0 };
-    for (std::size_t bin = 1; bin < m / 2; ++bin)
-        spectrum[m - bin] = std::conj (spectrum[bin]);
+    // Otherwise convolve the two parts through the FFT (M >= 4N > 2N - 1, so
+    // the circular convolution does not wrap).
+    fft.forward (minimumPhase);
 
-    fft.inverse (spectrum);
+    std::vector<std::complex<double>> delaySpectrum (m);
+    for (std::size_t j = 0; j < taps; ++j)
+        delaySpectrum[j] = delay[j];
+    fft.forward (delaySpectrum);
 
-    filter.firstSample = static_cast<std::ptrdiff_t> (wholeSamples) - static_cast<std::ptrdiff_t> (taps / 2) + 1;
-    filter.taps.resize (taps);
-    const auto length = static_cast<double> (taps);
-    for (std::size_t k = 0; k < taps; ++k)
-    {
-        const auto x = static_cast<double> (k) - delay;
-        const auto window = std::abs (x) < 0.5 * length ? 0.5 * (1.0 + std::cos (2.0 * std::numbers::pi * x / length)) : 0.0;
-        filter.taps[k] = spectrum[k].real() * window;
-    }
+    for (std::size_t bin = 0; bin < m; ++bin)
+        minimumPhase[bin] *= delaySpectrum[bin];
+    fft.inverse (minimumPhase);
 
+    filter.taps.resize (2 * taps - 1);
+    for (std::size_t k = 0; k < filter.taps.size(); ++k)
+        filter.taps[k] = minimumPhase[k].real();
     return filter;
 }
 
-ReflectionFilter ReflectionFilterDesigner::designMinimumPhase (const SimulationBands& amplitude, double positionSamples) const
+void ReflectionFilterDesigner::minimumPhasePart (const SimulationBands& amplitude, std::vector<std::complex<double>>& work) const
 {
-    ReflectionFilter filter;
-    if (! std::isfinite (positionSamples))
-        return filter;
-
     const auto m = fft.size();
     std::vector<double> magnitudes (m / 2 + 1);
     auto largest = 0.0;
@@ -111,13 +126,14 @@ ReflectionFilter ReflectionFilterDesigner::designMinimumPhase (const SimulationB
         magnitudes[bin] = magnitude (amplitude, bin);
         largest = std::max (largest, magnitudes[bin]);
     }
+
+    std::fill (work.begin(), work.end(), std::complex<double> {});
     if (! (largest > 0.0))
-        return filter;
+        return;
 
     // 1. The real cepstrum of A(f): the inverse FFT of log A(f), which is
     // real and even.
     const auto smallest = minimumPhaseFloor * largest;
-    std::vector<std::complex<double>> work (m);
     for (std::size_t bin = 0; bin <= m / 2; ++bin)
         work[bin] = std::log (std::max (magnitudes[bin], smallest));
     for (std::size_t bin = 1; bin < m / 2; ++bin)
@@ -138,29 +154,19 @@ ReflectionFilter ReflectionFilterDesigner::designMinimumPhase (const SimulationB
         value = std::exp (value);
     fft.inverse (work);
 
-    // 4. and 5.
-    filter.firstSample = static_cast<std::ptrdiff_t> (std::llround (positionSamples));
-    filter.taps.resize (taps);
+    // 4. The first N samples, the second half tapered.
     const auto half = static_cast<double> (taps / 2);
-    for (std::size_t k = 0; k < taps; ++k)
+    for (std::size_t k = 0; k < m; ++k)
     {
+        if (k >= taps)
+        {
+            work[k] = 0.0;
+            continue;
+        }
         const auto x = static_cast<double> (k) - half;
         const auto window = x < 0.0 ? 1.0 : 0.5 * (1.0 + std::cos (std::numbers::pi * x / half));
-        filter.taps[k] = work[k].real() * window;
+        work[k] = work[k].real() * window;
     }
-
-    return filter;
-}
-
-bool ReflectionFilterDesigner::startsBeforeZero (double positionSamples) const noexcept
-{
-    return std::floor (positionSamples) - static_cast<double> (taps / 2) + 1.0 < 0.0;
-}
-
-ReflectionFilter ReflectionFilterDesigner::designForIr (const SimulationBands& amplitude, double positionSamples) const
-{
-    return startsBeforeZero (positionSamples) ? designMinimumPhase (amplitude, positionSamples)
-                                              : design (amplitude, positionSamples);
 }
 
 double ReflectionFilterDesigner::magnitude (const SimulationBands& amplitude, std::size_t bin) const noexcept
@@ -179,7 +185,10 @@ std::vector<float> renderReflections (std::span<const ImageSource> images, const
     const auto lengthSeconds = detail::clampOrLow (settings.timeFrame.lengthSeconds, IrTimeFrame::minLengthSeconds, IrTimeFrame::maxLengthSeconds);
     const auto originSeconds = settings.timeFrame.originSeconds >= 0.0 ? settings.timeFrame.originSeconds : 0.0;
     const auto totalSamples = std::max<std::size_t> (1, static_cast<std::size_t> (std::llround (lengthSeconds * sampleRate)));
-    const auto halfLength = static_cast<double> (designer.filterLength() / 2);
+    // A FIR reaches from N/2 - 1 samples before its position to 3N/2 - 1
+    // after it.
+    const auto before = static_cast<double> (designer.filterLength() / 2);
+    const auto after = 3.0 * before;
 
     std::vector<double> ir (totalSamples, 0.0);
 
@@ -189,10 +198,10 @@ std::vector<float> renderReflections (std::span<const ImageSource> images, const
             continue;
 
         const auto positionSamples = (image.arrivalTimeSeconds - originSeconds) * sampleRate;
-        if (! (positionSamples > -halfLength && positionSamples < static_cast<double> (totalSamples) + halfLength))
+        if (! (positionSamples > -after && positionSamples < static_cast<double> (totalSamples) + before))
             continue;
 
-        const auto filter = designer.designForIr (image.amplitude, positionSamples);
+        const auto filter = designer.design (image.amplitude, positionSamples);
         for (std::size_t k = 0; k < filter.taps.size(); ++k)
         {
             const auto sample = filter.firstSample + static_cast<std::ptrdiff_t> (k);

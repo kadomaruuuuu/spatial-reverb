@@ -191,15 +191,20 @@ TEST_CASE ("A flat reflection between samples keeps its level, phase and delay",
 
 TEST_CASE ("Moving the arrival by 0.1 sample moves the FIR by 0.1 sample", "[core][early]")
 {
+    // The minimum-phase part adds the same delay at 0 Hz wherever the
+    // reflection is (here about 6.6 samples, as the carpet absorbs the high
+    // bands); the fractional delay adds exactly the position.
     const ReflectionFilterDesigner designer (48000.0);
     const SimulationBands carpet { 0.98, 0.94, 0.86, 0.63, 0.40, 0.35, 0.35, 0.35 };
+    const auto minimumPhaseDelay = firstMoment (designer.design (carpet, 1000.0)) - 1000.0;
+    CHECK (minimumPhaseDelay > 0.0);
     for (const auto start : { 1000.0, 1000.3, 1000.95 })
     {
         CAPTURE (start);
         const auto a = firstMoment (designer.design (carpet, start));
         const auto b = firstMoment (designer.design (carpet, start + 0.1));
         CHECK_THAT (b - a, WithinAbs (0.1, 1e-6));
-        CHECK_THAT (a, WithinAbs (start, 1e-6));
+        CHECK_THAT (a - start, WithinAbs (minimumPhaseDelay, 1e-6));
     }
 }
 
@@ -225,83 +230,86 @@ TEST_CASE ("The FIR follows a smooth band spectrum within 0.05 dB", "[core][earl
 
 TEST_CASE ("The FIR of one reflection on a preset material", "[core][early]")
 {
-    // 5.33 ms of filter cannot separate bands closer than about 190 Hz:
-    // where the absorption changes a lot between 125 and 500 Hz, the low
-    // bands blur together (known-limitations.md). The limits below hold for
-    // one reflection on every preset at 48 kHz.
-    const ReflectionFilterDesigner designer (48000.0);
-    for (const auto& material : spatial::presetMaterials())
-    {
-        SimulationBands amplitude {};
-        for (std::size_t band = 0; band < amplitude.size(); ++band)
-            amplitude[band] = std::sqrt ((1.0 - material.simulationAbsorption()[band]) * (1.0 - material.scattering));
-
-        const auto filter = designer.design (amplitude, 321.6);
-        for (std::size_t band = 0; band < amplitude.size(); ++band)
-        {
-            CAPTURE (material.id, band);
-            const auto errorDb = decibels (std::abs (response (filter, 321.6, spatial::exactBandFrequenciesHz[band], 48000.0)) / amplitude[band]);
-            const auto limitDb = band <= 2 ? 1.5 : (band == 3 ? 0.5 : 0.1);
-            CHECK (std::abs (errorDb) < limitDb);
-        }
-    }
-}
-
-TEST_CASE ("Near the start of the IR a reflection gets the minimum-phase FIR", "[core][early]")
-{
-    // At 48 kHz the linear-phase FIR starts at floor(p) - 127.
-    const ReflectionFilterDesigner designer (48000.0);
-    CHECK (designer.startsBeforeZero (0.0));
-    CHECK (designer.startsBeforeZero (126.99));
-    CHECK_FALSE (designer.startsBeforeZero (127.0));
-    CHECK_FALSE (designer.startsBeforeZero (5000.0));
-
-    const auto amplitude = presetAmplitude ("absorber_panel", 1);
-    const auto linear = designer.designForIr (amplitude, 127.0);
-    CHECK (linear.firstSample == 0);
-    CHECK (linear.taps == designer.design (amplitude, 127.0).taps);
-
-    const auto minimum = designer.designForIr (amplitude, 126.6);
-    CHECK (minimum.firstSample == 127);
-    CHECK (minimum.taps == designer.designMinimumPhase (amplitude, 126.6).taps);
-}
-
-TEST_CASE ("A flat minimum-phase FIR is one tap on the nearest sample", "[core][early]")
-{
-    const ReflectionFilterDesigner designer (48000.0);
-    for (const auto [position, sample] : { std::pair { 0.0, 0 }, std::pair { 40.3, 40 }, std::pair { 99.7, 100 } })
-    {
-        CAPTURE (position);
-        const auto filter = designer.designMinimumPhase (flat (0.4), position);
-        REQUIRE (filter.taps.size() == 256);
-        CHECK (filter.firstSample == sample);
-        CHECK_THAT (filter.taps[0], WithinAbs (0.4, 1e-12));
-        for (std::size_t k = 1; k < filter.taps.size(); ++k)
-            CHECK (std::abs (filter.taps[k]) < 1e-12);
-    }
-
-    CHECK (designer.designMinimumPhase (flat (0.0), 10.0).taps.empty());
-    CHECK (designer.designMinimumPhase (flat (1.0), std::numeric_limits<double>::quiet_NaN()).taps.empty());
-}
-
-TEST_CASE ("The minimum-phase FIR keeps the band magnitudes of every preset", "[core][early]")
-{
-    // The same blur of the low bands as the linear-phase FIR, but smaller
-    // (known-limitations.md 2.2).
+    // 5.33 ms of minimum-phase filter cannot separate bands closer than
+    // about 190 Hz: where the absorption changes a lot between 125 and
+    // 500 Hz, the low bands blur together (known-limitations.md 2.2). The
+    // limits below hold for one and three reflections on every preset at
+    // 48 kHz.
     const ReflectionFilterDesigner designer (48000.0);
     for (const auto& material : spatial::presetMaterials())
     {
         for (const auto reflections : { 1, 3 })
         {
             const auto amplitude = presetAmplitude (material.id, reflections);
-            const auto filter = designer.designMinimumPhase (amplitude, 10.0);
-            REQUIRE (filter.firstSample == 10);
+            const auto filter = designer.design (amplitude, 321.6);
             for (std::size_t band = 0; band < amplitude.size(); ++band)
             {
                 CAPTURE (material.id, reflections, band);
-                const auto errorDb = decibels (std::abs (response (filter, 10.0, spatial::exactBandFrequenciesHz[band], 48000.0)) / amplitude[band]);
+                const auto errorDb = decibels (std::abs (response (filter, 321.6, spatial::exactBandFrequenciesHz[band], 48000.0)) / amplitude[band]);
                 const auto limitDb = band <= 2 ? 0.75 * reflections : 0.05 * reflections;
                 CHECK (std::abs (errorDb) < limitDb);
+            }
+        }
+    }
+}
+
+TEST_CASE ("A reflection on a whole sample starts on that sample", "[core][early]")
+{
+    // With frac = 0 the fractional delay is a single tap, so nothing comes
+    // before the arrival.
+    const ReflectionFilterDesigner designer (48000.0);
+    const auto amplitude = presetAmplitude ("absorber_panel", 1);
+    const auto filter = designer.design (amplitude, 40.0);
+    CHECK (filter.firstSample == 40);
+    REQUIRE (filter.taps.size() == 256);
+    CHECK (filter.taps[0] != 0.0);
+
+    // Off the whole sample, the FIR reaches N/2 - 1 samples before it.
+    const auto shifted = designer.design (amplitude, 40.3);
+    CHECK (shifted.firstSample == 40 - 127);
+    CHECK (shifted.taps.size() == 511);
+}
+
+TEST_CASE ("The IR changes continuously with the arrival position", "[core][early]")
+{
+    // Moving a reflection by 1e-6 sample must change the IR by about as
+    // little: no switch between designs and no rounding to whole samples,
+    // also where part of the fractional delay falls before sample 0 and
+    // where the whole-sample shortcut is taken.
+    const auto amplitude = presetAmplitude ("absorber_panel", 1);
+    const auto settings = renderSettings (48000.0, 0.010, 0.1);
+    const auto render = [&] (double position)
+    {
+        const std::array<ImageSource, 1> images { makeImage (1, 0.010 + position / 48000.0, amplitude) };
+        return spatial::renderReflections (images, settings);
+    };
+
+    for (const auto position : { 0.25, 0.5, 1.0, 1.5, 3.0, 40.5, 41.0, 126.5, 127.0, 127.5, 128.0, 300.5 })
+    {
+        const auto centre = render (position);
+        for (const auto offset : { -1e-6, 1e-6 })
+        {
+            CAPTURE (position, offset);
+            const auto moved = render (position + offset);
+
+            auto largest = 0.0;
+            for (std::size_t n = 0; n < std::max (centre.size(), moved.size()); ++n)
+            {
+                const auto a = n < centre.size() ? static_cast<double> (centre[n]) : 0.0;
+                const auto b = n < moved.size() ? static_cast<double> (moved[n]) : 0.0;
+                largest = std::max (largest, std::abs (a - b));
+            }
+            CHECK (largest < 1e-5);
+
+            for (const auto frequency : { 125.0, 500.0, 2000.0, 8000.0 })
+            {
+                CAPTURE (frequency);
+                const auto a = irResponse (centre, frequency, 48000.0);
+                const auto b = irResponse (moved, frequency, 48000.0);
+                CHECK (std::abs (decibels (std::abs (b) / std::abs (a))) < 1e-3);
+                // The phase changes by the delay of the offset, nothing more.
+                const auto phase = std::arg (b / a) + 2.0 * std::numbers::pi * frequency * offset / 48000.0;
+                CHECK (std::abs (phase) < 1e-4);
             }
         }
     }
@@ -310,8 +318,9 @@ TEST_CASE ("The minimum-phase FIR keeps the band magnitudes of every preset", "[
 TEST_CASE ("The direct sound keeps its air absorption", "[core][early]")
 {
     // 100 m of air: the 16 kHz band is about 36 dB below the 125 Hz band.
-    // The direct sound sits on sample 0 of the Wet IR, where a linear-phase
-    // FIR would lose its first half.
+    // The direct sound sits on sample 0 of the Wet IR. A linear-phase FIR
+    // lost its first half there (Step 3 review 1); the minimum-phase part
+    // starts on the arrival and loses nothing.
     std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
     materials.fill (*spatial::findPresetMaterial ("concrete"));
     const spatial::SimulationScene scene { spatial::RoomModel ({ 100.0, 100.0, 50.0 }, materials),
@@ -351,25 +360,43 @@ TEST_CASE ("The direct sound keeps its air absorption", "[core][early]")
     }
 }
 
-TEST_CASE ("A reflection just after the origin keeps its spectrum", "[core][early]")
+TEST_CASE ("Just after the origin only the fractional delay before sample 0 is lost", "[core][early]")
 {
-    // 30.4 samples after the origin: the minimum-phase FIR starts on sample
-    // 30, and nothing comes before it.
-    const auto amplitude = presetAmplitude ("absorber_panel", 1);
-    const std::array<ImageSource, 1> images { makeImage (1, 0.010 + 30.4 / 48000.0, amplitude) };
-    const auto ir = spatial::renderReflections (images, renderSettings (48000.0, 0.010, 0.5));
-
-    REQUIRE (ir.size() > 30);
-    CHECK (ir.size() <= 30 + 256);
-    for (std::size_t n = 0; n < 30; ++n)
-        CHECK (ir[n] == 0.0F);
-    CHECK (ir[30] != 0.0F);
-
-    for (std::size_t band = 0; band < amplitude.size(); ++band)
+    const auto render = [] (double position, const SimulationBands& amplitude)
     {
-        CAPTURE (band);
-        const auto errorDb = decibels (std::abs (irResponse (ir, spatial::exactBandFrequenciesHz[band], 48000.0)) / amplitude[band]);
-        CHECK (std::abs (errorDb) < (band <= 2 ? 0.75 : 0.05));
+        const std::array<ImageSource, 1> images { makeImage (1, 0.010 + position / 48000.0, amplitude) };
+        return spatial::renderReflections (images, renderSettings (48000.0, 0.010, 0.5));
+    };
+    const auto frequencies = logFrequencies();
+
+    // On whole samples nothing reaches before the arrival, so a reflection
+    // 1 or 3 samples after the origin sounds like one far from it.
+    const auto panel = presetAmplitude ("absorber_panel", 1);
+    const auto reference = render (300.0, panel);
+    for (const auto position : { 1.0, 3.0 })
+    {
+        CAPTURE (position);
+        const auto ir = render (position, panel);
+        for (const auto frequency : frequencies)
+        {
+            CAPTURE (frequency);
+            const auto change = decibels (std::abs (irResponse (ir, frequency, 48000.0)) / std::abs (irResponse (reference, frequency, 48000.0)));
+            CHECK (std::abs (change) < 1e-3);
+        }
+    }
+
+    // Between samples, the part of the fractional delay before sample 0 is
+    // dropped. The largest error of a flat reflection from 20 Hz to 20 kHz
+    // shrinks with the distance from the origin (known-limitations.md 2.2).
+    for (const auto [position, limitDb] : { std::pair { 0.5, 4.0 }, std::pair { 1.5, 2.0 }, std::pair { 2.5, 1.0 },
+                                            std::pair { 8.5, 0.35 }, std::pair { 32.5, 0.1 }, std::pair { 126.5, 0.01 } })
+    {
+        CAPTURE (position);
+        const auto ir = render (position, flat (1.0));
+        auto largest = 0.0;
+        for (const auto frequency : frequencies)
+            largest = std::max (largest, std::abs (decibels (std::abs (irResponse (ir, frequency, 48000.0)))));
+        CHECK (largest < limitDb);
     }
 }
 
@@ -410,16 +437,12 @@ TEST_CASE ("Rendering adds the reflection FIRs of the chosen orders", "[core][ea
     early.maxOrder = 3;
     const auto ir = spatial::renderReflections (images, early);
 
-    // The sum of the FIRs of orders 1 and 2, nothing of orders 0 and 4. Both
-    // arrive less than 128 samples after the origin, so their FIRs are the
-    // minimum-phase ones.
+    // The sum of the FIRs of orders 1 and 2, nothing of orders 0 and 4.
     const ReflectionFilterDesigner designer (48000.0);
-    std::vector<double> expected (ir.size() + 300, 0.0);
+    std::vector<double> expected (ir.size() + 600, 0.0);
     for (const auto& image : { images[1], images[2] })
     {
-        const auto position = (image.arrivalTimeSeconds - 0.010) * 48000.0;
-        CHECK (designer.startsBeforeZero (position));
-        const auto filter = designer.designForIr (image.amplitude, position);
+        const auto filter = designer.design (image.amplitude, (image.arrivalTimeSeconds - 0.010) * 48000.0);
         for (std::size_t k = 0; k < filter.taps.size(); ++k)
         {
             const auto n = filter.firstSample + static_cast<std::ptrdiff_t> (k);
@@ -431,8 +454,7 @@ TEST_CASE ("Rendering adds the reflection FIRs of the chosen orders", "[core][ea
         CHECK_THAT (static_cast<double> (ir[n]), WithinAbs (expected[n], 1e-7));
     CHECK (ir.size() < static_cast<std::size_t> (0.01 * 48000.0)); // order 4 at 10 ms is left out
 
-    // The direct sound alone: order 0 at t = 0. With a flat spectrum its
-    // minimum-phase FIR is a single tap.
+    // The direct sound alone: order 0 at t = 0, flat: a single tap.
     auto direct = settings;
     direct.minOrder = 0;
     direct.maxOrder = 0;
@@ -504,9 +526,10 @@ TEST_CASE ("The early IR of a room", "[core][early]")
     settings.maxOrder = 3;
     const auto ir = spatial::renderReflections (images, settings);
 
-    // The IR ends half a filter after the latest third-order reflection.
+    // The IR ends at most 3N/2 samples after the latest third-order
+    // reflection (the minimum-phase part after the fractional delay).
     const auto latest = images.back().arrivalTimeSeconds - frame.originSeconds;
-    CHECK (ir.size() <= static_cast<std::size_t> (std::ceil (latest * 48000.0)) + 128);
+    CHECK (ir.size() <= static_cast<std::size_t> (std::ceil (latest * 48000.0)) + 384);
     CHECK (ir.size() > static_cast<std::size_t> (latest * 48000.0));
 
     // Nothing before the first reflection's filter starts.
