@@ -11,4 +11,4 @@
 3. [docs/requirements.md](docs/requirements.md) — 要件と未決事項
 4. 担当する部分の設計書（`docs/acoustic-model.md`、`docs/dsp-design.md`、`docs/threading-model.md`、`docs/gui-design.md`）
 
-Step 1（プロジェクト基盤）は承認された。次は Step 2（音響シミュレーション基盤）。
+Step 1（プロジェクト基盤）は承認された。Step 2（音響シミュレーション基盤）はレビュー待ち。
