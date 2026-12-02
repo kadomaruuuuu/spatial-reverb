@@ -4,6 +4,13 @@
 # downloading JUCE to check this.
 
 add_library(spatial_core STATIC
+    src/AcousticMaterial.cpp
+    src/Geometry.cpp
+    src/Medium.cpp
+    src/Orientation.cpp
+    src/Reflection.cpp
+    src/RoomModel.cpp
+    src/SimulationScene.cpp
     src/Version.cpp)
 add_library(spatial::core ALIAS spatial_core)
 
