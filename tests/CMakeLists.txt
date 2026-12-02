@@ -11,6 +11,7 @@ add_executable(spatial_core_tests
     core/OrientationTests.cpp
     core/PropagationTests.cpp
     core/RandomStreamTests.cpp
+    core/RayTracingEngineTests.cpp
     core/ReflectionRendererTests.cpp
     core/ReflectionTests.cpp
     core/RoomModelTests.cpp

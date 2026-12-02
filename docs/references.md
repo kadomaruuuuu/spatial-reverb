@@ -1,6 +1,6 @@
 # 参考資料と出典
 
-状態: Step 3 時点（R5 と 2 節の材質データを Step 2 で、R1 を Step 3 で確かめた）。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
+状態: Step 4 時点（R5 と 2 節の材質データを Step 2 で、R1 を Step 3 で、R3 と R4 の実装を Step 4 で確かめた）。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
 
 ## 1. 音響モデル
 
@@ -8,16 +8,18 @@
 |---|---|---|---|
 | R1 | J. B. Allen, D. A. Berkley, "Image method for efficiently simulating small-room acoustics," J. Acoust. Soc. Am. 65(4), 943–950, 1979 | 直方体の鏡像音源の列挙（acoustic-model.md 4.2 節） | Step 3 で照合した。著者のサイトの PDF（https://jontalle.web.engr.illinois.edu/Public/Allen-pdf/AllenBerkley79.pdf 、2026-12-02 取得。本文は画像で、ページを画像として読んだ）で、式 (7)〜(11)、II 節、付録 B の FORTRAN を読んだ。結果は 1.1 節 |
 | R2 | M. Vorländer, "Auralization: Fundamentals of Acoustics, Modelling, Simulation, Algorithms and Acoustic Virtual Reality," Springer, 2008（第 2 版 2020） | レイトレーシング、受音球、ヒストグラムから IR への変換、材質データの表（付録） | 未確認（手元に原文なし）。Step 2 と Step 5 までに該当箇所を確認する |
-| R3 | D. Schröder, "Physically Based Real-Time Auralization of Interactive Virtual Environments," 学位論文, RWTH Aachen, 2011（Aachener Beiträge zur Technischen Akustik 11）。https://publications.rwth-aachen.de/record/50580 | ハイブリッド方式（ISM＋レイトレーシング）、拡散レイン、ポアソン分布のパルス列による後期残響の合成 | 書誌情報と「RAVEN が ISM とレイトレーシングを組み合わせる」ことは検索で確認。パルス列の発生率や密度上限などの細部は記憶に基づく記載で、原文との照合は Step 5 までに行う |
-| R4 | R. Scheibler, E. Bezzam, I. Dokmanić, "Pyroomacoustics: A Python package for audio room simulations and array processing algorithms," ICASSP 2018（arXiv:1710.04196）と、同ソフトウェアのドキュメント https://pyroomacoustics.readthedocs.io/ | ISM＋レイトレーシングのハイブリッドの実装例。数値の照合用の参照実装の候補 | ハイブリッド方式を持つこと、レイ数・散乱係数・エネルギー閾値・受音球半径が設定項目であることをドキュメントで確認。内部の式は未確認 |
+| R3 | D. Schröder, "Physically Based Real-Time Auralization of Interactive Virtual Environments," 学位論文, RWTH Aachen, 2011（Aachener Beiträge zur Technischen Akustik 11）。https://publications.rwth-aachen.de/record/50580 | ハイブリッド方式（ISM＋レイトレーシング）、拡散レイン、ポアソン分布のパルス列による後期残響の合成 | Step 4 で照合した。所有者が入手した公開版の PDF（Logos Verlag、ISBN 978-3-8325-3031-0、231 ページ。https://www.logos-verlag.de/cgi-bin/buch/isbn/3031 ）で、2.3 節、5.3 節、5.4 節、9.2 節、10.1 節、11.3 節を読んだ。結果は 1.2 節。書誌の記録は https://publications.rwth-aachen.de/record/50580 |
+| R4 | R. Scheibler, E. Bezzam, I. Dokmanić, "Pyroomacoustics: A Python package for audio room simulations and array processing algorithms," ICASSP 2018（arXiv:1710.04196）と、同ソフトウェアのドキュメント https://pyroomacoustics.readthedocs.io/ | ISM＋レイトレーシングのハイブリッドの実装例。数値の照合用の参照実装の候補 | ハイブリッド方式を持つこと、レイ数・散乱係数・エネルギー閾値・受音球半径が設定項目であることをドキュメントで確認。Step 4 で、GitHub の LCAV/pyroomacoustics のコミット `28e505d` の `pyroomacoustics/libroom_src/room.cpp` と `constants.hpp` を読んだ（読んだだけで、コンパイルも実行もしていない）。結果は 1.3 節 |
 | R5 | ISO 9613-1:1993, "Acoustics — Attenuation of sound during propagation outdoors — Part 1: Calculation of the absorption of sound by the atmosphere" | 空気吸収の式（acoustic-model.md 2.2 節） | Step 2 で照合した。iTeh が公開している仏語版の見本（https://cdn.standards.iteh.ai/samples/17426/b58ecdaddfba40deb2e07b35737ecd6f/ISO-9613-1-1993.pdf 、2026-12-02 取得）で、式 (3)〜(5)、6.4 節の注 5（表 1 は厳密な中心周波数で計算）、7.1 節の精度、表 1 の −20〜15 ℃ を読んだ。相対湿度からモル濃度への換算（附属書 B）は見本に含まれず読んでいない。換算式を含めた計算値は表 1 と 3 桁で一致した（acoustic-model.md 2.2 節）。見本は規格の一部で、全文は読んでいない |
-| R6 | H. Kuttruff, "Room Acoustics," CRC Press（第 5 版 2009、第 6 版 2016） | 反射密度 `4πc³t²/V`、Sabine 式と Eyring 式、拡散音場の 2 点間の相関（sinc 関数。元は R. K. Cook ほか, J. Acoust. Soc. Am. 27, 1072, 1955） | 式は広く知られた形を記載。原文との照合は Step 5 までに行う |
+| R6 | H. Kuttruff, "Room Acoustics," CRC Press（第 5 版 2009、第 6 版 2016） | 反射密度 `4πc³t²/V`、Sabine 式と Eyring 式、拡散音場の 2 点間の相関（sinc 関数。元は R. K. Cook ほか, J. Acoust. Soc. Am. 27, 1072, 1955） | 式は広く知られた形を記載。原文との照合は Step 5 までに行う。反射密度の式は R3 の式 (5.44)（70 ページ）にも同じ形がある（R6 そのものは読んでいない） |
 | R7 | ISO 17497-1:2004, "Acoustics — Sound-scattering properties of surfaces — Part 1: Measurement of the random-incidence scattering coefficient in a reverberation room" | 散乱係数の定義 | 規格名のみ参照 |
 | R8 | M. R. Schroeder, "New method of measuring reverberation time," J. Acoust. Soc. Am. 37, 409–412, 1965。および ISO 3382-1:2009, "Acoustics — Measurement of room acoustic parameters — Part 1: Performance spaces" | EDC の逆積分、RT60（T20、T30）、EDT、C80 の定義（acoustic-model.md 6 節） | 定義は広く知られた形を記載。規格との照合は Step 5 で行う |
 | R9 | L. Savioja, U. P. Svensson, "Overview of geometrical room acoustic modeling techniques," J. Acoust. Soc. Am. 138(2), 708–730, 2015 | 幾何音響の手法の全体像と限界 | 未確認（概説として参照予定） |
 | R10 | W. G. Gardner, "Efficient convolution without input-output delay," J. Audio Eng. Soc. 43(3), 127–136, 1995 | 不均一分割の畳み込み（自前エンジンを作る場合） | 未確認 |
 
-「記憶に基づく記載」とした式と数値は、該当する Step で原文と照合し、違いがあれば設計書を直す。経路の分け方と寄与の式（R2、R3）の照合は Step 4 の受け入れ条件に含める（acoustic-model.md 4.7 節）。照合が済んだら、この表の状況を更新する。
+「記憶に基づく記載」とした式と数値は、該当する Step で原文と照合し、違いがあれば設計書を直す。経路の分け方と寄与の式は、R3 と照合した（1.2 節）。R2 は手元になく、まだ照合していない。照合が済んだら、この表の状況を更新する。
+
+R3 が引用していて、本設計が孫引きしている資料: [Hei94] R. Heinz, "Entwicklung und Beurteilung von computergestützten Methoden zur binauralen Raumsimulation," 学位論文, RWTH Aachen, 1994（R3 の参考文献の表記）。パルス列の密度の上限 10,000 個/s の根拠として R3 が挙げている（acoustic-model.md 5.4 節）。原文は読んでいない。
 
 ### 1.1 R1（Allen と Berkley）との照合（Step 3）
 
@@ -37,6 +39,43 @@
 注: 式 (11) の形（受音点の座標を折り返す）を式 (10) の指数とそのまま組み合わせると、q = 1 の鏡像で反射回数が合わない。例: q = 1、n = 1 のとき、式 (11) の距離は `|x + x' + 2L_x|` で、この経路は x 方向に 3 回反射する（x=0、x=L、x=0）。一方、式 (10) の指数の和は `|1−1| + |1| = 1` になる。付録 B のコードは音源の側を折り返しており、この食い違いはない。本設計はコードの形を使い、反射回数が「鏡像と聴取点を結ぶ線分が横切る面の数」と一致することをテストで確かめた（`tests/core/ImageSourceEngineTests.cpp`）。この食い違いが原論文の誤植なのか読み方の問題なのかは確かめていない。
 
 高域通過フィルタを入れない理由: 原論文の注 19（950 ページ）は、0 Hz 付近のエネルギーの突出を、圧力解放のない境界条件と加速度の点音源の仮定によるものとしている。本設計の初期反射は最大 377 個のパルスの和で、後期残響は符号が ±1 のパルス列から作る（5.4 節）。低域の扱いは幾何音響の限界として known-limitations.md に書く。
+
+### 1.2 R3（Schröder の学位論文）との照合（Step 4）
+
+読んだ PDF は、所有者が入手した公開版（2026-12-02）。ページは本に印刷された番号（PDF のページ番号から 22 を引いた値）。
+
+| 原論文の箇所 | 内容 | 本設計との対応 |
+|---|---|---|
+| 2.3 節、式 (2.9)（16 ページ） | 反射したエネルギーの分け方。`Er,specular = (1−s)(1−α)Ei`、`Er,diffuse = s(1−α)Ei`、`Er = (1−α)Ei` | acoustic-model.md 4.1 節と同じ |
+| 5.3.1 節（59、61 ページ） | 鏡面か拡散かを、0〜1 の乱数と散乱係数 s を比べて選ぶ。続けて「拡散なら粒子のエネルギーに s を、鏡面なら (1−s) を掛ける」と書く | 本設計は向きを確率で選ぶだけで、重みに s や (1−s) は掛けない（4.3 節）。下の注 1 |
+| 5.3.1 節（61 ページ） | 時間の区切り Δt は「数 ms」。材質と空気吸収が周波数で変わるので、帯域ごとに別々に粒子を飛ばす（オクターブなら 10 回） | Δt の初期値 1 ms は、この範囲の下の端。本設計はレイ 1 本で 8 帯域を運ぶ。散乱係数が帯域によらないので、向きが帯域で共通になるため（known-limitations.md 2 節） |
+| 5.3.2 節、式 (5.17)〜(5.20)（61〜64 ページ） | 拡散レイン。拡散反射のたびに、衝突点から受音器へ向けた二次放射を足す。受音器を見込む角 γ を使い `Es = EP·(1−α)·s·(1−cos(γ/2))·2·cosΘ·e^(−m·r)` | 受音器の半径を ρ、衝突点から受音器までの距離を R として、受音器が小さい極限（`1−cos(γ/2) ≈ ρ²/(2R²)`）で、下の式 (5.54) の較正と合わせると、本設計の寄与 1 `4·w·s·cosθ/R²`（acoustic-model.md 4.4 節）と一致する。原論文は見込む角を厳密に使うので、受音器の近くでも値が有限。本設計の点の値は、R が小さいと 1/R² で大きくなる（4.7 節の条件 5、known-limitations.md 2.3 節） |
+| 5.4 節、式 (5.51)〜(5.54)（75 ページ） | ISM とレイトレーシングの音量を合わせる較正。自由空間の直接音で両者が等しくなるよう、粒子 1 個のエネルギーを `Ep = 2·Esource / (N·r²·(1−cos(γ/2)))` にする。受音器は、粒子が当たったかどうかで数える | 本設計の受音球は、球の中の経路長で数える（4.4 節の寄与 2）。どちらも自由空間で期待値が `1/d²` になる。当たる確率で割る形と、球の体積で割る形の違い |
+| 5.4 節（75、76 ページ）と注 14 | レイトレーシングは、ISM が鏡面反射だけの経路を受け持つあいだは拡散の履歴がある経路だけを数え、ISM の次数より上では反射の種類のすべての並びを数える。注 14 は「ISM が扱わない、鏡面反射だけの経路も含む」 | acoustic-model.md 4.4 節の数え方の規則と同じ |
+| 9.2 節、Listing 9.3（124 ページ） | 拡散反射（`SCATTERED()`）のあとは、次の区間での受音器の検出を禁じる。拡散レインで数えた分だから | 4.4 節の「直前の反射が拡散方向だった区間は足さない」と同じ |
+| 9.2 節、Listing 9.4（124 ページ） | 回折のない経路の判定が `return (reflectionOrder > MaxISOrder);` だけで、拡散の履歴を見ない | 上の 5.4 節の本文と違う。下の注 2 |
+| 9.2 節、図 9.7（125 ページ） | 拡散レインを出すのは、拡散の向きを選んだ反射だけ | 本設計は毎回の反射で、s を掛けて足す（1.3 節の pyroomacoustics も同じ）。下の注 1 |
+| 9.2 節（126 ページ） | 粒子を終える条件は、エネルギーの閾値、伝搬時間（ヒストグラムの長さ）、反射回数。反射回数の上限は計算の行き詰まりを止めるためのもので、残響の後半を損なわないよう「数千の桁」にすべきとする | acoustic-model.md 4.6 節で決めた上限（1,024〜2,048）と同じ考え方 |
+| 11.3 節（153 ページ） | 計算時間の計測では、エネルギーが出発時より 60 dB 下がった粒子を終える（残響時間の定義から） | 本設計の初期値は 70 dB（10⁻⁷）。4.6 節の計測では、閾値による損失は 0.00 % だった |
+| 5.3.4 節、式 (5.43)〜(5.45)（70 ページ） | 後期残響のパルス列。発生率 `µ = 4πc³t²/V`。最初のパルスの時刻 `t0 = ∛(2V·ln2/(4πc³)) ≈ 0.0014·∛V`。符号は、パルスがサンプルの前半にあれば正、後半なら負（任意）で、1 サンプルに 1 個まで。µ は最大 10,000 個/s にしてよく、それで「がらがらという音（rattling）のような聴感上の不具合は出ない」とし、[Hei94] を引く | 発生率の式と上限の値は acoustic-model.md 5.4 節と同じ。上限の根拠の書き方を、この記述に合わせて直した。t0、符号の決め方、1 サンプルに 1 個の制限は、本設計にない（Step 5 で扱いを決める） |
+| 5.3.4 節、式 (5.46)、(5.47)（72 ページ） | 帯域フィルタは、線形の周波数軸の上で上げ余弦（raised cosine）の形。サンプルの重みは `si = vi·sqrt(En(k)/Σvi²)·sqrt(BW/(fs/2))`。vi は帯域フィルタを通したパルス列で、分母はその二乗和 | 本設計のフィルタは対数周波数軸の余弦の重なりで、分母は帯域分割前の二乗和（5.4 節）。5.4 節に書いた「帯域別の二乗和を分母にするなら、分子に β_b を掛ける」形で、β_b を BW/(fs/2) とした場合にあたり、期待値では同じ |
+| 5.3.4 節（74 ページ） | 両耳の IR は、方向ごとのヒストグラムと頭部伝達関数（HRIR）から作る。雑音を 50 % 重ねたハン窓で切り、スペクトルの包絡を掛ける | 本設計は左右の重みと相関で作り（5.3、5.4 節）、頭部伝達関数は使わない（known-limitations.md 2 節） |
+| 10.1 節（130、131 ページ） | 1344 m³ の直方体、ISM 4 次、帯域あたり 25,000 粒子、受音器の半径 0.25 m で、散乱係数を変えた。散乱 1 では、500 Hz と 1 kHz の T30 が Eyring 式の値と一致した | 本設計のテストも、散乱 1 の部屋の T30 を Eyring 式と比べる（test-strategy.md 3.3 節） |
+
+注 1（エネルギーの分け方）: 5.3.1 節を文字どおりに読み、確率 s で拡散を選んだうえで重みにも s（鏡面なら 1−s）を掛けると、反射 1 回のエネルギーの期待値は `(1−α)(s² + (1−s)²)` になる（s = 0.5 で半分）。式 (2.9) の `Er = (1−α)Ei` と合わない。同じように、図 9.7 のとおり拡散を選んだ反射だけで拡散レインを出し、そこに式 (5.17) の s も掛けると、拡散レインの期待値は s² に比例する。本設計は、エネルギーの分け方を向きの選び方で表し、重みには (1−α) だけを掛ける。拡散レインは毎回の反射で s を掛けて足す。こうすると、どちらの期待値も式 (2.9) に合う。原論文の実装（RAVEN）がどちらの意味だったのかは、原文からは決められない。
+
+注 2（Listing 9.4 の数え方）: Listing 9.4 をそのまま使うと、反射回数が N_ism 以下で拡散の履歴がある経路のうち、「拡散 → 鏡面 → 受音器」のように最後の反射が鏡面のものが、どちらの方法でも数えられない（拡散レインは最後の反射の分しか数えず、ISM は拡散の履歴がある経路を数えない）。本設計のコードの判定だけをこの形に変えた版（製品には入れない。作業用に一時的に差し替えた）で、4.7 節の条件 2 のテスト（`tests/core/RayTracingEngineTests.cpp`）を実行すると、174 個の比較が失敗した。失敗したのは散乱 0.2 と 0.5 の、N_ism 3〜6、最初の 60 ms の区間。同じ部屋で 16,384 本のレイを使うと、散乱 0.5、N_ism 3 の最初の 20 ms は、区間のエネルギーの −17.3 %（t = −27.5）だった。本設計の規則では同じ条件で +0.39 %（t = 0.75）。Listing 9.4 は本文（5.4 節と注 14）と食い違っており、本設計は本文に合わせた。Listing 9.4 が擬似コードの省略なのか、実装がそうなっているのかは確かめていない。
+
+### 1.3 R4（pyroomacoustics）の実装との照合（Step 4）
+
+読んだのは GitHub の LCAV/pyroomacoustics のコミット `28e505d` の `pyroomacoustics/libroom_src/room.cpp`、`wall.hpp`、`microphone.hpp`、`constants.hpp`（2026-12-02）。読んだだけで、コンパイルも実行もしていない。
+
+| 箇所 | 内容 | 本設計との対応 |
+|---|---|---|
+| `Room<D>::simul_ray` | 反射のたびに重みに `(1−α)`（`energy_reflection`）を掛け、散乱する面なら `scat_ray` で衝突点から各マイクへ拡散の寄与を足す。レイはそのままの重みで進む。次の向きは、鏡面の向きとランバート分布の向きを `average_scatter` の割合で足して長さ 1 に直したもの | 拡散の寄与を毎回の反射で足すのは本設計と同じ。本設計は向きを確率 s で選ぶ（acoustic-model.md 4.3 節）。足し合わせた向きは、鏡面と拡散のどちらの向きでもない |
+| `Room<D>::scat_ray` | 拡散の寄与 = `s · transmitted · p_hit(h) · 2·abs(cosθ) / (r² · p_hit(r))`。`p_hit(x) = 1 − sqrt(1 − ρ²/x²)`（ρ はマイクの半径）、h は衝突点からマイクまでの距離、r は音源からの経路長の合計。コメントに R3 の 5.4 節、式 (5.54) を引く | `constants.hpp` の `ENERGY_0 = 2`（「ISM の尺度に合わせるのに必要」とコメント）をレイの本数で割った初期の重みで、ρ が小さい極限をとると `4·w·s·cosθ/h²` になり、本設計の寄与 1 と一致する |
+| `Room<D>::simul_ray` の受音判定 | 区間がマイクの球を通れば `transmitted / (r² · p_hit(r))` を足す（当たったかどうかで数える）。判定するのは `!(is_hybrid_sim && specular_counter < ism_order)` のとき。`specular_counter` は拡散の向きを含めて反射のたびに 1 増える。拡散反射のあとの区間を除く条件はない | 本設計は球の中の経路長で数え、直前が拡散の区間を除き、鏡面だけの経路は反射回数が N_ism 以下なら除く（4.4 節）。pyroomacoustics の Python の側が `ism_order` に何を渡すかは読んでいないので、二重計上になるかどうかは判断していない |
+| `Room<D>::image_sources_dfs` と `Room<D>::image_source_shoebox` | ハイブリッドで散乱する面があるとき、鏡像の振幅に反射ごとの `sqrt(1−s)` を掛ける | 本設計の 4.2 節の `sqrt((1−α_b)·(1−s))` と同じ |
 
 ## 2. 材質データ（Step 2）
 

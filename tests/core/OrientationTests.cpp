@@ -55,4 +55,31 @@ TEST_CASE ("The listener faces along its orientation", "[core][orientation]")
 {
     const spatial::AcousticListener listener { { 1.0, 2.0, 1.2 }, { 90.0, 0.0 } };
     checkDirection (listener.forward(), { -1.0, 0.0, 0.0 });
+    checkDirection (listener.left(), { 0.0, -1.0, 0.0 });
+}
+
+TEST_CASE ("The left ear points left of the facing direction and stays level", "[core][orientation]")
+{
+    // Facing +y with z up, the left is -x; facing -x, the left is -y.
+    checkDirection (spatial::leftDirection ({ 0.0, 0.0 }), { -1.0, 0.0, 0.0 });
+    checkDirection (spatial::leftDirection ({ 90.0, 0.0 }), { 0.0, -1.0, 0.0 });
+    checkDirection (spatial::leftDirection ({ -90.0, 0.0 }), { 0.0, 1.0, 0.0 });
+    checkDirection (spatial::leftDirection ({ 180.0, 0.0 }), { 1.0, 0.0, 0.0 });
+
+    // Without roll, pitch does not tilt the ears.
+    checkDirection (spatial::leftDirection ({ 30.0, 60.0 }), spatial::leftDirection ({ 30.0, 0.0 }));
+
+    for (auto yaw = -180.0; yaw <= 180.0; yaw += 15.0)
+        for (auto pitch = -90.0; pitch <= 90.0; pitch += 15.0)
+        {
+            const spatial::Orientation orientation { yaw, pitch };
+            const auto left = spatial::leftDirection (orientation);
+            const auto forward = spatial::forwardDirection (orientation);
+            CHECK_THAT (spatial::length (left), WithinAbs (1.0, 1e-15));
+            CHECK_THAT (left.z, WithinAbs (0.0, 1e-15));
+            CHECK_THAT (spatial::dot (left, forward), WithinAbs (0.0, 1e-15));
+            // Up, forward and left form a right-handed set: forward x left
+            // has no downward part (it is up when the pitch is 0).
+            CHECK (spatial::cross (forward, left).z >= -1e-15);
+        }
 }
