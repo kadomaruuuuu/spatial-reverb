@@ -84,8 +84,8 @@ public:
     [[nodiscard]] bool contains (const Vec3& pointM, double marginM = 0.0) const noexcept;
 
     // The nearest face the ray hits. The result is empty when the origin is
-    // outside the room (by more than originToleranceM), or the direction is
-    // zero or NaN. The direction should have length 1, so that distanceM is
+    // outside the room (by more than originToleranceM) or contains NaN, or
+    // when the direction is zero or has a NaN or infinite component. The direction should have length 1, so that distanceM is
     // in metres. A ray that starts on a face and points into the room does
     // not hit that face again. When the hit point lies on an edge or a
     // corner, the first of the faces in the order of Face wins.

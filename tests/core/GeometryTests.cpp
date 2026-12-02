@@ -68,6 +68,10 @@ TEST_CASE ("NaN in a ray gives no intersection", "[core][geometry]")
     const Plane floor { { 0.0, 0.0, 1.0 }, 0.0 };
     CHECK_FALSE (spatial::intersectRayPlane (Ray { { 0.0, 0.0, nan }, { 0.0, 0.0, -1.0 } }, floor).has_value());
     CHECK_FALSE (spatial::intersectRayPlane (Ray { { 0.0, 0.0, 1.0 }, { 0.0, 0.0, nan } }, floor).has_value());
+
+    // A NaN in a component the plane does not depend on also counts.
+    CHECK_FALSE (spatial::intersectRayPlane (Ray { { nan, 0.0, 1.0 }, { 0.0, 0.0, -1.0 } }, floor).has_value());
+    CHECK_FALSE (spatial::intersectRayPlane (Ray { { 0.0, 0.0, 1.0 }, { nan, 0.0, -1.0 } }, floor).has_value());
 }
 
 TEST_CASE ("A plane behind the ray is not met, a plane at the origin is met at 0", "[core][geometry]")

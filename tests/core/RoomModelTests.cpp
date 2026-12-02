@@ -162,6 +162,16 @@ TEST_CASE ("Rays from outside the room or without a direction are not traced", "
     const auto nan = std::numeric_limits<double>::quiet_NaN();
     CHECK_FALSE (room.intersect (Ray { { nan, 4.0, 2.0 }, { 1.0, 0.0, 0.0 } }).has_value());
     CHECK_FALSE (room.intersect (Ray { { 5.0, 4.0, 2.0 }, { nan, nan, nan } }).has_value());
+
+    // One bad component is enough: it would otherwise be skipped like a
+    // parallel axis and leak into the hit point.
+    const auto inf = std::numeric_limits<double>::infinity();
+    CHECK_FALSE (room.intersect (Ray { { 5.0, 4.0, 2.0 }, { nan, 1.0, 0.0 } }).has_value());
+    CHECK_FALSE (room.intersect (Ray { { 5.0, 4.0, 2.0 }, { 0.6, nan, 0.8 } }).has_value());
+    CHECK_FALSE (room.intersect (Ray { { 5.0, 4.0, 2.0 }, { 1.0, 0.0, nan } }).has_value());
+    CHECK_FALSE (room.intersect (Ray { { 5.0, 4.0, 2.0 }, { inf, 0.0, 0.0 } }).has_value());
+    CHECK_FALSE (room.intersect (Ray { { 5.0, 4.0, 2.0 }, { 0.0, -inf, 0.0 } }).has_value());
+    CHECK_FALSE (room.intersect (Ray { { 5.0, nan, 2.0 }, { 1.0, 0.0, 0.0 } }).has_value());
 }
 
 TEST_CASE ("A ray bouncing many times stays inside the room", "[core][room][intersection]")

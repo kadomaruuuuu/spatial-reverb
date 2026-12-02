@@ -65,6 +65,7 @@ R2（Vorländer）の付録は、出版社のページが自動取得を受け�
 | R11 | D. Blackman, S. Vigna, "Scrambled linear pseudorandom number generators," ACM Transactions on Mathematical Software 47(4), 2021。参照コード https://prng.di.unimi.it/xoshiro256plusplus.c と https://prng.di.unimi.it/splitmix64.c（パブリックドメイン） | 乱数（xoshiro256++ と、初期値を作る SplitMix64。`core/include/spatial/RandomStream.h`） | 2026-12-02 に参照コードを読んだ。テストの期待値は、参照コードを Python に書き写して計算した（参照コードそのものはこの PC でコンパイルしていない） |
 | R12 | M. Pharr, W. Jakob, G. Humphreys, "Physically Based Rendering: From Theory to Implementation," 4th ed., 2023（オンライン版 https://pbr-book.org/ ）。13.6 節 "2D Sampling with Multidimensional Transformations" | 球面上の一様な向きと、ランバート分布（余弦に比例する向き）の作り方（acoustic-model.md 4.3 節） | 式は広く知られた形を記載。原文との照合はしていない。テストで分布の平均と分散を確かめた |
 | R13 | T. Duff, J. Burgess, P. Christensen, C. Hery, A. Kensler, M. Liani, R. Villemin, "Building an Orthonormal Basis, Revisited," Journal of Computer Graphics Techniques 6(1), 2017 | 法線から正規直交基底を作る式（`core/src/Reflection.cpp`） | 式は広く知られた形を記載。原文との照合はしていない。テストで、6 面の法線と斜めの法線で長さ 1 と分布を確かめた |
+| R14 | W. H. Press, S. A. Teukolsky, W. T. Vetterling, B. P. Flannery, "Numerical Recipes: The Art of Scientific Computing," 3rd ed., Cambridge University Press, 2007。5.6 節 "Quadratic and Cubic Equations" | 2 次方程式の解を桁落ちなしに求める形（ドラッグの制約で、線分が球に入る点。acoustic-model.md 1.1 節） | 式は広く知られた形を記載。原文との照合はしていない。テストで、球に触れる点を手計算の値と照合した |
 
 ## 3. ソフトウェアとライセンス
 

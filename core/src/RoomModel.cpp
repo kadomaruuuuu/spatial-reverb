@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <utility>
 
@@ -86,7 +87,10 @@ bool RoomModel::contains (const Vec3& pointM, double marginM) const noexcept
 std::optional<RoomHit> RoomModel::intersect (const Ray& ray) const noexcept
 {
     if (! contains (ray.origin, -originToleranceM))
-        return std::nullopt;
+        return std::nullopt; // outside, or NaN in the origin
+
+    if (! (std::isfinite (ray.direction.x) && std::isfinite (ray.direction.y) && std::isfinite (ray.direction.z)))
+        return std::nullopt; // a NaN or infinite component would leak into the hit point
 
     // Only one face per axis can be hit: the low face (x = 0, y = 0, z = 0)
     // when the direction component is negative, the high one when it is
