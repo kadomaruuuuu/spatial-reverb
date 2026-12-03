@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。
 
 ## 1. リポジトリ構成
 
@@ -118,10 +118,30 @@ Step 6 で作ったもの（`plugin/src/`）:
 | `ConvolutionEngine.{h,cpp}` | スロット（`juce::dsp::Convolution` の組）、受け渡し口、返却キュー、入力側クロスフェード、鳴り終わり、フェードアウト。公開のインターフェースに JUCE の型を出さない（6 節の 3） |
 | `SimulationManager.{h,cpp}` | インスタンスごとの管理スレッド、世代、レイトレーシングの結果と HRTF のキャッシュ、スロットの数の上限、オフラインの待機 |
 | `RayTracingPool.{h,cpp}` | プロセス全体で共有するレイトレーシング用のスレッドプール |
-| `SimulationSettings.{h,cpp}` | 要求の中身（空間、品質、IR の長さ、シード、再生の方式など）、オーディオの設定、同じ内容かどうかの比較、Step 6 の固定の部屋（03 スタジオのライブルーム。Normal、IR 2 秒、ヘッドホン用） |
+| `SimulationSettings.{h,cpp}` | 要求の中身（空間、品質、IR の長さ、シード、再生の方式など）、オーディオの設定、同じ内容かどうかの比較、Step 6 の固定の部屋（03 スタジオのライブルーム。Normal、IR 2 秒、ヘッドホン用。Step 7 でスピーカー用に変え、プラグインの最初の部屋になった） |
 | `RealtimeUtilities.h` | ロックなしの単一生産者・単一消費者キュー、直線の平滑化 |
 
 `PresetManager`、`RoomViewport`、`AnalysisPanel` と、エディタの中身はまだない（Step 7〜9）。エディタは Step 1 の空の画面のままなので、Step 6 ではパラメータはホストの汎用の画面（REAPER の「UI」の切り替えなど）から操作する。
+
+Step 7 で作ったもの、変えたもの（`plugin/src/`。gui-design.md 9 節）:
+
+| ファイル | 内容 |
+|---|---|
+| `PluginEditor.{h,cpp}` | エディタ全体。配置、30 Hz のタイマーで各部を読み直す、Width の注意 |
+| `HeaderBar.{h,cpp}` | 品質、再生の方式、状態の表示 |
+| `SpacePanel.{h,cpp}` | 空間設定（部屋、位置と向き、材質、材質の編集、空気、計算の詳細）。変更はプロセッサの `editSpaceSettings` に渡す |
+| `ParameterStrip.{h,cpp}` | 下段の 11 個の DSP パラメータ（APVTS のアタッチメント） |
+| `AnalysisPanel.{h,cpp}` | IR 波形、EDC、周波数特性、RT60 の棒グラフ、帯域ごとの表、全帯域の指標 |
+| `AnalysisGeometry.{h,cpp}` | 値と画面の座標の対応、線の点、表の文言（JUCE の描画を使わない部分。テストで値と座標を照合する） |
+| `StatusDescription.{h,cpp}` | 管理スレッドの状態から、ヘッダに出す状態の名前と詳細を決める |
+| `DisplayAnalysis.{h,cpp}` | 画面に出す分析（core の分析、波形の包絡、Sabine 式と Eyring 式の値）を作る。管理スレッドで呼ぶ |
+| `EditorTheme.{h,cpp}` | 色、文字の大きさ（ポイントで指定）、`LookAndFeel`、日本語の文字列を UTF-8 で作る関数 |
+| `SimulationManager.{h,cpp}`（変更） | 段階 `analysis`、エラーの理由、レイトレーシングの進捗率、最後に受け渡した設定、分析の結果の公開 |
+| `ConvolutionEngine.{h,cpp}`（変更） | 切り替え中の印（アトミック変数） |
+| `PluginProcessor.{h,cpp}`（変更） | 空間の設定を持ち、250 ms のタイマーで要求する。エディタを作る |
+| `SimulationSettings.{h,cpp}`（変更） | 詳細設定のレイ数と最大反射回数（Custom）、受音球の半径、エネルギー閾値。再生の方式の既定をスピーカーに |
+
+GUI のコードは、core の分析の関数を呼ばない（`DisplayAnalysis` は管理スレッドから呼ぶ）。空間の設定の編集には、core の位置の制約の関数（`applyPositionConstraints`）と材質の表（`presetMaterials`、`makeCustomMaterial`）を使う。
 
 ## 4. 依存の向き
 

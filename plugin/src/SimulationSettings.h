@@ -5,6 +5,7 @@
 #include <spatial/SimulationScene.h>
 
 #include <cstdint>
+#include <optional>
 
 namespace spatial::plugin
 {
@@ -16,15 +17,31 @@ struct SimulationSettings
 {
     SimulationScene scene;
     SimulationQuality quality = SimulationQuality::normal;
+    // The detail panel (docs/gui-design.md 6): a ray count or reflection
+    // limit of its own replaces the quality preset's ("Custom"). Choosing a
+    // preset clears both.
+    std::optional<std::uint64_t> customRayCount {};
+    std::optional<int> customMaxReflections {};
+    double receiverRadiusM = RayTracingSettings::defaultReceiverRadiusM;
+    double energyThreshold = RayTracingSettings::defaultEnergyThreshold;
     double irLengthSeconds = 2.0;
     std::uint64_t seed = 0;
     int imageSourceOrder = ImageSourceSettings::defaultOrder;
     // The playback mode only changes how the IR is made from the ray
     // tracing result: switching it never traces again (docs/architecture.md
-    // 5.1).
-    PlaybackMode playback = PlaybackMode::headphones;
+    // 5.1). The plug-in's default is the speakers (the owner's decision in
+    // Step 7, 2026-12-03); the CLI's default stays the headphones.
+    PlaybackMode playback = PlaybackMode::speakers;
     double stereoSeparation = defaultStereoSeparation;
 };
+
+// The ray count and the reflection limit the settings trace with: the
+// custom values where set, else the quality preset's.
+[[nodiscard]] QualityPreset effectiveRayCounts (const SimulationSettings& settings) noexcept;
+
+// True when a custom value differs from the quality preset's (the header
+// then shows "Custom").
+[[nodiscard]] bool hasCustomQuality (const SimulationSettings& settings) noexcept;
 
 // The audio settings an IR and its convolution slot are made for.
 struct AudioSpec
@@ -62,7 +79,7 @@ struct AudioSpec
 // (2026-12-03). 7 x 6 x 3.2 m, wood with absorber panels on the left wall
 // and the ceiling, scattering 0.3 on every face, source (2.0, 2.0, 1.5) m,
 // listener (5.0, 4.2, 1.5) m facing the source, 20 C, 50 % RH. Normal
-// quality, a 2 s IR, the headphone playback.
+// quality, a 2 s IR, the speaker playback (headphones until Step 7).
 [[nodiscard]] SimulationSettings defaultSimulationSettings();
 
 } // namespace spatial::plugin

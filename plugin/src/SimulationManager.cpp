@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <new>
 #include <vector>
 
 namespace spatial::plugin
@@ -210,6 +211,18 @@ SimulationManager::Timings SimulationManager::lastTimings() const
     return timings;
 }
 
+std::optional<SimulationSettings> SimulationManager::offeredSettings() const
+{
+    const std::scoped_lock lock (timingsMutex);
+    return offered;
+}
+
+std::shared_ptr<const DisplayAnalysis> SimulationManager::latestAnalysis() const
+{
+    const std::scoped_lock lock (analysisMutex);
+    return analysis;
+}
+
 void SimulationManager::heartbeat() noexcept
 {
     heartbeatNanoseconds.store (toNanoseconds (Clock::now()));
@@ -241,8 +254,9 @@ void SimulationManager::destroyReturnedSlots() noexcept
         destroy (std::move (slot));
 }
 
-void SimulationManager::fail (const Request& request)
+void SimulationManager::fail (const Request& request, ErrorReason reason)
 {
+    currentErrorReason.store (reason);
     failed.store (request.generation);
     currentStatus.store (Status::error);
     finishIdle();
@@ -285,9 +299,13 @@ void SimulationManager::run (std::stop_token stop)
         {
             process (*request, stop);
         }
+        catch (const std::bad_alloc&)
+        {
+            fail (*request, ErrorReason::outOfMemory);
+        }
         catch (const std::exception&)
         {
-            fail (*request);
+            fail (*request, ErrorReason::unexpectedError);
         }
 
         const std::scoped_lock lock (requestMutex);
@@ -307,6 +325,7 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     if (request.spec && lastOffered && lastOffered->generation >= minValid.load() && lastOffered->spec == *request.spec
         && sameImpulseResponseInputs (lastOffered->settings, request.settings))
     {
+        currentErrorReason.store (ErrorReason::none);
         completed.store (request.generation);
         currentStatus.store (Status::ready);
         finishIdle();
@@ -318,14 +337,16 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
 
     // The ray tracing, unless the cached result is for the same inputs: the
     // audio settings and the playback mode do not change it.
-    if (! traced || ! sameRayTracingInputs (traced->settings, request.settings))
+    if (traced && sameRayTracingInputs (traced->settings, request.settings))
+        tracedGroups.store (RayTracingSettings::groupCount);
+    else
     {
         traced.reset();
         const auto start = Clock::now();
         setStage (Stage::rayTracing);
         if (! runHook (Stage::rayTracing, [&] { return stop.stop_requested() || cancelRayTracing.load(); }))
         {
-            fail (request);
+            fail (request, ErrorReason::stageFailed);
             return;
         }
         const auto outcome = trace (request.settings, stop);
@@ -334,9 +355,14 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
             finishIdle();
             return;
         }
+        if (outcome == TraceOutcome::rejected)
+        {
+            fail (request, ErrorReason::sceneRejected);
+            return;
+        }
         if (outcome == TraceOutcome::failed)
         {
-            fail (request);
+            fail (request, ErrorReason::rayTracingFailed);
             return;
         }
         times.rayTracingSeconds = secondsBetween (start, Clock::now());
@@ -355,7 +381,7 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     setStage (Stage::impulseResponse);
     if (! runHook (Stage::impulseResponse, isStale))
     {
-        fail (request);
+        fail (request, ErrorReason::stageFailed);
         return;
     }
     if (isStale())
@@ -378,7 +404,7 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
             heartbeat();
             if (! prepared)
             {
-                fail (request);
+                fail (request, ErrorReason::hrtfUnavailable);
                 return;
             }
             hrtf = std::make_shared<const BinauralHrtf> (std::move (*prepared));
@@ -391,14 +417,14 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     heartbeat();
     if (! response.accepted)
     {
-        fail (request);
+        fail (request, ErrorReason::sceneRejected);
         return;
     }
     const auto wetIr = makeWetImpulseResponse (response, spec.numChannels);
     if (! isFinite (wetIr))
     {
         // docs/dsp-design.md 6: never offered.
-        fail (request);
+        fail (request, ErrorReason::impulseResponseNotFinite);
         return;
     }
     times.impulseResponseSeconds = secondsBetween (irStart, Clock::now());
@@ -412,7 +438,7 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     setStage (Stage::waitingForSlot);
     if (! runHook (Stage::waitingForSlot, isStale))
     {
-        fail (request);
+        fail (request, ErrorReason::stageFailed);
         return;
     }
     for (;;)
@@ -434,7 +460,7 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     setStage (Stage::convolverPreparation);
     if (! runHook (Stage::convolverPreparation, isStale))
     {
-        fail (request);
+        fail (request, ErrorReason::stageFailed);
         return;
     }
     slotCount.fetch_add (1);
@@ -466,17 +492,50 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     {
         const std::scoped_lock lock (timingsMutex);
         timings = times;
+        offered = request.settings;
     }
+    currentErrorReason.store (ErrorReason::none);
     completed.store (request.generation);
     currentStatus.store (Status::ready);
+
+    // The display analysis comes after the hand-over, so it never delays the
+    // sound; skipped when a newer request waits (docs/threading-model.md 2).
+    if (! isStale())
+        analyse (request, response, spec, isStale);
     finishIdle();
+}
+
+void SimulationManager::analyse (const Request& request, const ImpulseResponse& response, const AudioSpec& spec,
+                                 const std::function<bool()>& isStale)
+{
+    setStage (Stage::analysis);
+    if (! runHook (Stage::analysis, isStale) || isStale())
+        return;
+
+    try
+    {
+        auto result = std::make_shared<const DisplayAnalysis> (makeDisplayAnalysis (response, request.settings, spec.numChannels, request.generation));
+        heartbeat();
+        {
+            const std::scoped_lock lock (analysisMutex);
+            analysis = std::move (result);
+        }
+        analysesPublished.fetch_add (1);
+    }
+    catch (const std::exception&)
+    {
+        // The IR sounds anyway; the editor keeps the older analysis.
+        heartbeat();
+        analysesFailed.fetch_add (1);
+    }
 }
 
 SimulationManager::TraceOutcome SimulationManager::trace (const SimulationSettings& settings, std::stop_token stop)
 {
+    tracedGroups.store (0);
     auto job = std::make_shared<TraceJob> (settings.scene, makeRayTracingSettings (settings));
     if (! job->tracer.accepted())
-        return TraceOutcome::failed;
+        return TraceOutcome::rejected;
     traceRuns.fetch_add (1);
 
     const auto taskCount = std::min<std::size_t> (pool->threadCount(), RayTracingSettings::groupCount);
@@ -491,6 +550,7 @@ SimulationManager::TraceOutcome SimulationManager::trace (const SimulationSettin
             job->cancelled.store (true);
             return TraceOutcome::failed;
         }
+        tracedGroups.store (job->finishedGroups);
         if (job->finishedGroups == RayTracingSettings::groupCount)
             break;
         if (stop.stop_requested() || cancelRayTracing.load())
@@ -552,6 +612,7 @@ SimulationManager::WaitResult SimulationManager::waitForImpulseResponse()
         {
             // A design error: nothing will complete (condition c).
             jassert (! options.assertOnDesignErrors);
+            currentErrorReason.store (ErrorReason::noRequest);
             currentStatus.store (Status::error);
             return WaitResult::noRequest;
         }
@@ -562,6 +623,7 @@ SimulationManager::WaitResult SimulationManager::waitForImpulseResponse()
             const auto limit = stage == Stage::convolverPreparation ? options.timeouts.convolverPreparation : options.timeouts.stage;
             if (Clock::now() - lastHeartbeat() > limit)
             {
+                currentErrorReason.store (ErrorReason::stalled);
                 currentStatus.store (Status::error);
                 return WaitResult::stalled;
             }

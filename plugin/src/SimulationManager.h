@@ -8,6 +8,7 @@
 // the IR of the latest request. The interface has no JUCE types.
 
 #include "ConvolutionEngine.h"
+#include "DisplayAnalysis.h"
 #include "RayTracingPool.h"
 #include "SimulationSettings.h"
 
@@ -43,7 +44,9 @@ public:
         impulseResponse,
         // Waiting until fewer than maxExistingSlots slots exist.
         waitingForSlot,
-        convolverPreparation
+        convolverPreparation,
+        // The display analysis, after the slot has been offered (Step 7).
+        analysis
     };
 
     enum class Status : int
@@ -51,6 +54,28 @@ public:
         computing,
         ready,
         error
+    };
+
+    // Why the status is error (shown by the editor, docs/gui-design.md 6).
+    enum class ErrorReason : int
+    {
+        none,
+        // The scene breaks the position constraints (acoustic-model.md 1.1);
+        // the editor keeps them, so this is a design error.
+        sceneRejected,
+        rayTracingFailed,
+        hrtfUnavailable,
+        // NaN or Inf in the IR (docs/dsp-design.md 6).
+        impulseResponseNotFinite,
+        outOfMemory,
+        // Another exception on the management thread.
+        unexpectedError,
+        // A stage hook made the stage fail (tests).
+        stageFailed,
+        // The offline wait: the heartbeat stopped (condition d) or nothing
+        // was being computed (condition c).
+        stalled,
+        noRequest
     };
 
     enum class WaitResult
@@ -169,6 +194,13 @@ public:
 
     [[nodiscard]] Stage stage() const noexcept { return currentStage.load(); }
     [[nodiscard]] Status status() const noexcept { return currentStatus.load(); }
+    [[nodiscard]] ErrorReason errorReason() const noexcept { return currentErrorReason.load(); }
+    // The share of the ray groups traced by the running ray tracing (0 to
+    // 1); 1 when the cached result is used.
+    [[nodiscard]] double rayTracingProgress() const noexcept
+    {
+        return static_cast<double> (tracedGroups.load()) / static_cast<double> (RayTracingSettings::groupCount);
+    }
     [[nodiscard]] std::uint64_t latestRequestedGeneration() const noexcept { return latestRequested.load(); }
     [[nodiscard]] std::uint64_t completedGeneration() const noexcept { return completed.load(); }
     [[nodiscard]] std::uint64_t failedGeneration() const noexcept { return failed.load(); }
@@ -177,6 +209,19 @@ public:
     [[nodiscard]] int rayTracingCount() const noexcept { return traceRuns.load(); }
     [[nodiscard]] std::chrono::steady_clock::time_point lastHeartbeat() const noexcept;
     [[nodiscard]] Timings lastTimings() const;
+    // The settings of the last slot offered (empty before the first).
+    [[nodiscard]] std::optional<SimulationSettings> offeredSettings() const;
+
+    // ---- The display analysis (the message thread) ----
+
+    // The analysis of the last IR that was analysed, or null. An analysis is
+    // skipped when a newer request is waiting, so it can be older than the
+    // IR that sounds; its generation tells which IR it belongs to.
+    [[nodiscard]] std::shared_ptr<const DisplayAnalysis> latestAnalysis() const;
+    // Counts the analyses published, for cheap polling.
+    [[nodiscard]] std::uint64_t analysisCount() const noexcept { return analysesPublished.load(); }
+    // Analyses that threw (for example out of memory). The IR still sounds.
+    [[nodiscard]] int failedAnalysisCount() const noexcept { return analysesFailed.load(); }
 
 private:
     struct Request
@@ -205,6 +250,8 @@ private:
     {
         done,
         cancelled,
+        // The scene breaks the position constraints.
+        rejected,
         failed
     };
 
@@ -213,7 +260,8 @@ private:
     void process (const Request& request, std::stop_token stop);
     TraceOutcome trace (const SimulationSettings& settings, std::stop_token stop);
     bool runHook (Stage stage, const std::function<bool()>& shouldStop);
-    void fail (const Request& request);
+    void fail (const Request& request, ErrorReason reason);
+    void analyse (const Request& request, const ImpulseResponse& response, const AudioSpec& spec, const std::function<bool()>& isStale);
     void finishIdle() noexcept;
     void setStage (Stage stage) noexcept;
     void heartbeat() noexcept;
@@ -242,6 +290,10 @@ private:
     std::atomic<std::uint64_t> handled { 0 };
     std::atomic<Stage> currentStage { Stage::idle };
     std::atomic<Status> currentStatus { Status::computing };
+    std::atomic<ErrorReason> currentErrorReason { ErrorReason::none };
+    std::atomic<std::size_t> tracedGroups { 0 };
+    std::atomic<std::uint64_t> analysesPublished { 0 };
+    std::atomic<int> analysesFailed { 0 };
     std::atomic<std::int64_t> heartbeatNanoseconds { 0 };
     std::atomic<bool> cancelRayTracing { false };
     std::atomic<bool> shuttingDown { false };
@@ -252,6 +304,12 @@ private:
 
     mutable std::mutex timingsMutex;
     Timings timings;
+    std::optional<SimulationSettings> offered;
+
+    // The display analysis (docs/threading-model.md 4: a shared_ptr to a
+    // const result, swapped under a mutex; the audio thread never touches it).
+    mutable std::mutex analysisMutex;
+    std::shared_ptr<const DisplayAnalysis> analysis;
 
     // The management thread's own state.
     std::optional<TracedResult> traced;

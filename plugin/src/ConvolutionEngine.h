@@ -160,6 +160,11 @@ public:
     // still ringing out (it is taken once that slot has faded out).
     [[nodiscard]] bool offerWaitsForRoom() const noexcept { return waitsForRoom; }
     [[nodiscard]] int runningSlotCount() const noexcept;
+    // For the status display (any thread): true while a switch runs (the
+    // offer waits for a ringing slot to fade out, a slot fades out, or the
+    // input cross-fade runs), as of the end of the last process or
+    // adoptOffer. A slot that only rings out does not count.
+    [[nodiscard]] bool isSwitching() const noexcept { return switching.load (std::memory_order_relaxed); }
     // True when a slot is running (the Wet output can sound).
     [[nodiscard]] bool hasRunningSlot() const noexcept { return runningSlotCount() > 0; }
 
@@ -204,6 +209,7 @@ private:
     bool retire (ConvolutionSlot* slot) noexcept;
     void flushPendingReturns() noexcept;
     void startFadeOut (Running& running) noexcept;
+    void updateSwitchingState() noexcept;
     void processPiece (const float* const* input, float* const* output, int offset, int numSamples) noexcept;
 
     std::atomic<ConvolutionSlot*> offered { nullptr };
@@ -213,6 +219,7 @@ private:
     std::array<Running, maxRunningSlots> running {};
     std::array<ConvolutionSlot*, pendingReturnCapacity> pendingReturns {};
     std::atomic<std::uint64_t> adopted { 0 };
+    std::atomic<bool> switching { false };
     bool waitsForRoom = false;
     bool levelsSet = false;
     double sampleRate = 48000.0;

@@ -82,7 +82,9 @@ if(SPATIAL_BUILD_PLUGIN)
         PRODUCT_NAME "Spatial Plugin Tests")
     target_sources(spatial_plugin_tests PRIVATE
         plugin/TestMain.cpp
+        plugin/AnalysisDisplayTests.cpp
         plugin/ConvolutionEngineTests.cpp
+        plugin/EditorBehaviourTests.cpp
         plugin/JuceConvolutionTests.cpp
         plugin/PluginProcessorTests.cpp
         plugin/PluginEditorTests.cpp
