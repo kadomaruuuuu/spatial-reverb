@@ -1,8 +1,14 @@
-// Measurements of the plug-in's audio processing (docs/performance.md 11).
-// Not run by ctest. Run by hand in the release preset, for example:
+// Measurements of the plug-in's audio processing (docs/performance.md 11)
+// and of its editor (12). Not run by ctest. Run by hand in the release
+// preset, for example:
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][convolution]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][processor]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][analysis]"
 
+#include "AnalysisPanel.h"
+#include "DisplayAnalysis.h"
+#include "EditorTheme.h"
+#include "PluginEditor.h"
 #include "PluginProcessor.h"
 
 #include <spatial/AcousticMaterial.h>
@@ -22,6 +28,7 @@
 #include <memory>
 #include <numbers>
 #include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -225,10 +232,13 @@ bool waitForOffer (SimulationManager& simulation, std::chrono::seconds limit = s
 // Room 03 with another IR length. Its reverb ends at about 1.2 s (the IR is
 // exactly 0 after that, and the slot leaves those zeros out), so a longer
 // IR length does not make its convolution longer.
+// The headphone playback, as in the Step 6 measurements (the plug-in's
+// default was the headphones then; it is the speakers since Step 7).
 SimulationSettings room03 (double irLengthSeconds)
 {
     auto settings = spatial::plugin::defaultSimulationSettings();
     settings.irLengthSeconds = irLengthSeconds;
+    settings.playback = spatial::PlaybackMode::headphones;
     return settings;
 }
 
@@ -248,6 +258,7 @@ SimulationSettings concreteHall (double irLengthSeconds)
     const auto towards = settings.scene.source.positionM - settings.scene.listener.positionM;
     settings.scene.listener.orientation.yawDegrees = std::atan2 (-towards.x, towards.y) * 180.0 / std::numbers::pi;
     settings.irLengthSeconds = irLengthSeconds;
+    settings.playback = spatial::PlaybackMode::headphones;
     return settings;
 }
 
@@ -496,4 +507,132 @@ TEST_CASE ("Threads and idle load by instance count", "[report][processor]")
         std::cout << count << ' ' << before << ' ' << steady << ' ' << std::fixed << std::setprecision (2) << idleCpu << ' ' << most << ' '
                   << switches << std::endl;
     }
+}
+
+// ---- The editor (docs/performance.md 12) ----
+
+namespace
+{
+// The bytes the vectors of an analysis for the editor hold.
+double analysisBytes (const spatial::plugin::DisplayAnalysis& analysis)
+{
+    double bytes = sizeof (analysis);
+    for (const auto* parts : { &analysis.early, &analysis.late })
+        for (const auto& envelope : *parts)
+            bytes += static_cast<double> ((envelope.minimum.capacity() + envelope.maximum.capacity()) * sizeof (float));
+    for (const auto& edc : analysis.acoustic.decay.edcDb)
+        bytes += static_cast<double> (edc.capacity() * sizeof (float));
+    bytes += static_cast<double> ((analysis.acoustic.thirdOctaveFrequenciesHz.capacity() + analysis.acoustic.thirdOctaveLevelsDb.capacity())
+                                  * sizeof (double));
+    return bytes;
+}
+
+// The samples an IR holds (direct sound, early part and late part, each as
+// mono, left and right): what the manager keeps when an analysis is skipped
+// (docs/threading-model.md 2).
+double impulseResponseBytes (const spatial::ImpulseResponse& response)
+{
+    double bytes = sizeof (response);
+    for (const auto* parts : { &response.direct, &response.early, &response.late })
+        for (const auto& channel : *parts)
+            bytes += static_cast<double> (channel.capacity() * sizeof (float));
+    return bytes;
+}
+
+double medianOf (std::vector<double> values)
+{
+    std::sort (values.begin(), values.end());
+    return values[values.size() / 2];
+}
+} // namespace
+
+// The analysis the management thread makes after each hand-over
+// (makeDisplayAnalysis: the core analysis of the mono IR, the waveform
+// envelopes, Sabine and Eyring), for room 03 (2 s) and the concrete hall
+// (10 s), the plug-in's default playback (speakers), stereo output: its time
+// (the median of 5) and the memory it keeps, and the memory of the IR it is
+// made from. Then the time to paint the
+// analysis panel and the whole editor with the 10 s, 96 kHz analysis: 20
+// paints into an image, one thread; the first paint, then the median and
+// the maximum of the other 19.
+TEST_CASE ("Editor analysis and paint", "[report][analysis]")
+{
+    juce::ScopedJuceInitialiser_GUI juce;
+    std::cout << "rate_hz ir_s analysis_ms analysis_kib ir_kib\n";
+    std::shared_ptr<const spatial::plugin::DisplayAnalysis> longest;
+    for (const auto& [sampleRateHz, irSeconds] : { std::pair { 48000.0, 2.0 }, std::pair { 48000.0, 10.0 }, std::pair { 96000.0, 10.0 } })
+    {
+        auto settings = roomForLength (irSeconds);
+        settings.playback = spatial::PlaybackMode::speakers;
+        spatial::ImpulseResponseSettings irSettings;
+        irSettings.sampleRateHz = sampleRateHz;
+        irSettings.playback = settings.playback;
+        const auto response = spatial::simulateImpulseResponse (settings.scene, spatial::plugin::makeRayTracingSettings (settings), irSettings);
+        REQUIRE (response.accepted);
+
+        std::vector<double> times;
+        std::shared_ptr<const spatial::plugin::DisplayAnalysis> analysis;
+        for (int run = 0; run < 5; ++run)
+        {
+            analysis = std::make_shared<const spatial::plugin::DisplayAnalysis> (spatial::plugin::makeDisplayAnalysis (response, settings, 2, 1));
+            times.push_back (analysis->analysisSeconds * 1000.0);
+        }
+        std::cout << std::fixed << std::setprecision (1) << sampleRateHz << ' ' << irSeconds << ' ' << medianOf (times) << ' '
+                  << analysisBytes (*analysis) / 1024.0 << ' ' << impulseResponseBytes (response) / 1024.0 << std::endl;
+        longest = analysis;
+    }
+
+    const auto paintTimes = [] (juce::Component& component) {
+        std::vector<double> times;
+        for (int run = 0; run < 20; ++run)
+        {
+            const auto start = Clock::now();
+            const auto image = component.createComponentSnapshot (component.getLocalBounds(), true, 1.0f);
+            times.push_back (std::chrono::duration<double, std::milli> (Clock::now() - start).count());
+            REQUIRE (image.isValid());
+        }
+        return times;
+    };
+
+    using View = spatial::plugin::AnalysisPanel::View;
+    const std::vector<std::pair<View, const char*>> views { { View::waveform, "waveform" }, { View::edc, "edc" }, { View::spectrum, "spectrum" } };
+    std::cout << "painted view first_ms median_ms max_ms\n";
+    const auto print = [] (const std::string& name, const std::vector<double>& times) {
+        const std::vector<double> rest (times.begin() + 1, times.end());
+        std::cout << std::fixed << std::setprecision (2) << name << ' ' << times.front() << ' ' << medianOf (rest) << ' '
+                  << *std::max_element (rest.begin(), rest.end()) << std::endl;
+    };
+
+    SpatialReverbProcessor processor;
+    {
+        spatial::plugin::AnalysisPanel panel (processor);
+        spatial::plugin::EditorLookAndFeel lookAndFeel;
+        panel.setLookAndFeel (&lookAndFeel);
+        // The analysis panel at the default size of the editor.
+        panel.setSize (450, 544);
+        panel.showAnalysis (longest);
+        for (const auto& [view, name] : views)
+        {
+            panel.setView (view);
+            if (view == View::edc)
+                panel.setEdcBand (std::nullopt);
+            print (std::string ("panel ") + name, paintTimes (panel));
+        }
+        panel.setView (View::waveform);
+        panel.setWaveformScale (spatial::plugin::WaveformScale::decibels);
+        print ("panel waveform_db", paintTimes (panel));
+        panel.setLookAndFeel (nullptr);
+    }
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditorAndMakeActive());
+    auto& view = dynamic_cast<spatial::plugin::SpatialReverbEditor&> (*editor);
+    for (const auto& [width, height] : { std::pair { 1200, 760 }, std::pair { 960, 620 } })
+    {
+        view.setSize (width, height);
+        view.analysis().showAnalysis (longest);
+        view.analysis().setView (View::waveform);
+        print ("editor " + std::to_string (width) + 'x' + std::to_string (height), paintTimes (view));
+    }
+    processor.editorBeingDeleted (editor.get());
+    editor.reset();
 }

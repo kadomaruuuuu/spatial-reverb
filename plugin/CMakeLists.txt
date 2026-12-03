@@ -5,13 +5,26 @@
 add_library(spatial_plugin_code INTERFACE)
 
 target_sources(spatial_plugin_code INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/AnalysisGeometry.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/AnalysisPanel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ConvolutionEngine.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/DisplayAnalysis.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorTheme.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/HeaderBar.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ParameterStrip.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/PluginEditor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/PluginProcessor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RayTracingPool.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SimulationManager.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SimulationSettings.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SpacePanel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/StatusDescription.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WetProcessor.cpp")
+
+# The editor's texts are UTF-8 in the sources (EditorTheme.h ui()).
+if(MSVC)
+    target_compile_options(spatial_plugin_code INTERFACE /utf-8)
+endif()
 
 target_include_directories(spatial_plugin_code INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")

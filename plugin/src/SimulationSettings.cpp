@@ -10,12 +10,31 @@
 namespace spatial::plugin
 {
 
+QualityPreset effectiveRayCounts (const SimulationSettings& settings) noexcept
+{
+    auto counts = qualityPreset (settings.quality);
+    if (settings.customRayCount)
+        counts.rayCount = *settings.customRayCount;
+    if (settings.customMaxReflections)
+        counts.maxReflections = *settings.customMaxReflections;
+    return counts;
+}
+
+bool hasCustomQuality (const SimulationSettings& settings) noexcept
+{
+    const auto preset = qualityPreset (settings.quality);
+    const auto counts = effectiveRayCounts (settings);
+    return counts.rayCount != preset.rayCount || counts.maxReflections != preset.maxReflections;
+}
+
 RayTracingSettings makeRayTracingSettings (const SimulationSettings& settings)
 {
     RayTracingSettings result;
-    const auto preset = qualityPreset (settings.quality);
-    result.rayCount = preset.rayCount;
-    result.maxReflections = preset.maxReflections;
+    const auto counts = effectiveRayCounts (settings);
+    result.rayCount = counts.rayCount;
+    result.maxReflections = counts.maxReflections;
+    result.receiverRadiusM = settings.receiverRadiusM;
+    result.energyThreshold = settings.energyThreshold;
     result.imageSourceOrder = settings.imageSourceOrder;
     result.stereoSeparation = settings.stereoSeparation;
     result.seed = settings.seed;
@@ -67,7 +86,10 @@ bool sameRayTracingInputs (const SimulationSettings& a, const SimulationSettings
         && sameValue (sceneA.listener.orientation.pitchDegrees, sceneB.listener.orientation.pitchDegrees)
         && sameValue (sceneA.medium.temperatureC(), sceneB.medium.temperatureC())
         && sameValue (sceneA.medium.relativeHumidityPercent(), sceneB.medium.relativeHumidityPercent())
-        && a.quality == b.quality
+        && effectiveRayCounts (a).rayCount == effectiveRayCounts (b).rayCount
+        && effectiveRayCounts (a).maxReflections == effectiveRayCounts (b).maxReflections
+        && sameValue (a.receiverRadiusM, b.receiverRadiusM)
+        && sameValue (a.energyThreshold, b.energyThreshold)
         && sameValue (a.irLengthSeconds, b.irLengthSeconds)
         && a.seed == b.seed
         && a.imageSourceOrder == b.imageSourceOrder
@@ -109,7 +131,7 @@ SimulationSettings defaultSimulationSettings()
 
     settings.quality = SimulationQuality::normal;
     settings.irLengthSeconds = 2.0;
-    settings.playback = PlaybackMode::headphones;
+    settings.playback = PlaybackMode::speakers;
     return settings;
 }
 

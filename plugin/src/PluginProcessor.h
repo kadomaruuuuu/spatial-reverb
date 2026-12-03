@@ -6,7 +6,9 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 
 namespace spatial::plugin
@@ -28,9 +30,9 @@ inline constexpr const char* bypass = "bypass";
 inline constexpr const char* wetSolo = "wet_solo";
 } // namespace parameterIds
 
-// Step 6: the reverb with the 11 DSP parameters. The space is fixed to room
-// 03 of the listening set (defaultSimulationSettings) until the space
-// editor and the presets (Steps 7 to 9).
+// The reverb with the 11 DSP parameters (Step 6) and the space the editor
+// edits (Step 7). The space starts as room 03 of the listening set
+// (defaultSimulationSettings); it is not saved with the state until Step 9.
 //
 // Supported bus layouts (docs/dsp-design.md section 2):
 //   mono in -> mono out, mono in -> stereo out, stereo in -> stereo out.
@@ -81,12 +83,42 @@ public:
     SimulationManager& simulation() noexcept { return simulationManager; }
     WetProcessor& wetProcessor() noexcept { return wet; }
 
-    // The last offline wait's result (for tests and the log).
+    // The last offline wait's result (for tests and the status display).
     [[nodiscard]] std::optional<SimulationManager::WaitResult> lastWaitResult() const noexcept;
+    // True while the Wet is silent after a failed offline wait (any thread).
+    [[nodiscard]] bool isWetMutedAfterFailedWait() const noexcept { return wetMutedForDisplay.load (std::memory_order_relaxed); }
+
+    // ---- The space (the message thread, docs/threading-model.md 2) ----
+
+    // The delay from the last edit of the space panel to its request.
+    static constexpr int spaceRequestDelayMilliseconds = 250;
+
+    // The settings the editor shows: the last ones edited, requested or not.
+    [[nodiscard]] const SimulationSettings& spaceSettings() const noexcept { return space; }
+    // An edit of the space or detail panel: kept at once, requested
+    // spaceRequestDelayMilliseconds after the last edit, with the chosen
+    // quality. The positions are put inside the constraints first
+    // (acoustic-model.md 1.1).
+    void editSpaceSettings (const SimulationSettings& settings);
+    // A choice in the header (quality, playback mode): requested at once,
+    // together with an edit that is still waiting.
+    void setSpaceSettingsNow (const SimulationSettings& settings);
+    // Requests a waiting edit now.
+    void flushSpaceSettings();
+    // True while an edit waits for its request (any thread).
+    [[nodiscard]] bool hasPendingSpaceRequest() const noexcept { return spaceEditWaiting.load(); }
 
 private:
     [[nodiscard]] WetParameters readParameters() const noexcept;
     void handleWaitResult (SimulationManager::WaitResult result) noexcept;
+
+    // Requests `space` (the message thread).
+    void requestSpace();
+    // Requests an edit that is still waiting, from the thread of an offline
+    // render (prepareToPlay or processBlock), so the render uses the
+    // settings the editor shows (docs/threading-model.md 5). Takes a lock and
+    // copies the settings: never in real time.
+    void requestWaitingEditForOfflineRender();
 
     juce::AudioProcessorValueTreeState parameters;
 
@@ -117,6 +149,30 @@ private:
     // this generation is the adopted one (docs/threading-model.md 5).
     std::optional<std::uint64_t> wetMutedWhileAdopted;
     std::atomic<int> lastWait { -1 };
+    std::atomic<bool> wetMutedForDisplay { false };
+
+    // The space (message thread). The timer is declared after the manager,
+    // so it stops before the manager does.
+    class RequestTimer final : public juce::Timer
+    {
+    public:
+        explicit RequestTimer (SpatialReverbProcessor& ownerIn) : owner (ownerIn) {}
+        ~RequestTimer() override { stopTimer(); }
+        void timerCallback() override;
+
+    private:
+        SpatialReverbProcessor& owner;
+    };
+
+    SimulationSettings space = defaultSimulationSettings();
+    std::chrono::steady_clock::time_point lastSpaceEdit {};
+    // The edit waiting for its request, for an offline render on another
+    // thread. Every request of the space is sent under this lock, so requests
+    // from the two threads keep their order.
+    std::mutex spaceRequestMutex;
+    std::optional<SimulationSettings> waitingEdit;
+    std::atomic<bool> spaceEditWaiting { false };
+    RequestTimer requestTimer { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpatialReverbProcessor)
 };

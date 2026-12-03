@@ -17,11 +17,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -467,4 +469,259 @@ TEST_CASE ("The ray tracing pool has (cores - 2) threads, at least 1 and at most
     const auto b = RayTracingPool::shared();
     CHECK (a == b);
     CHECK (a->threadCount() == count);
+}
+
+// ---- Step 7: the analysis for the editor, the error reasons, the progress ----
+
+TEST_CASE ("Simulation manager: the analysis of the offered IR is published after the hand-over", "[plugin][simulation][analysis]")
+{
+    Setup setup;
+    auto& manager = setup.manager;
+    CHECK (manager.latestAnalysis() == nullptr);
+    CHECK_FALSE (manager.offeredSettings().has_value());
+
+    const auto settings = quickSettings();
+    manager.setSettings (settings);
+    manager.setAudioSpec (spec48k);
+    REQUIRE (manager.waitForImpulseResponse() == WaitResult::ready);
+    REQUIRE (eventually ([&] { return manager.analysisCount() == 1 && manager.stage() == Stage::idle; }));
+
+    const auto analysis = manager.latestAnalysis();
+    REQUIRE (analysis != nullptr);
+    CHECK (analysis->generation == manager.completedGeneration());
+    CHECK (spatial::plugin::sameImpulseResponseInputs (analysis->settings, settings));
+    CHECK (analysis->sampleRateHz > 47999.0);
+    CHECK (analysis->sampleRateHz < 48001.0);
+    CHECK (analysis->numChannels == 2);
+    CHECK (analysis->early.size() == 2);
+    CHECK (analysis->late.size() == 2);
+    CHECK (analysis->lengthSamples > 0);
+    CHECK (analysis->early[0].columnCount() == spatial::plugin::displayColumnCount);
+    CHECK (analysis->rayCounts.rayCount == spatial::qualityPreset (spatial::SimulationQuality::draft).rayCount);
+    CHECK (analysis->analysisSeconds > 0.0);
+    // The 1/3-octave spectrum and the EDC of every band are there.
+    CHECK_FALSE (analysis->acoustic.thirdOctaveLevelsDb.empty());
+    for (const auto& edc : analysis->acoustic.decay.edcDb)
+        CHECK_FALSE (edc.empty());
+
+    const auto offered = manager.offeredSettings();
+    REQUIRE (offered.has_value());
+    CHECK (spatial::plugin::sameImpulseResponseInputs (*offered, settings));
+    CHECK (manager.offeredGeneration() == analysis->generation);
+    CHECK (manager.rayTracingProgress() >= 1.0);
+    CHECK (manager.errorReason() == SimulationManager::ErrorReason::none);
+    CHECK (manager.failedAnalysisCount() == 0);
+
+    // A request with the same content offers nothing and keeps the analysis.
+    manager.setSettings (settings);
+    REQUIRE (manager.waitForImpulseResponse() == WaitResult::ready);
+    REQUIRE (eventually ([&] { return manager.stage() == Stage::idle; }));
+    CHECK (manager.analysisCount() == 1);
+    CHECK (manager.latestAnalysis() == analysis);
+}
+
+TEST_CASE ("Simulation manager: the analysis is skipped when a newer request waits, and a failed one keeps the older analysis", "[plugin][simulation][analysis]")
+{
+    SECTION ("a newer request")
+    {
+        std::atomic<SimulationManager*> manager { nullptr };
+        std::atomic<int> analysisStages { 0 };
+        Setup setup ([&] (Stage stage, const SimulationManager::StageContext&) {
+            // The first analysis stage asks for another room, so the
+            // analysis of the first IR is stale before it starts.
+            if (stage == Stage::analysis && analysisStages.fetch_add (1) == 0)
+                manager.load()->setSettings (otherRoom());
+            return true;
+        });
+        manager = &setup.manager;
+        setup.manager.setSettings (quickSettings());
+        setup.manager.setAudioSpec (spec48k);
+        REQUIRE (eventually ([&] { return setup.manager.analysisCount() == 1 && setup.manager.stage() == Stage::idle; }));
+        const auto analysis = setup.manager.latestAnalysis();
+        REQUIRE (analysis != nullptr);
+        // Only the newer room's analysis was published.
+        CHECK (spatial::plugin::sameImpulseResponseInputs (analysis->settings, otherRoom()));
+        CHECK (analysis->generation == setup.manager.latestRequestedGeneration());
+        CHECK (analysisStages.load() == 2);
+    }
+    SECTION ("a failing analysis")
+    {
+        std::atomic<bool> failAnalysis { false };
+        Setup setup ([&] (Stage stage, const SimulationManager::StageContext&) { return ! (stage == Stage::analysis && failAnalysis.load()); });
+        setup.manager.setSettings (quickSettings());
+        setup.manager.setAudioSpec (spec48k);
+        REQUIRE (eventually ([&] { return setup.manager.analysisCount() == 1 && setup.manager.stage() == Stage::idle; }));
+        const auto first = setup.manager.latestAnalysis();
+
+        failAnalysis = true;
+        setup.manager.setSettings (otherRoom());
+        REQUIRE (setup.manager.waitForImpulseResponse() == WaitResult::ready);
+        REQUIRE (eventually ([&] { return setup.manager.stage() == Stage::idle; }));
+        // The IR plays; the editor keeps the older analysis.
+        CHECK (setup.manager.status() == SimulationManager::Status::ready);
+        CHECK (setup.manager.analysisCount() == 1);
+        CHECK (setup.manager.latestAnalysis() == first);
+        const auto offered = setup.manager.offeredSettings();
+        REQUIRE (offered.has_value());
+        CHECK (spatial::plugin::sameImpulseResponseInputs (*offered, otherRoom()));
+    }
+}
+
+TEST_CASE ("Simulation manager: an analysis skipped for a request with the same IR is made for that request", "[plugin][simulation][analysis]")
+{
+    std::atomic<SimulationManager*> manager { nullptr };
+    std::atomic<int> analysisStages { 0 };
+    Setup setup ([&] (Stage stage, const SimulationManager::StageContext&) {
+        // The first analysis stage asks for the same settings again (an edit
+        // and its undo, say), so the first analysis is skipped.
+        if (stage == Stage::analysis && analysisStages.fetch_add (1) == 0)
+            manager.load()->setSettings (quickSettings());
+        return true;
+    });
+    manager = &setup.manager;
+    setup.manager.setSettings (quickSettings());
+    setup.manager.setAudioSpec (spec48k);
+    REQUIRE (eventually ([&] {
+        return setup.manager.completedGeneration() == setup.manager.latestRequestedGeneration() && setup.manager.stage() == Stage::idle
+            && analysisStages.load() >= 2;
+    }));
+
+    // One slot, and its analysis, though the first IR's analysis was skipped
+    // and the second request made no IR.
+    CHECK (setup.manager.builtSlotCount() == 1);
+    CHECK (setup.manager.analysisCount() == 1);
+    const auto analysis = setup.manager.latestAnalysis();
+    REQUIRE (analysis != nullptr);
+    CHECK (analysis->generation == setup.manager.offeredGeneration());
+    CHECK (setup.manager.offeredGeneration() < setup.manager.latestRequestedGeneration());
+    CHECK (spatial::plugin::sameImpulseResponseInputs (analysis->settings, quickSettings()));
+
+    // A third request with the same IR keeps that analysis.
+    setup.manager.setSettings (quickSettings());
+    REQUIRE (eventually ([&] { return setup.manager.completedGeneration() == setup.manager.latestRequestedGeneration() && setup.manager.stage() == Stage::idle; }));
+    CHECK (setup.manager.analysisCount() == 1);
+    CHECK (setup.manager.latestAnalysis() == analysis);
+}
+
+TEST_CASE ("Simulation manager: errors carry their reason, and a later success clears it", "[plugin][simulation]")
+{
+    using Reason = SimulationManager::ErrorReason;
+    SECTION ("a stage that fails")
+    {
+        std::atomic<bool> fail { true };
+        Setup setup ([&] (Stage stage, const SimulationManager::StageContext&) { return ! (stage == Stage::impulseResponse && fail.load()); });
+        setup.manager.setSettings (quickSettings());
+        setup.manager.setAudioSpec (spec48k);
+        REQUIRE (setup.manager.waitForImpulseResponse() == WaitResult::failed);
+        CHECK (setup.manager.status() == SimulationManager::Status::error);
+        CHECK (setup.manager.errorReason() == Reason::stageFailed);
+
+        fail = false;
+        setup.manager.setSettings (otherRoom());
+        REQUIRE (setup.manager.waitForImpulseResponse() == WaitResult::ready);
+        CHECK (setup.manager.errorReason() == Reason::none);
+    }
+    SECTION ("a scene that breaks the position constraints")
+    {
+        Setup setup;
+        auto settings = quickSettings();
+        // The listener on the source: not allowed (acoustic-model.md 1.1),
+        // and the manager does not move it.
+        settings.scene.listener.positionM = settings.scene.source.positionM;
+        setup.manager.setSettings (settings);
+        setup.manager.setAudioSpec (spec48k);
+        REQUIRE (setup.manager.waitForImpulseResponse() == WaitResult::failed);
+        CHECK (setup.manager.errorReason() == Reason::sceneRejected);
+    }
+    SECTION ("waiting without a request")
+    {
+        Setup setup;
+        CHECK (setup.manager.waitForImpulseResponse() == WaitResult::noRequest);
+        CHECK (setup.manager.errorReason() == Reason::noRequest);
+    }
+    SECTION ("a stalled stage")
+    {
+        Setup setup (hang (Stage::impulseResponse), Limits::short_);
+        setup.manager.setSettings (quickSettings());
+        setup.manager.setAudioSpec (spec48k);
+        CHECK (setup.manager.waitForImpulseResponse() == WaitResult::stalled);
+        CHECK (setup.manager.errorReason() == Reason::stalled);
+    }
+}
+
+TEST_CASE ("Simulation manager: the ray tracing progress goes from 0 to 1", "[plugin][simulation]")
+{
+    std::vector<double> seen;
+    std::mutex seenMutex;
+    std::atomic<SimulationManager*> manager { nullptr };
+    // The hook of the ray tracing stage runs before the tracing starts.
+    Setup setup ([&] (Stage stage, const SimulationManager::StageContext&) {
+        if (stage == Stage::impulseResponse)
+        {
+            const std::scoped_lock lock (seenMutex);
+            seen.push_back (manager.load()->rayTracingProgress());
+        }
+        return true;
+    });
+    manager = &setup.manager;
+    setup.manager.setSettings (quickSettings());
+    setup.manager.setAudioSpec (spec48k);
+
+    std::vector<double> during;
+    while (setup.manager.completedGeneration() < setup.manager.latestRequestedGeneration() || setup.manager.latestRequestedGeneration() == 0)
+    {
+        const auto progress = setup.manager.rayTracingProgress();
+        CHECK (progress >= 0.0);
+        CHECK (progress <= 1.0);
+        during.push_back (progress);
+        std::this_thread::sleep_for (1ms);
+    }
+    CHECK (std::is_sorted (during.begin(), during.end()));
+    const std::scoped_lock lock (seenMutex);
+    REQUIRE_FALSE (seen.empty());
+    // After the ray tracing, the progress is complete.
+    CHECK (seen.front() >= 1.0);
+}
+
+// Run in the tsan build: the editor reads the analysis on the message thread
+// while the management thread replaces it.
+TEST_CASE ("Simulation manager: reading the analysis while the manager replaces it is safe", "[plugin][simulation][analysis]")
+{
+    Setup setup;
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+
+    std::atomic<bool> done { false };
+    std::atomic<std::size_t> reads { 0 };
+    std::atomic<float> sink { 0.0f };
+    std::thread reader ([&] {
+        while (! done.load())
+        {
+            if (const auto analysis = manager.latestAnalysis())
+            {
+                // Touch the data the editor draws.
+                auto sum = 0.0f;
+                for (const auto& envelope : analysis->late)
+                    for (const auto value : envelope.maximum)
+                        sum += value;
+                for (const auto& edc : analysis->acoustic.decay.edcDb)
+                    if (! edc.empty())
+                        sum += edc.back();
+                sink.store (sum, std::memory_order_relaxed);
+                reads.fetch_add (1u);
+            }
+            std::this_thread::yield();
+        }
+    });
+
+    for (auto round = 0; round < 4; ++round)
+    {
+        const auto before = manager.analysisCount();
+        manager.setSettings (round % 2 == 0 ? quickSettings() : otherRoom());
+        REQUIRE (eventually ([&] { return manager.analysisCount() > before; }));
+    }
+    done = true;
+    reader.join();
+    CHECK (reads.load() > 0u);
+    CHECK (manager.analysisCount() == 4);
 }

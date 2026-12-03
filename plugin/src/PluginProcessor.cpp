@@ -70,9 +70,77 @@ SpatialReverbProcessor::SpatialReverbProcessor (SimulationManager::Options simul
 
     // Stage 1 of the offline wait (docs/threading-model.md 5): the ray
     // tracing starts before the sample rate is known.
-    const auto settings = defaultSimulationSettings();
-    irLengthSeconds.store (settings.irLengthSeconds);
-    simulationManager.setSettings (settings);
+    requestSpace();
+}
+
+void SpatialReverbProcessor::requestSpace()
+{
+    requestTimer.stopTimer();
+    const std::scoped_lock lock (spaceRequestMutex);
+    waitingEdit.reset();
+    spaceEditWaiting.store (false);
+    irLengthSeconds.store (space.irLengthSeconds);
+    simulationManager.setSettings (space);
+}
+
+void SpatialReverbProcessor::requestWaitingEditForOfflineRender()
+{
+    if (! spaceEditWaiting.load())
+        return;
+    const std::scoped_lock lock (spaceRequestMutex);
+    if (waitingEdit)
+    {
+        irLengthSeconds.store (waitingEdit->irLengthSeconds);
+        simulationManager.setSettings (*waitingEdit);
+        waitingEdit.reset();
+    }
+    spaceEditWaiting.store (false);
+}
+
+void SpatialReverbProcessor::RequestTimer::timerCallback()
+{
+    // JUCE's timer can call back early: its thread counts down from its own
+    // last wake-up, so when that thread runs late, the time before
+    // startTimer counts too. The request waits for the full delay after the
+    // last edit.
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::steady_clock::now() - owner.lastSpaceEdit);
+    const auto rest = spaceRequestDelayMilliseconds - static_cast<int> (waited.count());
+    if (rest > 0)
+    {
+        startTimer (rest);
+        return;
+    }
+    stopTimer();
+    // An offline render may have requested the edit already.
+    if (owner.spaceEditWaiting.load())
+        owner.requestSpace();
+}
+
+void SpatialReverbProcessor::editSpaceSettings (const SimulationSettings& settings)
+{
+    space = settings;
+    space.scene = applyPositionConstraints (space.scene);
+    {
+        const std::scoped_lock lock (spaceRequestMutex);
+        waitingEdit = space;
+        spaceEditWaiting.store (true);
+    }
+    // Restarted by every edit: one request after the last edit.
+    lastSpaceEdit = std::chrono::steady_clock::now();
+    requestTimer.startTimer (spaceRequestDelayMilliseconds);
+}
+
+void SpatialReverbProcessor::setSpaceSettingsNow (const SimulationSettings& settings)
+{
+    space = settings;
+    space.scene = applyPositionConstraints (space.scene);
+    requestSpace();
+}
+
+void SpatialReverbProcessor::flushSpaceSettings()
+{
+    if (spaceEditWaiting.load())
+        requestSpace();
 }
 
 SpatialReverbProcessor::~SpatialReverbProcessor()
@@ -104,8 +172,14 @@ void SpatialReverbProcessor::prepareToPlay (double sampleRate, int maximumExpect
     const auto numOutputs = std::max (1, getTotalNumOutputChannels());
     const AudioSpec spec { sampleRate, std::max (1, maximumExpectedSamplesPerBlock), numOutputs };
 
+    // An offline render does not wait for the 250 ms after the last edit
+    // (the timer needs the message thread, which the host may keep busy).
+    if (isNonRealtime())
+        requestWaitingEditForOfflineRender();
+
     wet.prepare (sampleRate, spec.maximumBlockSize, numInputs, numOutputs, readParameters());
     wetMutedWhileAdopted.reset();
+    wetMutedForDisplay.store (false, std::memory_order_relaxed);
 
     // Other audio settings: the IR is made again (docs/dsp-design.md 7).
     if (! preparedSpec || ! (*preparedSpec == spec))
@@ -152,6 +226,7 @@ void SpatialReverbProcessor::handleWaitResult (SimulationManager::WaitResult res
     {
         case WaitResult::ready:
             wetMutedWhileAdopted.reset();
+            wetMutedForDisplay.store (false, std::memory_order_relaxed);
             break;
         case WaitResult::failed:
         case WaitResult::noRequest:
@@ -159,6 +234,7 @@ void SpatialReverbProcessor::handleWaitResult (SimulationManager::WaitResult res
             // Wet stays silent until the next IR (docs/threading-model.md 5,
             // "失敗したとき").
             wetMutedWhileAdopted = wet.convolution().adoptedGeneration();
+            wetMutedForDisplay.store (true, std::memory_order_relaxed);
             break;
         case WaitResult::interrupted:
         case WaitResult::shuttingDown:
@@ -181,11 +257,18 @@ void SpatialReverbProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
 
     // Stage 3 of the offline wait: the only wait allowed in processBlock,
     // and only when rendering offline (CLAUDE.md, docs/threading-model.md 5).
-    if (isNonRealtime() && ! simulationManager.impulseResponseIsCurrent())
-        handleWaitResult (simulationManager.waitForImpulseResponse());
+    // An edit still waiting for its request is requested first, so the
+    // render uses the settings the editor shows.
+    if (isNonRealtime())
+    {
+        requestWaitingEditForOfflineRender();
+        if (! simulationManager.impulseResponseIsCurrent())
+            handleWaitResult (simulationManager.waitForImpulseResponse());
+    }
 
     if (wetMutedWhileAdopted && wet.convolution().adoptedGeneration() != *wetMutedWhileAdopted)
         wetMutedWhileAdopted.reset();
+    wetMutedForDisplay.store (wetMutedWhileAdopted.has_value(), std::memory_order_relaxed);
 
     // The buffer is processed in place: the input channels hold the input,
     // and the processor writes every output channel.

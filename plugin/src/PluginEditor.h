@@ -1,5 +1,17 @@
 #pragma once
 
+// The editor (docs/gui-design.md 2): the header, the space settings on the
+// left, the room view in the middle (Step 8), the acoustic analysis on the
+// right and the 11 DSP parameters at the bottom. It runs on the message
+// thread only and reads the simulation's state with a 30 Hz timer
+// (docs/threading-model.md 2).
+
+#include "AnalysisPanel.h"
+#include "EditorTheme.h"
+#include "HeaderBar.h"
+#include "ParameterStrip.h"
+#include "SpacePanel.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace spatial::plugin
@@ -7,9 +19,8 @@ namespace spatial::plugin
 
 class SpatialReverbProcessor;
 
-// Step 1: an empty window with the product name. The real layout is defined
-// in docs/gui-design.md and built in Steps 7 and 8.
-class SpatialReverbEditor final : public juce::AudioProcessorEditor
+class SpatialReverbEditor final : public juce::AudioProcessorEditor,
+                                  private juce::Timer
 {
 public:
     explicit SpatialReverbEditor (SpatialReverbProcessor& owner);
@@ -22,8 +33,32 @@ public:
     static constexpr int defaultHeight = 760;
     static constexpr int minimumWidth = 960;
     static constexpr int minimumHeight = 620;
+    static constexpr int refreshRateHz = 30;
+
+    // For tests.
+    [[nodiscard]] HeaderBar& header() noexcept { return headerBar; }
+    [[nodiscard]] SpacePanel& space() noexcept { return spacePanel; }
+    [[nodiscard]] AnalysisPanel& analysis() noexcept { return analysisPanel; }
+    [[nodiscard]] ParameterStrip& parameterStrip() noexcept { return strip; }
+    [[nodiscard]] juce::Viewport& spaceViewport() noexcept { return viewport; }
+    // Runs what the timer runs (the status, the analysis, the Width note).
+    void refresh();
 
 private:
+    void timerCallback() override;
+
+    SpatialReverbProcessor& reverb;
+    // Declared first, so it outlives the components that use it.
+    EditorLookAndFeel lookAndFeel;
+    juce::TooltipWindow tooltipWindow { this, 500 };
+    HeaderBar headerBar;
+    SpacePanel spacePanel;
+    juce::Viewport viewport;
+    AnalysisPanel analysisPanel;
+    ParameterStrip strip;
+    juce::Rectangle<int> spaceArea;
+    juce::Rectangle<int> roomArea;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpatialReverbEditor)
 };
 

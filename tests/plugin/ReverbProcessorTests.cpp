@@ -489,6 +489,65 @@ TEST_CASE ("Offline test 12: a change during an offline render switches at the n
     }
 }
 
+TEST_CASE ("Offline test 13: an edit still waiting for its 250 ms is requested by an offline render, without the message loop", "[plugin][offline]")
+{
+    // The message loop never runs in this test, as when a host keeps the
+    // message thread busy during a render: the processor's 250 ms timer
+    // cannot request the edit.
+    SpatialReverbProcessor processor (testOptions());
+    processor.setSpaceSettingsNow (quickSettings());
+    processor.setRateAndBufferSizeDetails (rateHz, blockSize);
+
+    SECTION ("an edit before prepareToPlay")
+    {
+        processor.editSpaceSettings (smallerRoom());
+        REQUIRE (processor.hasPendingSpaceRequest());
+        processor.setNonRealtime (true);
+        processor.prepareToPlay (rateHz, blockSize);
+        CHECK (processor.lastWaitResult() == WaitResult::ready);
+        CHECK_FALSE (processor.hasPendingSpaceRequest());
+        const auto offered = processor.simulation().offeredSettings();
+        REQUIRE (offered.has_value());
+        CHECK (spatial::plugin::sameImpulseResponseInputs (*offered, processor.spaceSettings()));
+        CHECK (adopted (processor) == processor.simulation().latestRequestedGeneration());
+    }
+    SECTION ("an edit just before the first block of a render")
+    {
+        processor.setNonRealtime (true);
+        processor.prepareToPlay (rateHz, blockSize);
+        REQUIRE (processor.lastWaitResult() == WaitResult::ready);
+        const auto first = adopted (processor);
+
+        processor.editSpaceSettings (smallerRoom());
+        REQUIRE (processor.hasPendingSpaceRequest());
+        auto block = silence (blockSize);
+        processBlock (processor, block, false);
+        CHECK (processor.lastWaitResult() == WaitResult::ready);
+        CHECK_FALSE (processor.hasPendingSpaceRequest());
+        CHECK (adopted (processor) > first);
+        CHECK (adopted (processor) == processor.simulation().latestRequestedGeneration());
+        const auto offered = processor.simulation().offeredSettings();
+        REQUIRE (offered.has_value());
+        CHECK (spatial::plugin::sameImpulseResponseInputs (*offered, processor.spaceSettings()));
+
+        // The timer, when it runs later, requests nothing more.
+        const auto requests = processor.simulation().latestRequestedGeneration();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (2 * SpatialReverbProcessor::spaceRequestDelayMilliseconds);
+        CHECK (processor.simulation().latestRequestedGeneration() == requests);
+    }
+    SECTION ("in real time the edit waits for the timer")
+    {
+        processor.prepareToPlay (rateHz, blockSize);
+        const auto requests = processor.simulation().latestRequestedGeneration();
+        processor.editSpaceSettings (smallerRoom());
+        auto block = silence (blockSize);
+        // Inside runAsAudioThread: no lock, no copy (checked by rtsan).
+        processBlock (processor, block, true);
+        CHECK (processor.hasPendingSpaceRequest());
+        CHECK (processor.simulation().latestRequestedGeneration() == requests);
+    }
+}
+
 TEST_CASE ("After a failed offline wait, the Wet stays silent", "[plugin][offline]")
 {
     SpatialReverbProcessor processor (testOptions ([] (Stage stage, const SimulationManager::StageContext&) { return stage != Stage::impulseResponse; }));

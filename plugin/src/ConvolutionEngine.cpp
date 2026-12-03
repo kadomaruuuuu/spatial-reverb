@@ -239,6 +239,7 @@ void ConvolutionEngine::prepare (double sampleRateHz, int maximumBlockSize, int 
             entry = Running {};
     }
     waitsForRoom = false;
+    updateSwitchingState();
 }
 
 int ConvolutionEngine::runningSlotCount() const noexcept
@@ -286,6 +287,7 @@ void ConvolutionEngine::adoptOffer (std::uint64_t minValidGeneration) noexcept
 {
     flushPendingReturns();
     adopt (minValidGeneration, FirstInput::fullGain);
+    updateSwitchingState();
 }
 
 void ConvolutionEngine::adopt (std::uint64_t minValidGeneration, FirstInput firstInput) noexcept
@@ -393,6 +395,24 @@ void ConvolutionEngine::process (const float* const* input, float* const* output
 
     for (int offset = 0; offset < numSamples; offset += piece)
         processPiece (input, output, offset, std::min (piece, numSamples - offset));
+
+    updateSwitchingState();
+}
+
+void ConvolutionEngine::updateSwitchingState() noexcept
+{
+    // A switch: the offer waits for a slot to fade out, a slot fades out,
+    // or the input cross-fade of the current slot runs. A slot that only
+    // rings out after a finished switch does not count.
+    auto active = waitsForRoom;
+    for (const auto& entry : running)
+    {
+        if (entry.slot == nullptr)
+            continue;
+        if (entry.role == Role::fadingOut || (entry.role == Role::current && entry.inputPosition < entry.inputLength))
+            active = true;
+    }
+    switching.store (active, std::memory_order_relaxed);
 }
 
 void ConvolutionEngine::processPiece (const float* const* input, float* const* output, int offset, int numSamples) noexcept
