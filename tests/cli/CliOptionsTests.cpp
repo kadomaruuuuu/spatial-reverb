@@ -40,6 +40,8 @@ TEST_CASE ("Without options the CLI uses its defaults", "[cli]")
     CHECK (options.sampleRateHz == 48000.0);
     CHECK (options.imageSourceOrder == 3);
     CHECK (options.parts == OutputParts::wet);
+    CHECK (options.playback == spatial::PlaybackMode::headphones);
+    CHECK (options.stereoSeparation == 0.8);
     CHECK_FALSE (options.mono);
     CHECK_FALSE (options.source.has_value());
     CHECK_FALSE (options.yawDegrees.has_value());
@@ -50,7 +52,7 @@ TEST_CASE ("The CLI reads every option", "[cli]")
 {
     const auto result = parse ({ "--room", "12,9.5,+5", "--material", "brick", "--floor", "carpet", "--ceiling", "wood", "--source", "1,2,1.5",
                                  "--listener", "6,5,1.2", "--yaw", "-45", "--pitch", "10", "--temperature", "25", "--humidity", "70", "--quality",
-                                 "draft", "--rays", "1000", "--max-reflections", "64", "--seed", "7", "--ism-order", "5", "--separation", "0.5",
+                                 "draft", "--rays", "1000", "--max-reflections", "64", "--seed", "7", "--ism-order", "5", "--playback", "speakers", "--separation", "0.5",
                                  "--receiver-radius", "0.2", "--scattering", "0.4", "--threads", "4", "--length", "3.5", "--rate", "96000", "--mono", "--split", "--quiet",
                                  "-o", "out/hall.wav" });
     REQUIRE (result.error.empty());
@@ -75,6 +77,7 @@ TEST_CASE ("The CLI reads every option", "[cli]")
     CHECK (options.maxReflections == 64);
     CHECK (options.seed == 7u);
     CHECK (options.imageSourceOrder == 5);
+    CHECK (options.playback == spatial::PlaybackMode::speakers);
     CHECK (options.stereoSeparation == 0.5);
     CHECK (options.receiverRadiusM == 0.2);
     CHECK (options.scattering == 0.4);
@@ -93,6 +96,7 @@ TEST_CASE ("The CLI reads every option", "[cli]")
     CHECK (paths[2] == "out/hall-late.wav");
 
     CHECK (parse ({ "-o", "x.wav", "--direct" }).options.parts == OutputParts::withDirect);
+    CHECK (parse ({ "-o", "x.wav", "--playback", "headphones" }).options.playback == spatial::PlaybackMode::headphones);
     CHECK (parse ({ "--help" }).options.help);
     CHECK (parse ({ "--list-materials" }).options.listMaterials);
 }
@@ -107,7 +111,8 @@ TEST_CASE ("The CLI refuses bad arguments with a message", "[cli]")
                              { "--source", "1,2,x" }, { "--length", "nan" }, { "--length", "inf" }, { "--rate", "48k" }, { "--yaw", "" },
                              { "--quality", "best" }, { "--rays", "0" }, { "--rays", "-5" }, { "--max-reflections", "-1" },
                              { "--ism-order", "7" }, { "--ism-order", "-1" }, { "--seed", "1.5" }, { "--threads", "two" },
-                             { "--scattering", "1.5" }, { "--scattering", "-0.1" } })
+                             { "--scattering", "1.5" }, { "--scattering", "-0.1" }, { "--playback", "binaural" }, { "--playback", "Speakers" },
+                             { "--playback", "" } })
     {
         std::vector<std::string_view> arguments { "-o", "x.wav" };
         arguments.insert (arguments.end(), bad.begin(), bad.end());

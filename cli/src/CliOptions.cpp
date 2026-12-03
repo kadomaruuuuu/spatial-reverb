@@ -145,6 +145,15 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
             else
                 return badValue();
         }
+        else if (name == "--playback")
+        {
+            if (value == "headphones")
+                options.playback = PlaybackMode::headphones;
+            else if (value == "speakers")
+                options.playback = PlaybackMode::speakers;
+            else
+                return badValue();
+        }
         else if (name == "--rays")
         {
             std::uint64_t rays = 0;
@@ -259,7 +268,9 @@ Output
   --output FILE.wav        required
   --length SECONDS         IR length 0.1..10 (default 2)
   --rate HZ                sample rate (default 48000)
-  --separation K           stereo separation 0..1 (default 0.8)
+  --playback MODE          headphones (binaural with the HRTF, default) or
+                           speakers (energy panning without time differences)
+  --separation K           stereo separation 0..1 for speakers (default 0.8)
   --mono                   one channel instead of two
   --direct                 include the direct sound (default: early + late)
   --split                  three files: FILE-direct, FILE-early, FILE-late

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace spatial
 {
@@ -31,17 +32,31 @@ ImpulseResponse generateImpulseResponse (const SimulationScene& scene, const Ray
     imageSettings.maxPathLengthM = result.timeFrame.maxPathLengthM (speedOfSound);
     const auto images = computeImageSources (scene, imageSettings);
 
-    const auto leftEar = scene.listener.left();
+    const auto headphones = settings.playback == PlaybackMode::headphones;
+    // The headphone playback needs the HRTF at the IR's sample rate.
+    const auto binaural = headphones && settings.hrtf != nullptr && settings.hrtf->sampleRateHz() == result.sampleRateHz;
+
     ReflectionRenderSettings render;
     render.sampleRateHz = result.sampleRateHz;
     render.timeFrame = result.timeFrame;
-    render.minOrder = 0;
-    render.maxOrder = 0;
-    result.direct = renderReflectionChannels (images, render, leftEar, rayTracing.stereoSeparation);
+    const auto renderOrders = [&] (int minOrder, int maxOrder) {
+        render.minOrder = minOrder;
+        render.maxOrder = maxOrder;
+        if (! headphones)
+            return renderReflectionChannels (images, render, scene.listener.left(), rayTracing.stereoSeparation);
 
-    render.minOrder = 1;
-    render.maxOrder = ImageSourceSettings::maxOrderLimit;
-    result.early = renderReflectionChannels (images, render, leftEar, rayTracing.stereoSeparation);
+        IrChannels channels;
+        channels[channelIndex (IrChannel::mono)] = renderReflections (images, render);
+        if (binaural)
+        {
+            auto ears = renderBinauralReflections (images, render, scene.listener.orientation, *settings.hrtf);
+            channels[channelIndex (IrChannel::left)] = std::move (ears[0]);
+            channels[channelIndex (IrChannel::right)] = std::move (ears[1]);
+        }
+        return channels;
+    };
+    result.direct = renderOrders (0, 0);
+    result.early = renderOrders (1, ImageSourceSettings::maxOrderLimit);
 
     // The first reflection: the earliest image of order 1 or more that
     // carries sound in at least one band. A face that absorbs or scatters
@@ -61,7 +76,23 @@ ImpulseResponse generateImpulseResponse (const SimulationScene& scene, const Ray
     late.roomVolumeM3 = scene.room.volume();
     late.speedOfSoundMetresPerSecond = speedOfSound;
     late.seed = rayTracing.seed;
+    if (headphones)
+    {
+        late.sideEnergy = LateSideEnergy::halfMono;
+        if (binaural)
+            late.sideCorrelation = settings.hrtf->interauralCoherence();
+    }
+    else
+    {
+        late.sideEnergy = LateSideEnergy::sideHistograms;
+        late.sideCorrelation.reset();
+    }
     auto lateReverb = renderLateReverb (histogram, late);
+    if (headphones && ! binaural)
+    {
+        lateReverb.channels[channelIndex (IrChannel::left)].clear();
+        lateReverb.channels[channelIndex (IrChannel::right)].clear();
+    }
     result.late = std::move (lateReverb.channels);
     result.lateStatistics = lateReverb.statistics;
     return result;

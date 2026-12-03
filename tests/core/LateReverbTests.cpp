@@ -16,6 +16,7 @@
 #include <complex>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <numbers>
 #include <span>
 #include <vector>
@@ -633,4 +634,88 @@ TEST_CASE ("Condition 7: left plus right follows the designed correlation", "[co
         const auto expected = 2.0 * (1.0 + rho[band]) * beta[band] * energy * static_cast<double> (histogram.binCount());
         CHECK (std::abs (decibels (total / expected)) < 1.0);
     }
+}
+
+TEST_CASE ("A given side correlation replaces the two-point correlation", "[core][late][stereo]")
+{
+    // The headphone playback gives the HRTF's diffuse-field coherence as
+    // rho_b; left and right are then correlated by it in every band, whether
+    // their energy comes from their own histograms or from half the mono one.
+    constexpr double energy = 1e-6;
+    constexpr double lengthSeconds = 4.0;
+    const SimulationBands rho { 0.95, 0.8, 0.6, 0.4, 0.2, 0.0, 0.1, 0.3 };
+    for (const auto sideEnergy : { spatial::LateSideEnergy::sideHistograms, spatial::LateSideEnergy::halfMono })
+        for (std::size_t band = 0; band < simulationBandCount; ++band)
+        {
+            CAPTURE (sideEnergy == spatial::LateSideEnergy::halfMono, band, rho[band]);
+            const auto histogram = makeHistogram (lengthSeconds, [band] (double) { return only (band, energy); });
+            auto settings = settingsFor (1000.0, 0.02, lengthSeconds);
+            settings.sideCorrelation = rho;
+            settings.sideEnergy = sideEnergy;
+            const auto late = spatial::renderLateReverb (histogram, settings);
+            const auto& left = late.channels[spatial::channelIndex (IrChannel::left)];
+            const auto& right = late.channels[spatial::channelIndex (IrChannel::right)];
+            REQUIRE (left.size() == right.size());
+            auto cross = 0.0;
+            for (std::size_t n = 0; n < left.size(); ++n)
+                cross += static_cast<double> (left[n]) * static_cast<double> (right[n]);
+            const auto correlation = cross / std::sqrt (sumSquares (left) * sumSquares (right));
+            CHECK_THAT (correlation, WithinAbs (rho[band], 0.05));
+        }
+}
+
+TEST_CASE ("With half the mono histogram on each side, left and right together carry the mono energy", "[core][late][stereo]")
+{
+    // Only the mono channel of the histogram has energy: an exponential decay.
+    constexpr double lengthSeconds = 1.5;
+    const auto bins = static_cast<std::size_t> (std::llround (lengthSeconds / binWidthSeconds));
+    EnergyHistogram histogram (bins, binWidthSeconds);
+    for (std::size_t bin = 0; bin < bins; ++bin)
+        histogram.add (IrChannel::mono, bin, flat (1e-4 * std::exp (-13.8 * static_cast<double> (bin) * binWidthSeconds / 0.8)));
+
+    auto settings = settingsFor (200.0, 0.01, lengthSeconds);
+    settings.sideEnergy = spatial::LateSideEnergy::halfMono;
+    const auto half = spatial::renderLateReverb (histogram, settings);
+    const auto& mono = half.channels[spatial::channelIndex (IrChannel::mono)];
+    const auto& left = half.channels[spatial::channelIndex (IrChannel::left)];
+    const auto& right = half.channels[spatial::channelIndex (IrChannel::right)];
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        const auto monoEnergy = half.statistics.histogramEnergy[spatial::channelIndex (IrChannel::mono)][band];
+        CHECK (half.statistics.histogramEnergy[spatial::channelIndex (IrChannel::left)][band] == 0.5 * monoEnergy);
+        CHECK (half.statistics.histogramEnergy[spatial::channelIndex (IrChannel::right)][band] == 0.5 * monoEnergy);
+    }
+    CHECK (std::abs (decibels (sumSquares (left) / (0.5 * sumSquares (mono)))) < 0.2);
+    CHECK (std::abs (decibels (sumSquares (right) / (0.5 * sumSquares (mono)))) < 0.2);
+    CHECK (std::abs (decibels ((sumSquares (left) + sumSquares (right)) / sumSquares (mono))) < 0.2);
+    // The mono channel does not depend on where the side energy comes from.
+    settings.sideEnergy = spatial::LateSideEnergy::sideHistograms;
+    const auto own = spatial::renderLateReverb (histogram, settings);
+    CHECK (own.channels[0] == mono);
+    // From the side histograms, which are empty here, the sides are silent.
+    CHECK (sumSquares (own.channels[spatial::channelIndex (IrChannel::left)]) == 0.0);
+    CHECK (sumSquares (own.channels[spatial::channelIndex (IrChannel::right)]) == 0.0);
+
+    // rho = 1: both sides are the mono waveform times sqrt(1/2).
+    settings.sideEnergy = spatial::LateSideEnergy::halfMono;
+    settings.sideCorrelation = flat (1.0);
+    const auto coherent = spatial::renderLateReverb (histogram, settings);
+    const auto& coherentMono = coherent.channels[0];
+    CHECK (coherent.channels[1] == coherent.channels[2]);
+    REQUIRE (coherent.channels[1].size() == coherentMono.size());
+    auto peak = 0.0;
+    for (const auto sample : coherentMono)
+        peak = std::max (peak, std::abs (static_cast<double> (sample)));
+    for (std::size_t n = 0; n < coherentMono.size(); ++n)
+        REQUIRE_THAT (static_cast<double> (coherent.channels[1][n]), WithinAbs (std::sqrt (0.5) * static_cast<double> (coherentMono[n]), 1e-6 * peak));
+
+    // The correlation is clamped into 0..1; NaN becomes 0.
+    settings.sideCorrelation = flat (2.0);
+    CHECK (spatial::renderLateReverb (histogram, settings).channels == coherent.channels);
+    settings.sideCorrelation = flat (0.0);
+    const auto uncorrelated = spatial::renderLateReverb (histogram, settings);
+    settings.sideCorrelation = flat (-0.5);
+    CHECK (spatial::renderLateReverb (histogram, settings).channels == uncorrelated.channels);
+    settings.sideCorrelation = flat (std::numeric_limits<double>::quiet_NaN());
+    CHECK (spatial::renderLateReverb (histogram, settings).channels == uncorrelated.channels);
 }

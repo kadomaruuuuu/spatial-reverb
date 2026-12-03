@@ -2,11 +2,14 @@
 
 #include "spatial/Fft.h"
 #include "spatial/FrequencyBands.h"
+#include "spatial/Hrtf.h"
 #include "spatial/ImageSourceEngine.h"
 #include "spatial/IrChannel.h"
 #include "spatial/IrTimeFrame.h"
+#include "spatial/Orientation.h"
 #include "spatial/Vec3.h"
 
+#include <array>
 #include <complex>
 #include <cstddef>
 #include <span>
@@ -138,5 +141,22 @@ void applyIrFadeOut (std::span<double> ir, double sampleRateHz) noexcept;
 // at its last non-zero sample.
 [[nodiscard]] IrChannels renderReflectionChannels (std::span<const ImageSource> images, const ReflectionRenderSettings& settings,
                                                    const Vec3& leftEar, double separation);
+
+// The gain of each binaural channel: 1/sqrt(2), so that in a diffuse field
+// the two ears together carry the energy of the mono channel, as the energy
+// panning does (acoustic-model.md 5.3).
+inline constexpr double binauralChannelGain = 0.70710678118654752440;
+
+// The left and right channels for headphones (acoustic-model.md 5.3): the
+// FIR of every image in the order range (ReflectionFilterDesigner::design, as
+// in renderReflections), convolved with the HRIR pair of the measured
+// direction nearest to its arrival direction in the listener's frame
+// (toListenerFrame, BinauralHrtf::nearestDirection; its tap leadTaps() at
+// the FIR's position), times binauralChannelGain. Samples before 0 or at or after T_ir are dropped, the
+// last 20 ms are faded out, and each channel ends at its last non-zero
+// sample. The HRTF must be prepared at the settings' sample rate (after
+// clampSampleRate); otherwise both channels are empty.
+[[nodiscard]] std::array<std::vector<float>, 2> renderBinauralReflections (std::span<const ImageSource> images, const ReflectionRenderSettings& settings,
+                                                                           const Orientation& orientation, const BinauralHrtf& hrtf);
 
 } // namespace spatial

@@ -6,7 +6,7 @@
 
 ## 現在の状態
 
-**Step 4（音響レイトレーシング）まで承認済み。Step 5（ハイブリッド IR 生成）はレビュー待ち。** ビルドの仕組み、テスト、CI と、入力をそのまま出すだけのプラグイン（VST3、Standalone）がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）がある。プラグインでの畳み込みはまだない（Step 6）。それまでは、次の CLI で IR を WAV に書き出して聴ける。
+**Step 5（ハイブリッド IR 生成）まで承認済み。Step 5b（ヘッドホン用の HRTF）はレビュー待ち。** ビルドの仕組み、テスト、CI と、入力をそのまま出すだけのプラグイン（VST3、Standalone）がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）、ヘッドホン用の HRTF とスピーカー用のパンの切り替え（Step 5b）がある。プラグインでの畳み込みはまだない（Step 6）。それまでは、次の CLI で IR を WAV に書き出して聴ける。
 
 ## CLI
 
@@ -15,7 +15,7 @@ build/release/cli/spatial_cli --room 20,14,8 --material wood --floor carpet --ce
     --scattering 0.4 --source 10,3,1.5 --listener 8,10,1.5 --length 3 --output hall.wav
 ```
 
-直方体の部屋の IR（既定は初期反射＋後期残響のステレオ、48 kHz、32 bit float）を書き、帯域ごとの T30、T20、EDT、C80 などの表を出す。直接音を含める `--direct`、3 つを別ファイルにする `--split`、品質の `--quality draft|normal|high|ultra` などは `--help` を見る。材質の識別子は `--list-materials`。試聴用の IR 一式は `scripts/render-listening-irs.sh` で作る。
+直方体の部屋の IR（既定は初期反射＋後期残響のステレオ、48 kHz、32 bit float）を書き、帯域ごとの T30、T20、EDT、C80 などの表を出す。ステレオの既定はヘッドホン用（KEMAR のダミーヘッドの HRTF）で、`--playback speakers` でスピーカー用（時間差のないパン。分離度は `--separation`）になる。直接音を含める `--direct`、3 つを別ファイルにする `--split`、品質の `--quality draft|normal|high|ultra` などは `--help` を見る。材質の識別子は `--list-materials`。試聴用の IR 一式は `scripts/render-listening-irs.sh` で作る。
 
 ## ドキュメント
 
@@ -42,7 +42,7 @@ ctest --preset release
 ```
 
 できるもの: `build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3` と `build/release/plugin/SpatialReverb_artefacts/Release/Standalone/Spatial Reverb`。
-必要なもの、プリセットの一覧、手元のソースを使う方法、pluginval の実行は [CLAUDE.md](CLAUDE.md) の「ビルドとテスト」にある。
+必要なもの、プリセットの一覧、手元のソースを使う方法、pluginval の実行は [CLAUDE.md](CLAUDE.md) の「ビルドとテスト」にある。構成のときに、RIEC HRTF データベースの SOFA ファイル（約 4.8 MB）を取得し、HDF5 の `h5dump` で読む（[docs/references.md](docs/references.md) の 3 節）。
 
 ## 技術構成
 
@@ -50,4 +50,4 @@ C++20、JUCE 9.0.6、Catch2 v3.16.1、CMake（3.25 以上）と Ninja。VST3 と
 
 ## ライセンス
 
-配布しない方針（[docs/requirements.md](docs/requirements.md) の 6.6 節）。リポジトリは非公開。
+配布しない方針（[docs/requirements.md](docs/requirements.md) の 6.6 節）。リポジトリは非公開。ビルドには、利用条件で手を加えたデータの公開が禁じられている RIEC の HRTF のデータが入るので、ビルドしたものも他人に渡さない。

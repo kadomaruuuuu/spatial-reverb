@@ -7,6 +7,7 @@ add_executable(spatial_core_tests
     core/BandSplitTests.cpp
     core/FftTests.cpp
     core/GeometryTests.cpp
+    core/HrtfTests.cpp
     core/ImageSourceEngineTests.cpp
     core/ImpulseResponseGeneratorTests.cpp
     core/LateReverbTests.cpp
@@ -37,12 +38,23 @@ catch_discover_tests(spatial_cli_tests
     DISCOVERY_MODE PRE_TEST
     TEST_PREFIX "cli: ")
 
-# Benchmarks of spatial_core (docs/performance.md). Built with the tests,
-# but not run by ctest: run build/<preset>/tests/spatial_core_bench by hand,
-# preferably in the release preset.
+# Tests of the embedded HRTF data set (spatial_hrtf_data, RIEC subject 080)
+# and of the headphone playback with it.
+add_executable(spatial_hrtf_tests
+    hrtf/RiecKemar080Tests.cpp)
+target_link_libraries(spatial_hrtf_tests PRIVATE spatial::hrtf_data Catch2::Catch2WithMain)
+spatial_enable_strict_warnings(spatial_hrtf_tests)
+catch_discover_tests(spatial_hrtf_tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hrtf: ")
+
+# Benchmarks of spatial_core and the HRTF preparation (docs/performance.md).
+# Built with the tests, but not run by ctest: run
+# build/<preset>/tests/spatial_core_bench by hand, preferably in the release
+# preset.
 add_executable(spatial_core_bench
     bench/CoreBenchmarks.cpp)
-target_link_libraries(spatial_core_bench PRIVATE spatial::core Catch2::Catch2WithMain)
+target_link_libraries(spatial_core_bench PRIVATE spatial::hrtf_data Catch2::Catch2WithMain)
 spatial_enable_strict_warnings(spatial_core_bench)
 
 # Sanitizer self-tests: programs that the sanitizer must stop with its

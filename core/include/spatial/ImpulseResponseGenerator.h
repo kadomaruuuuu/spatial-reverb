@@ -1,5 +1,6 @@
 #pragma once
 
+#include "spatial/Hrtf.h"
 #include "spatial/ImageSourceEngine.h"
 #include "spatial/IrChannel.h"
 #include "spatial/IrTimeFrame.h"
@@ -9,12 +10,27 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
 
 namespace spatial
 {
+
+// How the left and right channels of the IR are made (docs/acoustic-model.md
+// 5.3). The mono channel is the same in both modes.
+enum class PlaybackMode
+{
+    // Energy-preserving panning without time differences (the separation k
+    // of the ray tracing settings), and the correlation of two points d_ear
+    // apart in the late part. Needs no data.
+    speakers,
+    // Binaural: the HRTF on the direct sound and on every early reflection,
+    // half of the mono histogram in each ear and the HRTF's diffuse-field
+    // coherence in the late part. Needs the prepared HRTF.
+    headphones
+};
 
 // The hybrid IR of a scene (docs/acoustic-model.md 5.5): the direct sound
 // and the early reflections from the image sources (5.2, 5.3), the late
@@ -25,9 +41,16 @@ struct ImpulseResponseSettings
 {
     // Clamped like clampSampleRate.
     double sampleRateHz = 48000.0;
+    // The default needs no HRTF data.
+    PlaybackMode playback = PlaybackMode::speakers;
+    // The HRTF of the headphone playback, prepared at sampleRateHz (after
+    // clamping). Without it, or at another sample rate, the headphone
+    // playback leaves the left and right channels empty: the IR is then mono.
+    std::shared_ptr<const BinauralHrtf> hrtf;
     // Options of the late reverberation. Its sample rate, time frame, room
     // volume, speed of sound and seed are set from the scene and the ray
-    // tracing settings; the rest is used as given.
+    // tracing settings, and its side correlation and side energy from the
+    // playback mode; the rest is used as given.
     LateReverbSettings late;
 };
 

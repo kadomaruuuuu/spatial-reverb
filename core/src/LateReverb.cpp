@@ -232,6 +232,18 @@ LateReverb renderLateReverb (const EnergyHistogram& histogram, const LateReverbS
     settings.maxPulseRatePerSecond = sanitisedMaxRate (input.maxPulseRatePerSecond);
     settings.minPulsesPerWindow = input.minPulsesPerWindow >= 1.0 ? input.minPulsesPerWindow : 1.0;
     settings.earDistanceM = input.earDistanceM > 0.0 ? input.earDistanceM : 0.0;
+    if (settings.sideCorrelation)
+        for (auto& value : *settings.sideCorrelation)
+            value = detail::clampOrLow (value, 0.0, 1.0);
+
+    // E_b of a channel in one bin: the histogram's own channel, or for the
+    // left and right channels half of the mono one.
+    const auto halfMono = settings.sideEnergy == LateSideEnergy::halfMono;
+    const auto energyOf = [&] (IrChannel channel, std::size_t bin, std::size_t band) {
+        if (halfMono && channel != IrChannel::mono)
+            return 0.5 * histogram.at (IrChannel::mono, bin)[band];
+        return histogram.at (channel, bin)[band];
+    };
 
     const auto sampleRate = settings.sampleRateHz;
     const auto samples = irSampleCount (settings.timeFrame, sampleRate);
@@ -246,7 +258,7 @@ LateReverb renderLateReverb (const EnergyHistogram& histogram, const LateReverbS
     for (const auto channel : allIrChannels)
         for (std::size_t bin = 0; bin < bins; ++bin)
             for (std::size_t band = 0; band < simulationBandCount; ++band)
-                statistics.histogramEnergy[channelIndex (channel)][band] += histogram.at (channel, bin)[band];
+                statistics.histogramEnergy[channelIndex (channel)][band] += energyOf (channel, bin, band);
 
     if (bins == 0 || ! (binWidth > 0.0))
         return result;
@@ -276,7 +288,7 @@ LateReverb renderLateReverb (const EnergyHistogram& histogram, const LateReverbS
     }
 
     // 3. Squared gains g_b^2[k] per channel, band and bin.
-    const auto rho = interauralCorrelation (settings.earDistanceM, settings.speedOfSoundMetresPerSecond);
+    const auto rho = settings.sideCorrelation ? *settings.sideCorrelation : interauralCorrelation (settings.earDistanceM, settings.speedOfSoundMetresPerSecond);
     const auto maxWindowHalf = settings.maxWindowSeconds > 0.0
                                  ? static_cast<std::size_t> (std::max (0.0, std::floor ((settings.maxWindowSeconds / binWidth - 1.0) / 2.0)))
                                  : std::size_t { 0 };
@@ -298,7 +310,7 @@ LateReverb renderLateReverb (const EnergyHistogram& histogram, const LateReverbS
                 const auto denominator = channel == IrChannel::mono
                                            ? carrierEnergy[0][bin]
                                            : rho[band] * carrierEnergy[0][bin] + (1.0 - rho[band]) * carrierEnergy[static_cast<std::size_t> (own)][bin];
-                energySum[bin + 1] = energySum[bin] + histogram.at (channel, bin)[band];
+                energySum[bin + 1] = energySum[bin] + energyOf (channel, bin, band);
                 carrierSum[bin + 1] = carrierSum[bin] + denominator;
             }
 
@@ -324,7 +336,7 @@ LateReverb renderLateReverb (const EnergyHistogram& histogram, const LateReverbS
                 if (pulses > 0.0)
                     gain[bin] = std::max (0.0, energy) / pulses;
                 else
-                    statistics.unrepresentedEnergy[index][band] += histogram.at (channel, bin)[band];
+                    statistics.unrepresentedEnergy[index][band] += energyOf (channel, bin, band);
             }
         }
     }

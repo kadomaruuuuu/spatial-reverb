@@ -20,18 +20,35 @@
 # of 10 share one gain, and so do the three of 11. gain.txt lists the gains.
 # A mono sound plays on both channels.
 #
+# --playback headphones|speakers is passed to spatial_cli (its default is
+# headphones: binaural with the HRTF; speakers: energy panning,
+# docs/acoustic-model.md 5.3).
+#
 # The rooms are provisional: box rooms with the preset materials, chosen to
 # span small to very large and dry to live. They are not the Step 9 presets
 # and do not model any real building.
 #
-# Usage: scripts/render-listening-irs.sh [--sound FILE] [spatial_cli] [output folder]
+# Usage: scripts/render-listening-irs.sh [--sound FILE] [--playback MODE] [spatial_cli] [output folder]
 set -euo pipefail
 
 sound=""
-if [[ "${1:-}" == "--sound" ]]; then
-    sound="${2:?--sound needs a file}"
-    shift 2
-fi
+playback=()
+while [[ "${1:-}" == --* ]]; do
+    case "$1" in
+        --sound)
+            sound="${2:?--sound needs a file}"
+            shift 2
+            ;;
+        --playback)
+            playback=(--playback "${2:?--playback needs headphones or speakers}")
+            shift 2
+            ;;
+        *)
+            echo "unknown option $1" >&2
+            exit 2
+            ;;
+    esac
+done
 cli="${1:-build/release/cli/spatial_cli}"
 out="${2:-listening/step-5}"
 mkdir -p "$out"
@@ -66,12 +83,12 @@ render() {
     local name="$1"
     shift
     if [[ -z "$sound" ]]; then
-        "$cli" --output "$out/$name.wav" --seed 1 "$@" > "$out/$name.txt"
+        "$cli" --output "$out/$name.wav" --seed 1 "${playback[@]}" "$@" > "$out/$name.txt"
         echo "$out/$name.wav"
         return
     fi
     local ir="$out/ir/$name"
-    "$cli" --output "$ir.wav" --split --rate "$rate" --seed 1 "$@" > "$ir.txt"
+    "$cli" --output "$ir.wav" --split --rate "$rate" --seed 1 "${playback[@]}" "$@" > "$ir.txt"
     ffmpeg -v error -y -i "$ir-direct.wav" -i "$ir-early.wav" -i "$ir-late.wav" -filter_complex \
         "[0][1][2]amix=inputs=3:normalize=0:duration=longest" -c:a pcm_f32le "$work/$name-room-ir.wav"
     convolve "$work/sound.wav" "$ir-direct.wav" "$work/$name-direct-only.wav"
@@ -126,7 +143,7 @@ render 10-wall-1.0m-normal --room 5.0,4.0,2.5 --material plasterboard --left cur
 
 # The studio live room split into direct, early and late, to hear the early
 # reflection FIRs on their own. With --sound, each part plays the sound alone.
-studio=(--seed 1 --room 7.0,6.0,3.2 --material wood --left absorber_panel --ceiling absorber_panel --scattering 0.3
+studio=(--seed 1 "${playback[@]}" --room 7.0,6.0,3.2 --material wood --left absorber_panel --ceiling absorber_panel --scattering 0.3
     --source 2.0,2.0,1.5 --listener 5.0,4.2,1.5 --length 1.5)
 if [[ -z "$sound" ]]; then
     "$cli" --output "$out/11-studio-live-room.wav" --split "${studio[@]}" > "$out/11-studio-live-room.txt"

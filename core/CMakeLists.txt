@@ -9,6 +9,7 @@ add_library(spatial_core STATIC
     src/BandSplit.cpp
     src/Fft.cpp
     src/Geometry.cpp
+    src/Hrtf.cpp
     src/ImageSourceEngine.cpp
     src/ImpulseResponseGenerator.cpp
     src/IrTimeFrame.cpp

@@ -6,6 +6,7 @@
 #include <spatial/AcousticMaterial.h>
 #include <spatial/BandSplit.h>
 #include <spatial/Fft.h>
+#include <spatial/Hrtf.h>
 #include <spatial/ImageSourceEngine.h>
 #include <spatial/ImpulseResponseGenerator.h>
 #include <spatial/IrTimeFrame.h>
@@ -15,6 +16,7 @@
 #include <spatial/RayTracingEngine.h>
 #include <spatial/Reflection.h>
 #include <spatial/ReflectionRenderer.h>
+#include <spatial/RiecKemar080.h>
 #include <spatial/RoomModel.h>
 #include <spatial/SimulationScene.h>
 
@@ -32,7 +34,9 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <numbers>
+#include <optional>
 #include <mutex>
 #include <span>
 #include <string>
@@ -671,8 +675,9 @@ TEST_CASE ("Receiver sphere variance report", "[report][raytracing]")
 // channels, late reverberation in three channels) and to analyse it
 // (analyzeImpulseResponse, mono), for IR lengths 0.5-10 s at 44.1, 48 and
 // 96 kHz, in a 10 x 8 x 4 m room of six preset materials traced at Normal
-// (docs/performance.md 9). Median of 5 runs on one thread. Run with the tag
-// [report].
+// (docs/performance.md 9), and the same for the headphone playback with the
+// HRTF prepared beforehand (performance.md 10). Median of 5 runs on one
+// thread. Run with the tag [report].
 TEST_CASE ("IR generation time report", "[report][ir]")
 {
     const spatial::SimulationScene scene { spatial::RoomModel ({ 10.0, 8.0, 4.0 }, mixedPresetMaterials()), { { 2.5, 2.0, 1.5 }, {} }, { { 7.0, 5.5, 1.7 }, { 30.0, 0.0 } }, {} };
@@ -682,7 +687,14 @@ TEST_CASE ("IR generation time report", "[report][ir]")
         return values[values.size() / 2];
     };
 
-    std::cout << std::fixed << "IR length, sample rate: generateImpulseResponse (of which late reverberation), analyzeImpulseResponse [ms]\n";
+    // The headphone playback needs the HRTF at each sample rate.
+    std::vector<std::shared_ptr<const spatial::BinauralHrtf>> hrtfs;
+    for (const auto sampleRate : { 44100.0, 48000.0, 96000.0 })
+        hrtfs.push_back (std::make_shared<const spatial::BinauralHrtf> (*spatial::prepareBinauralHrtf (spatial::hrtfdata::riecKemar080(), sampleRate)));
+
+    std::cout << std::fixed
+              << "IR length, sample rate: generateImpulseResponse for the speakers (of which late reverberation), analyzeImpulseResponse, "
+                 "generateImpulseResponse for headphones [ms]\n";
     for (const auto lengthSeconds : { 0.5, 2.0, 5.0, 10.0 })
     {
         spatial::RayTracingSettings settings;
@@ -695,11 +707,15 @@ TEST_CASE ("IR generation time report", "[report][ir]")
         traceOnPool ({ &tracer }, 16, &results);
         const auto& histogram = results.front().histogram;
 
-        for (const auto sampleRate : { 44100.0, 48000.0, 96000.0 })
+        for (std::size_t rate = 0; rate < 3; ++rate)
         {
+            const auto sampleRate = hrtfs[rate]->sampleRateHz();
             spatial::ImpulseResponseSettings irSettings;
             irSettings.sampleRateHz = sampleRate;
-            std::vector<double> whole, late, analysis;
+            auto headphoneSettings = irSettings;
+            headphoneSettings.playback = spatial::PlaybackMode::headphones;
+            headphoneSettings.hrtf = hrtfs[rate];
+            std::vector<double> whole, late, analysis, headphones;
             for (int run = 0; run < 5; ++run)
             {
                 auto start = std::chrono::steady_clock::now();
@@ -719,13 +735,58 @@ TEST_CASE ("IR generation time report", "[report][ir]")
                 start = std::chrono::steady_clock::now();
                 const auto analysed = spatial::analyzeImpulseResponse (response);
                 analysis.push_back (std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count());
+                start = std::chrono::steady_clock::now();
+                const auto binaural = spatial::generateImpulseResponse (scene, tracer.settings(), histogram, headphoneSettings);
+                headphones.push_back (std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count());
                 REQUIRE (response.accepted);
                 REQUIRE (! lateOnly.channels[0].empty());
                 REQUIRE (analysed.c80Db.has_value());
+                REQUIRE (! binaural.early[1].empty());
             }
             std::cout << std::setprecision (1) << std::setw (5) << lengthSeconds << " s, " << std::setw (6) << static_cast<int> (sampleRate) << " Hz: "
-                      << std::setw (8) << median (whole) << " (" << std::setw (8) << median (late) << "), " << std::setw (8) << median (analysis) << "\n";
+                      << std::setw (8) << median (whole) << " (" << std::setw (8) << median (late) << "), " << std::setw (8) << median (analysis) << ", "
+                      << std::setw (8) << median (headphones) << "\n";
         }
+    }
+}
+
+// The preparation of the embedded HRTF (acoustic-model.md 5.3): decoding the
+// data, equaliseHrtf at 48 kHz, and resampleHrtf to each sample rate
+// (performance.md 10). Median of 5 runs.
+TEST_CASE ("HRTF preparation time report", "[report][hrtf]")
+{
+    const auto median = [] (std::vector<double> values) {
+        std::sort (values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    const auto milliseconds = [] (std::chrono::steady_clock::time_point start) {
+        return std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count();
+    };
+
+    std::vector<double> decode, equalise;
+    std::optional<spatial::BinauralHrtf> equalised;
+    for (int run = 0; run < 5; ++run)
+    {
+        auto start = std::chrono::steady_clock::now();
+        const auto measurement = spatial::hrtfdata::riecKemar080();
+        decode.push_back (milliseconds (start));
+        start = std::chrono::steady_clock::now();
+        equalised = spatial::equaliseHrtf (measurement);
+        equalise.push_back (milliseconds (start));
+        REQUIRE (equalised.has_value());
+    }
+    std::cout << std::fixed << std::setprecision (1) << "HRTF preparation [ms]: riecKemar080 " << median (decode) << ", equaliseHrtf (48000 Hz) " << median (equalise) << "\n";
+    for (const auto sampleRate : { 8000.0, 44100.0, 88200.0, 96000.0, 192000.0, 384000.0 })
+    {
+        std::vector<double> resample;
+        for (int run = 0; run < 5; ++run)
+        {
+            const auto start = std::chrono::steady_clock::now();
+            const auto resampled = spatial::resampleHrtf (*equalised, sampleRate);
+            resample.push_back (milliseconds (start));
+            REQUIRE (resampled.taps() > 0);
+        }
+        std::cout << "  resampleHrtf to " << std::setw (6) << static_cast<int> (sampleRate) << " Hz: " << std::setw (7) << median (resample) << "\n";
     }
 }
 
