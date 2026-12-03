@@ -3,7 +3,9 @@
 #include "spatial/Fft.h"
 #include "spatial/FrequencyBands.h"
 #include "spatial/ImageSourceEngine.h"
+#include "spatial/IrChannel.h"
 #include "spatial/IrTimeFrame.h"
+#include "spatial/Vec3.h"
 
 #include <complex>
 #include <cstddef>
@@ -14,8 +16,8 @@ namespace spatial
 {
 
 // Turns image sources into the direct sound and early reflection IR
-// (docs/acoustic-model.md 5.2). Mono; the left and right weights are added
-// in Step 5.
+// (docs/acoustic-model.md 5.2). renderReflections gives the mono IR,
+// renderReflectionChannels adds the left and right channels (5.3).
 
 // Supported sample rates. Others are clamped (NaN becomes the minimum).
 inline constexpr double minSampleRateHz = 8000.0;
@@ -104,6 +106,19 @@ struct ReflectionRenderSettings
 // Length of the fade-out at the end of the IR (acoustic-model.md 5.5).
 inline constexpr double irFadeOutSeconds = 0.02;
 
+// Samples of an IR of the frame's length T_ir (clamped like the IR length)
+// at the sample rate (clamped like clampSampleRate): round(T_ir fs), at
+// least 1.
+[[nodiscard]] std::size_t irSampleCount (const IrTimeFrame& timeFrame, double sampleRateHz) noexcept;
+
+// Multiplies the last 20 ms of the IR by a half cosine
+// (1 + cos(pi (i + 1) / F)) / 2, i = 0..F-1, reaching 0 on the last sample
+// (acoustic-model.md 5.5).
+void applyIrFadeOut (std::span<double> ir, double sampleRateHz) noexcept;
+
+// The IR as float, ending at its last non-zero sample.
+[[nodiscard]] std::vector<float> toTrimmedFloat (std::span<const double> ir);
+
 // The IR of the images whose order is in the range, at the settings' sample
 // rate and time frame: sample n is at the emission time origin + n / fs.
 // Each image becomes ReflectionFilterDesigner::design. Taps before sample 0
@@ -112,5 +127,16 @@ inline constexpr double irFadeOutSeconds = 0.02;
 // faded out with a half cosine.
 // The result ends at the last non-zero sample (empty if there is none).
 [[nodiscard]] std::vector<float> renderReflections (std::span<const ImageSource> images, const ReflectionRenderSettings& settings);
+
+// The same IR in the three channels (acoustic-model.md 5.3): every image is
+// added with the gain 1 to the mono channel and with sqrt(g_L^2) and
+// sqrt(g_R^2) to the left and right channels, where g_L^2 and g_R^2 are the
+// stereoEnergyWeights of its arrival direction for the left ear direction
+// leftEar (a unit vector) and the separation k (clamped into 0..1, NaN
+// becomes 0). The FIR of an image is designed once: it scales exactly with
+// the amplitude, so the channels differ only by the gains. Each channel ends
+// at its last non-zero sample.
+[[nodiscard]] IrChannels renderReflectionChannels (std::span<const ImageSource> images, const ReflectionRenderSettings& settings,
+                                                   const Vec3& leftEar, double separation);
 
 } // namespace spatial

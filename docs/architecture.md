@@ -15,13 +15,15 @@ spatial-reverb/
 ├── plugin/                 JUCE プラグイン（DSP、スレッド管理、GUI）
 │   └── src/
 ├── cli/                    オフライン検証用のコマンド（core だけに依存。Step 5）
+│   └── src/                オプションの読み取り（spatial_cli_options）と main
 ├── tests/
 │   ├── core/               物理演算と音響特性のテスト
 │   ├── plugin/             DSP とプラグインのテスト
+│   ├── cli/                CLI のオプションのテスト
 │   ├── sanitizers/         サニタイザが働いていることの確認
 │   ├── support/            テストの補助（オーディオスレッド扱いの呼び出し、X サーバーへの問い合わせ）
 │   └── bench/              パフォーマンス計測
-├── scripts/                補助スクリプト（pluginval の取得と実行）
+├── scripts/                補助スクリプト（pluginval の取得と実行、手元のソースの確認、試聴用の IR の書き出し）
 ├── presets/                空間プリセット（JSON）
 ├── docs/
 └── .github/workflows/
@@ -33,10 +35,14 @@ spatial-reverb/
 |---|---|---|
 | `spatial_core` | 静的ライブラリ | C++20 標準ライブラリのみ |
 | `SpatialReverb` | JUCE プラグイン（VST3、Standalone） | `spatial_core`、JUCE |
-| `spatial_cli` | 実行ファイル | `spatial_core` |
+| `spatial_cli_options` | 静的ライブラリ（CLI のオプションの読み取りとシーンの組み立て。テストのために分けた） | `spatial_core` |
+| `spatial_cli` | 実行ファイル | `spatial_cli_options`、スレッド（`std::thread`） |
 | `spatial_core_tests` | テスト | `spatial_core`、Catch2 |
+| `spatial_cli_tests` | テスト | `spatial_cli_options`、Catch2 |
 | `spatial_plugin_tests` | テスト | プラグインのコード、JUCE、Catch2 |
-| `spatial_bench` | ベンチマーク | 上記すべて |
+| `spatial_core_bench` | ベンチマークと計測の報告（ctest では動かさない） | `spatial_core`、Catch2 |
+
+`spatial_cli` は JUCE に依存しないので、`core-only` の構成でもビルドされる。
 
 `spatial_core` が JUCE のヘッダを含んでいないことは、JUCE なしでこのターゲットだけをビルドする CI ジョブで確かめる。
 
@@ -50,21 +56,31 @@ spatial-reverb/
 | `AcousticMaterial` | 7 帯域の吸音係数、散乱係数、出典。プリセット材質の表 | — |
 | `RoomModel` | 部屋の形と各面の材質。レイとの交差判定。体積、表面積 | レイ → 衝突点、面、法線 |
 | `AcousticSource` | 音源の位置（向きは将来の指向性のために持つ） | — |
-| `AcousticListener` | 聴取者の位置と向き（向きは `Orientation`、ヨー角とピッチ角）。到達方向 → 左右の重み（Step 5） | — |
+| `AcousticListener` | 聴取者の位置と向き（向きは `Orientation`、ヨー角とピッチ角）。到達方向 → 左右の重み（Step 4） | — |
 | `Medium` | 気温と湿度 → 音速、帯域別の空気吸収（帯域の中の 32 個の純音の平均。acoustic-model.md 2.2 節）。レイトレーシング用には、経路長ごとの倍率の表 `AirAttenuationTable`（Step 4） | 経路長 → 帯域別のエネルギーの倍率 |
 | `ImageSourceEngine` | 鏡像音源の列挙と、描画用の反射経路（Step 3） | 部屋、音源、聴取者 → 反射の一覧（面ごとの反射回数、経路長、時間、方向、帯域別の振幅）。鏡像 1 つ → 反射点の列 |
-| `ReflectionRenderer` | 反射を分数遅延つきの FIR にして足し込む（Step 3。Step 5 で `ImpulseResponseGenerator` が使う） | 反射の一覧、サンプルレート、時間の原点と長さ → 直接音／初期反射の IR（モノラル） |
+| `ReflectionRenderer` | 反射を分数遅延つきの FIR にして足し込む（Step 3）。左右への分け方（Step 5） | 反射の一覧、サンプルレート、時間の原点と長さ（、左耳の向きと分離度）→ 直接音／初期反射の IR（モノラル、左、右） |
 | `RayTracingEngine` | レイトレーシング | 同上＋設定 → エネルギーヒストグラム、描画用のレイの見本 |
-| `ImpulseResponseGenerator` | 波形の生成 | 反射の一覧、ヒストグラム、サンプルレート → 直接音／初期反射／後期残響の IR |
-| `AcousticAnalyzer` | EDC、RT60、EDT、C80 など | IR → 指標と信頼性の印 |
-| `SimulationScene` | 上記の入力をまとめた値型（部屋、音源、聴取者、媒質、設定）。位置の制約を守る関数。JSON との変換 | Step 2 では部屋、音源、聴取者、媒質と位置の制約まで。設定と JSON は後の Step |
-| `WavWriter` | 32 bit float の WAV 書き出し（CLI 用。数十行で書けるので外部ライブラリは使わない） | — |
+| `LateReverb` | 後期残響の波形（Step 5。acoustic-model.md 5.4 節）: ポアソン分布のパルス列、帯域分割、包絡 | ヒストグラム、部屋の体積、サンプルレート、シード → 後期残響の IR（モノラル、左、右）と統計 |
+| `ImpulseResponseGenerator` | 波形の生成（Step 5。鏡像音源の列挙、`ReflectionRenderer`、`LateReverb` を呼ぶ） | シーン、レイトレーシングの設定とヒストグラム、サンプルレート → 直接音／初期反射／後期残響の IR（3 チャンネル） |
+| `AcousticAnalyzer` | EDC、RT60（T30、T20）、EDT、C80、直接音と残響音の比、1/3 オクターブのスペクトル、Sabine 式と Eyring 式（Step 5） | IR → 指標（測れない値は空） |
+| `SimulationScene` | 上記の入力をまとめた値型（部屋、音源、聴取者、媒質、設定）。位置の制約を守る関数。JSON との変換 | Step 2 では部屋、音源、聴取者、媒質と位置の制約まで。設定と JSON は後の Step（Step 5 の CLI はコマンドの引数でシーンを受け取り、JSON は使わない） |
+| `WavWriter` | 32 bit float の WAV 書き出し（Step 5。CLI 用。数十行で書けるので外部ライブラリは使わない） | チャンネルの波形、サンプルレート → WAV のバイト列、ファイル |
 
 `RoomModel` の交差判定は「レイ → 最も近い衝突（点、面の番号、法線、材質）」という関数 1 つにまとめる。ISM だけは直方体専用の列挙を使う。
 
 進捗の通知とキャンセルは、`RayTracingEngine` などの関数に「続けてよいかを返す関数」と「進捗を受け取る関数」を引数で渡す形にする。core はスレッドの作り方を決めない（並列実行の単位＝レイのグループを計算する関数を公開し、どのスレッドで呼ぶかは呼び出し側が決める）。
 
-### 3.2 plugin
+### 3.2 cli（Step 5）
+
+`spatial_cli` は、コマンドの引数でシーン（部屋の寸法、6 面の材質、音源と聴取者の位置と向き、気温と湿度）と設定（品質かレイ数、反射回数の上限、ISM の次数、IR の長さ、サンプルレート、シード、分離度）を受け取り、IR を 32 bit float の WAV に書き、分析の結果を表で出す。使い方は `spatial_cli --help` と README。
+
+- 位置は `applyPositionConstraints` を通す（動かしたら知らせる）。聴取者の向きを指定しなければ、音源の方を向く（水平）。
+- レイトレーシングは、32 のレイのグループを `std::thread` のワーカー（既定は CPU のスレッドの数）で分けて計算し、グループごとの結果を `RayGroupAccumulator` で足す（足す順はグループの番号順なので、スレッドの数によらず同じ結果）。プラグインのスレッドプール（Step 6）とは別の、簡単な実装である。
+- 書き出すもの: 既定は Wet（初期反射＋後期残響）のステレオ。`--direct` で直接音を含め、`--split` で直接音、初期反射、後期残響を別ファイルにし、`--mono` でモノラルにする。
+- 終了コード: 0 は成功、1 は計算か書き出しの失敗、2 は引数の誤り。
+
+### 3.3 plugin
 
 | モジュール | 役割 |
 |---|---|

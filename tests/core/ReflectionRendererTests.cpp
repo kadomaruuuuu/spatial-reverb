@@ -1,6 +1,8 @@
+#include <spatial/AcousticListener.h>
 #include <spatial/AcousticMaterial.h>
 #include <spatial/BandSplit.h>
 #include <spatial/ImageSourceEngine.h>
+#include <spatial/IrChannel.h>
 #include <spatial/IrTimeFrame.h>
 #include <spatial/Medium.h>
 #include <spatial/ReflectionRenderer.h>
@@ -13,6 +15,7 @@
 #include <complex>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -540,4 +543,72 @@ TEST_CASE ("The early IR of a room", "[core][early]")
 
     for (const auto sample : ir)
         CHECK (std::isfinite (sample));
+}
+
+TEST_CASE ("Each early reflection is split between left and right by its direction", "[core][early][stereo]")
+{
+    // Three reflections from the left ear's side, the right ear's side and
+    // straight ahead; the left ear points to -x (yaw 0).
+    const spatial::Vec3 leftEar { -1.0, 0.0, 0.0 };
+    std::vector<ImageSource> images { makeImage (1, 0.010, flat (0.5)), makeImage (1, 0.012, flat (0.4)), makeImage (2, 0.0151, flat (0.3)) };
+    images[0].arrivalDirection = { -1.0, 0.0, 0.0 };
+    images[1].arrivalDirection = { 1.0, 0.0, 0.0 };
+    images[2].arrivalDirection = { 0.0, 1.0, 0.0 };
+    const auto settings = renderSettings (48000.0, 0.005, 0.5);
+    constexpr double separation = 0.8;
+    const auto channels = spatial::renderReflectionChannels (images, settings, leftEar, separation);
+
+    // Mono is renderReflections itself.
+    CHECK (channels[spatial::channelIndex (spatial::IrChannel::mono)] == spatial::renderReflections (images, settings));
+
+    // Each channel is the sum of the images' FIRs with sqrt(g^2) as gain.
+    const ReflectionFilterDesigner designer (48000.0);
+    for (const auto channel : { spatial::IrChannel::left, spatial::IrChannel::right })
+    {
+        CAPTURE (spatial::channelIndex (channel));
+        const auto& ir = channels[spatial::channelIndex (channel)];
+        std::vector<double> expected (ir.size() + 600, 0.0);
+        for (const auto& image : images)
+        {
+            const auto weights = spatial::stereoEnergyWeights (image.arrivalDirection, leftEar, separation);
+            const auto gain = std::sqrt (channel == spatial::IrChannel::left ? weights.left : weights.right);
+            const auto filter = designer.design (image.amplitude, (image.arrivalTimeSeconds - 0.005) * 48000.0);
+            for (std::size_t k = 0; k < filter.taps.size(); ++k)
+            {
+                const auto n = filter.firstSample + static_cast<std::ptrdiff_t> (k);
+                if (n >= 0)
+                    expected[static_cast<std::size_t> (n)] += gain * filter.taps[k];
+            }
+        }
+        REQUIRE (! ir.empty());
+        for (std::size_t n = 0; n < ir.size(); ++n)
+            CHECK_THAT (static_cast<double> (ir[n]), WithinAbs (expected[n], 1e-7));
+    }
+
+    // A single reflection: left^2 + right^2 is mono^2 at every sample (to
+    // float rounding).
+    const auto single = spatial::renderReflectionChannels (std::span<const ImageSource> (images.data(), 1), settings, leftEar, separation);
+    const auto& mono = single[spatial::channelIndex (spatial::IrChannel::mono)];
+    const auto& left = single[spatial::channelIndex (spatial::IrChannel::left)];
+    const auto& right = single[spatial::channelIndex (spatial::IrChannel::right)];
+    REQUIRE (left.size() == mono.size());
+    REQUIRE (right.size() == mono.size());
+    for (std::size_t n = 0; n < mono.size(); ++n)
+    {
+        const auto l = static_cast<double> (left[n]);
+        const auto r = static_cast<double> (right[n]);
+        const auto m = static_cast<double> (mono[n]);
+        CHECK_THAT (l * l + r * r, WithinAbs (m * m, 1e-6 * m * m + 1e-15));
+    }
+
+    // Separation 0: both channels carry sqrt(1/2) of mono; out-of-range
+    // separations are clamped (NaN becomes 0).
+    const auto centred = spatial::renderReflectionChannels (images, settings, leftEar, std::numeric_limits<double>::quiet_NaN());
+    const auto& centredMono = centred[spatial::channelIndex (spatial::IrChannel::mono)];
+    for (std::size_t n = 0; n < centredMono.size(); ++n)
+    {
+        CHECK_THAT (static_cast<double> (centred[1][n]), WithinAbs (std::sqrt (0.5) * static_cast<double> (centredMono[n]), 1e-7));
+        CHECK (centred[1][n] == centred[2][n]);
+    }
+    CHECK (spatial::renderReflectionChannels (images, settings, leftEar, 3.0) == spatial::renderReflectionChannels (images, settings, leftEar, 1.0));
 }

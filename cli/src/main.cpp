@@ -1,0 +1,227 @@
+// spatial_cli: simulates a box room and writes its impulse response as WAV
+// (docs/architecture.md 3.1, development-plan.md Step 5). The ray tracing
+// groups run on std::thread workers; core itself creates no threads.
+
+#include "CliOptions.h"
+
+#include <spatial/AcousticAnalyzer.h>
+#include <spatial/AcousticMaterial.h>
+#include <spatial/ImpulseResponseGenerator.h>
+#include <spatial/RayTracingEngine.h>
+#include <spatial/Version.h>
+#include <spatial/WavWriter.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace
+{
+using spatial::IrChannel;
+
+double secondsSince (std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+}
+
+std::string optionalSeconds (const std::optional<double>& value)
+{
+    char text[32];
+    if (! value)
+        return "     -";
+    std::snprintf (text, sizeof text, "%6.3f", *value);
+    return text;
+}
+
+std::string optionalDb (const std::optional<double>& value)
+{
+    char text[32];
+    if (! value)
+        return "     -";
+    std::snprintf (text, sizeof text, "%6.1f", *value);
+    return text;
+}
+
+spatial::RayTracingResult traceInParallel (const spatial::RayTracer& tracer, unsigned threadCount)
+{
+    spatial::RayGroupAccumulator accumulator (tracer);
+    std::mutex mutex;
+    std::atomic<std::size_t> nextGroup { 0 };
+
+    const auto work = [&] {
+        for (;;)
+        {
+            const auto group = nextGroup.fetch_add (1);
+            if (group >= spatial::RayTracingSettings::groupCount)
+                return;
+            auto result = tracer.traceGroup (group);
+            const std::scoped_lock lock (mutex);
+            accumulator.add (group, std::move (result));
+        }
+    };
+
+    std::vector<std::thread> workers;
+    for (unsigned i = 1; i < threadCount; ++i)
+        workers.emplace_back (work);
+    work();
+    for (auto& worker : workers)
+        worker.join();
+    return accumulator.take();
+}
+
+void printReport (const spatial::SimulationScene& scene, const spatial::cli::Options& options, const spatial::RayTracer& tracer,
+                  const spatial::RayTracingResult& traced, const spatial::ImpulseResponse& response, double traceSeconds, double generateSeconds,
+                  unsigned threads, bool positionsMoved)
+{
+    const auto& size = scene.room.dimensions();
+    const auto& settings = tracer.settings();
+    std::printf ("spatial_cli %s\n", std::string (spatial::libraryVersionString()).c_str());
+    std::printf ("room        %.2f x %.2f x %.2f m (V %.1f m3, S %.1f m2)\n", size.widthM, size.depthM, size.heightM, scene.room.volume(), scene.room.surfaceArea());
+    std::printf ("materials   left %s, right %s, front %s, back %s, floor %s, ceiling %s\n", options.materials[0].c_str(), options.materials[1].c_str(),
+                 options.materials[2].c_str(), options.materials[3].c_str(), options.materials[4].c_str(), options.materials[5].c_str());
+    if (options.scattering)
+        std::printf ("            scattering %.2f on every face (instead of the materials' own)\n", *options.scattering);
+    std::printf ("source      (%.3f, %.3f, %.3f) m\n", scene.source.positionM.x, scene.source.positionM.y, scene.source.positionM.z);
+    std::printf ("listener    (%.3f, %.3f, %.3f) m, yaw %.1f deg, pitch %.1f deg%s\n", scene.listener.positionM.x, scene.listener.positionM.y,
+                 scene.listener.positionM.z, scene.listener.orientation.yawDegrees, scene.listener.orientation.pitchDegrees,
+                 positionsMoved ? " (positions moved into the allowed range)" : "");
+    std::printf ("air         %.1f C, %.0f %% RH, c = %.2f m/s\n", scene.medium.temperatureC(), scene.medium.relativeHumidityPercent(), scene.medium.speedOfSound());
+    std::printf ("IR          %.3f s at %.0f Hz, origin %.4f s (direct sound), N_ism %d, separation %.2f\n", response.timeFrame.lengthSeconds,
+                 response.sampleRateHz, response.timeFrame.originSeconds, settings.imageSourceOrder, settings.stereoSeparation);
+    std::printf ("rays        %llu rays, max %d reflections, seed %llu, receiver radius %.3f m, %u threads, %.3f s\n",
+                 static_cast<unsigned long long> (settings.rayCount), settings.maxReflections, static_cast<unsigned long long> (settings.seed),
+                 tracer.receiverRadiusM(), threads, traceSeconds);
+
+    const auto& statistics = traced.statistics;
+    const auto band = 3; // 1 kHz
+    const auto started = static_cast<double> (statistics.rays) / static_cast<double> (settings.rayCount);
+    std::printf ("            reflections %llu; at 1 kHz: absorbed %.2f %%, ended at L_max %.2f %%, below threshold %.4f %%, at max reflections %.4f %%, lost %llu rays\n",
+                 static_cast<unsigned long long> (statistics.reflections), 100.0 * statistics.absorbed[band] / started,
+                 100.0 * statistics.endedAtMaxPath[band] / started, 100.0 * statistics.endedBelowThreshold[band] / started,
+                 100.0 * statistics.endedAtMaxReflections[band] / started, static_cast<unsigned long long> (statistics.raysLost));
+
+    const auto& late = response.lateStatistics;
+    double unrepresented = 0.0;
+    double histogram = 0.0;
+    for (std::size_t b = 0; b < spatial::simulationBandCount; ++b)
+    {
+        unrepresented += late.unrepresentedEnergy[0][b];
+        histogram += late.histogramEnergy[0][b];
+    }
+    std::printf ("IR build    %.3f s; late carrier %zu pulses, dense from %.3f s; histogram energy without pulses %.3f %%\n", generateSeconds,
+                 late.pulseCount[0], late.denseFromSeconds, histogram > 0.0 ? 100.0 * unrepresented / histogram : 0.0);
+
+    const auto analysis = spatial::analyzeImpulseResponse (response, IrChannel::mono);
+    const auto sabine = spatial::sabineReverberationTimeSeconds (scene.room, scene.medium);
+    const auto eyring = spatial::eyringReverberationTimeSeconds (scene.room, scene.medium);
+    std::printf ("analysis    first reflection %s s, C80 %s dB, D/R %s dB (mono, octave bands; - = not measurable)\n",
+                 optionalSeconds (analysis.firstReflectionSeconds).c_str(), optionalDb (analysis.c80Db).c_str(),
+                 optionalDb (analysis.directToReverberantDb).c_str());
+    std::printf ("   band Hz    T30 s    T20 s    EDT s  range dB  C80 dB  D/R dB  Sabine s  Eyring s\n");
+    for (std::size_t b = 0; b < spatial::simulationBandCount; ++b)
+    {
+        const auto& decay = analysis.decay.bands[b];
+        std::printf ("%8.0f   %s   %s   %s   %6.1f   %s  %s    %6.3f    %6.3f\n", spatial::nominalBandFrequenciesHz[b],
+                     optionalSeconds (decay.t30Seconds).c_str(), optionalSeconds (decay.t20Seconds).c_str(),
+                     optionalSeconds (decay.edtSeconds).c_str(), decay.decayRangeDb, optionalDb (decay.c80Db).c_str(),
+                     optionalDb (analysis.directToReverberantBandsDb[b]).c_str(), sabine[b], eyring[b]);
+    }
+}
+} // namespace
+
+int main (int argc, char** argv)
+{
+    std::vector<std::string_view> arguments;
+    for (int i = 1; i < argc; ++i)
+        arguments.emplace_back (argv[i]);
+
+    const auto parsed = spatial::cli::parseArguments (arguments);
+    if (! parsed.error.empty())
+    {
+        std::fprintf (stderr, "spatial_cli: %s\nRun spatial_cli --help for the options.\n", parsed.error.c_str());
+        return 2;
+    }
+    const auto& options = parsed.options;
+    if (options.help)
+    {
+        std::fputs (spatial::cli::usageText().c_str(), stdout);
+        return 0;
+    }
+    if (options.listMaterials)
+    {
+        for (const auto& material : spatial::presetMaterials())
+            std::printf ("%-16s %s\n", material.id.c_str(), material.name.c_str());
+        return 0;
+    }
+
+    const auto built = spatial::cli::makeScene (options);
+    if (! built.scene)
+    {
+        std::fprintf (stderr, "spatial_cli: %s\n", built.error.c_str());
+        return 2;
+    }
+    const auto& scene = *built.scene;
+
+    const spatial::RayTracer tracer (scene, spatial::cli::makeRayTracingSettings (options, scene));
+    if (! tracer.accepted())
+    {
+        std::fprintf (stderr, "spatial_cli: the scene does not satisfy the position constraints\n");
+        return 1;
+    }
+
+    auto threads = options.threads != 0 ? options.threads : std::max (1u, std::thread::hardware_concurrency());
+    threads = std::min<unsigned> (threads, static_cast<unsigned> (spatial::RayTracingSettings::groupCount));
+
+    const auto traceStart = std::chrono::steady_clock::now();
+    const auto traced = traceInParallel (tracer, threads);
+    const auto traceSeconds = secondsSince (traceStart);
+
+    spatial::ImpulseResponseSettings irSettings;
+    irSettings.sampleRateHz = options.sampleRateHz;
+    const auto generateStart = std::chrono::steady_clock::now();
+    const auto response = spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, irSettings);
+    const auto generateSeconds = secondsSince (generateStart);
+    if (! response.accepted)
+    {
+        std::fprintf (stderr, "spatial_cli: the IR could not be generated\n");
+        return 1;
+    }
+
+    std::vector<IrChannel> channels;
+    if (options.mono)
+        channels = { IrChannel::mono };
+    else
+        channels = { IrChannel::left, IrChannel::right };
+
+    const auto paths = spatial::cli::outputPaths (options);
+    for (std::size_t file = 0; file < paths.size(); ++file)
+    {
+        std::vector<std::vector<float>> waveforms;
+        for (const auto channel : channels)
+        {
+            if (options.parts == spatial::cli::OutputParts::split)
+                waveforms.push_back (spatial::combineParts (response, channel, file == 0, file == 1, file == 2));
+            else
+                waveforms.push_back (spatial::combineParts (response, channel, options.parts == spatial::cli::OutputParts::withDirect));
+        }
+        std::vector<std::span<const float>> spans (waveforms.begin(), waveforms.end());
+        if (! spatial::writeWavFloat32 (paths[file], spans, response.sampleRateHz))
+        {
+            std::fprintf (stderr, "spatial_cli: could not write %s\n", paths[file].string().c_str());
+            return 1;
+        }
+        if (! options.quiet)
+            std::printf ("wrote       %s\n", paths[file].string().c_str());
+    }
+
+    if (! options.quiet)
+        printReport (scene, options, tracer, traced, response, traceSeconds, generateSeconds, threads, built.positionsMoved);
+    return 0;
+}

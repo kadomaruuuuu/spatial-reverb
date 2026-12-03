@@ -2,10 +2,14 @@
 // Not run by ctest. Run by hand, preferably in the release preset:
 //   build/release/tests/spatial_core_bench --benchmark-samples 50
 
+#include <spatial/AcousticAnalyzer.h>
 #include <spatial/AcousticMaterial.h>
 #include <spatial/BandSplit.h>
+#include <spatial/Fft.h>
 #include <spatial/ImageSourceEngine.h>
+#include <spatial/ImpulseResponseGenerator.h>
 #include <spatial/IrTimeFrame.h>
+#include <spatial/LateReverb.h>
 #include <spatial/Medium.h>
 #include <spatial/RandomStream.h>
 #include <spatial/RayTracingEngine.h>
@@ -20,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -198,8 +203,8 @@ TEST_CASE ("Early reflection benchmarks", "[!benchmark]")
 // amplitudes of one and three reflections on each preset material, how
 // closely the direct sound follows its air absorption, and the error of
 // reflections just after the origin (docs/known-limitations.md 2.2). Run
-// with the tag [report].
-TEST_CASE ("Early reflection filter accuracy report", "[report]")
+// with the tags [report][early].
+TEST_CASE ("Early reflection filter accuracy report", "[report][early]")
 {
     for (const auto sampleRate : { 44100.0, 48000.0, 96000.0 })
     {
@@ -659,4 +664,208 @@ TEST_CASE ("Receiver sphere variance report", "[report][raytracing]")
                           << std::setw (5) << rays << " rays, " << (sphereOnly ? "sphere only" : "sphere and diffuse rain")
                           << ": median variation per 1 ms bin " << std::setprecision (3) << medianVariation (1) << ", per 10 ms window " << medianVariation (10) << "\n";
             }
+}
+
+// Not a benchmark: the time to turn a finished ray tracing into the IR
+// (generateImpulseResponse: image sources, early and direct FIRs in three
+// channels, late reverberation in three channels) and to analyse it
+// (analyzeImpulseResponse, mono), for IR lengths 0.5-10 s at 44.1, 48 and
+// 96 kHz, in a 10 x 8 x 4 m room of six preset materials traced at Normal
+// (docs/performance.md 9). Median of 5 runs on one thread. Run with the tag
+// [report].
+TEST_CASE ("IR generation time report", "[report][ir]")
+{
+    const spatial::SimulationScene scene { spatial::RoomModel ({ 10.0, 8.0, 4.0 }, mixedPresetMaterials()), { { 2.5, 2.0, 1.5 }, {} }, { { 7.0, 5.5, 1.7 }, { 30.0, 0.0 } }, {} };
+    const auto preset = spatial::qualityPreset (spatial::SimulationQuality::normal);
+    const auto median = [] (std::vector<double> values) {
+        std::sort (values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+
+    std::cout << std::fixed << "IR length, sample rate: generateImpulseResponse (of which late reverberation), analyzeImpulseResponse [ms]\n";
+    for (const auto lengthSeconds : { 0.5, 2.0, 5.0, 10.0 })
+    {
+        spatial::RayTracingSettings settings;
+        settings.rayCount = preset.rayCount;
+        settings.maxReflections = preset.maxReflections;
+        settings.timeFrame = spatial::wetTimeFrame (scene, lengthSeconds);
+        settings.seed = 1;
+        const spatial::RayTracer tracer (scene, settings);
+        std::vector<spatial::RayTracingResult> results;
+        traceOnPool ({ &tracer }, 16, &results);
+        const auto& histogram = results.front().histogram;
+
+        for (const auto sampleRate : { 44100.0, 48000.0, 96000.0 })
+        {
+            spatial::ImpulseResponseSettings irSettings;
+            irSettings.sampleRateHz = sampleRate;
+            std::vector<double> whole, late, analysis;
+            for (int run = 0; run < 5; ++run)
+            {
+                auto start = std::chrono::steady_clock::now();
+                const auto response = spatial::generateImpulseResponse (scene, tracer.settings(), histogram, irSettings);
+                whole.push_back (std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count());
+
+                spatial::LateReverbSettings lateSettings;
+                lateSettings.sampleRateHz = sampleRate;
+                lateSettings.timeFrame = tracer.settings().timeFrame;
+                lateSettings.roomVolumeM3 = scene.room.volume();
+                lateSettings.speedOfSoundMetresPerSecond = scene.medium.speedOfSound();
+                lateSettings.seed = 1;
+                start = std::chrono::steady_clock::now();
+                const auto lateOnly = spatial::renderLateReverb (histogram, lateSettings);
+                late.push_back (std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count());
+
+                start = std::chrono::steady_clock::now();
+                const auto analysed = spatial::analyzeImpulseResponse (response);
+                analysis.push_back (std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count());
+                REQUIRE (response.accepted);
+                REQUIRE (! lateOnly.channels[0].empty());
+                REQUIRE (analysed.c80Db.has_value());
+            }
+            std::cout << std::setprecision (1) << std::setw (5) << lengthSeconds << " s, " << std::setw (6) << static_cast<int> (sampleRate) << " Hz: "
+                      << std::setw (8) << median (whole) << " (" << std::setw (8) << median (late) << "), " << std::setw (8) << median (analysis) << "\n";
+        }
+    }
+}
+
+// Not a benchmark: condition 8 of acoustic-model.md 5.4 (recorded, not a
+// pass/fail check) and the spread between seeds of conditions 5 and 6
+// (docs/known-limitations.md). Run with the tag [report].
+TEST_CASE ("Late reverberation re-analysis report", "[report][late]")
+{
+    constexpr double sampleRate = 48000.0;
+    constexpr double binWidth = 0.001;
+    const auto makeHistogram = [] (double lengthSeconds, const std::function<spatial::SimulationBands (double)>& energy) {
+        const auto bins = static_cast<std::size_t> (std::ceil (lengthSeconds / binWidth - 1e-9));
+        spatial::EnergyHistogram histogram (bins, binWidth);
+        for (std::size_t bin = 0; bin < bins; ++bin)
+            for (const auto channel : spatial::allIrChannels)
+                histogram.add (channel, bin, energy ((static_cast<double> (bin) + 0.5) * binWidth));
+        return histogram;
+    };
+    const auto settingsFor = [] (double volumeM3, double lengthSeconds, std::uint64_t seed) {
+        spatial::LateReverbSettings settings;
+        settings.sampleRateHz = sampleRate;
+        settings.timeFrame = { 0.02, lengthSeconds };
+        settings.roomVolumeM3 = volumeM3;
+        settings.seed = seed;
+        return settings;
+    };
+    std::cout << std::fixed << std::setprecision (2);
+
+    // Condition 8: bands alternately 0 and -10 dB, the waveform re-analysed
+    // with H_b (the synthesis filters), minus beta_b E_b.
+    {
+        const auto beta = spatial::bandPowerFractions (sampleRate);
+        spatial::SimulationBands energy;
+        for (std::size_t band = 0; band < energy.size(); ++band)
+            energy[band] = band % 2 == 0 ? 1e-6 : 1e-7;
+        const auto histogram = makeHistogram (10.0, [&] (double) { return energy; });
+        const auto late = spatial::renderLateReverb (histogram, settingsFor (1000.0, 10.0, 1));
+        const auto& samples = late.channels[0];
+        const auto size = spatial::nextPowerOfTwo (samples.size());
+        const spatial::Fft fft (static_cast<unsigned> (std::countr_zero (size)));
+        std::vector<std::complex<double>> bins (size);
+        for (std::size_t n = 0; n < samples.size(); ++n)
+            bins[n] = static_cast<double> (samples[n]);
+        fft.forward (bins);
+        std::cout << "condition 8 (bands 10 dB apart), re-analysed with H_b minus beta_b E_b [dB]:";
+        for (std::size_t band = 0; band < energy.size(); ++band)
+        {
+            auto sum = 0.0;
+            for (std::size_t k = 0; k < size; ++k)
+            {
+                const auto weight = spatial::lateReverbBandWeights (static_cast<double> (std::min (k, size - k)) * sampleRate / static_cast<double> (size))[band];
+                sum += weight * weight * std::norm (bins[k]);
+            }
+            sum /= static_cast<double> (size);
+            std::cout << " " << std::showpos << 10.0 * std::log10 (sum / (beta[band] * energy[band] * static_cast<double> (histogram.binCount()))) << std::noshowpos;
+        }
+        std::cout << "\n";
+    }
+
+    // Condition 5: T30 per seed for three profiles, error against the input.
+    struct Profile
+    {
+        const char* name;
+        spatial::SimulationBands reverberationSeconds;
+        double lengthSeconds;
+        double volumeM3;
+    };
+    for (const auto& profile : { Profile { "gentle (1.6 ... 1.1 s)", { 1.6, 1.55, 1.5, 1.45, 1.4, 1.3, 1.2, 1.1 }, 2.5, 2000.0 },
+                                 Profile { "hall (2.4 ... 0.7 s)", { 2.4, 2.2, 2.0, 1.8, 1.6, 1.3, 1.0, 0.7 }, 3.0, 5000.0 },
+                                 Profile { "step x3 at 2.83 kHz (0.95 / 0.30 s)", { 0.95, 0.95, 0.95, 0.95, 0.95, 0.3, 0.3, 0.3 }, 2.0, 300.0 } })
+    {
+        const auto histogram = makeHistogram (profile.lengthSeconds, [&] (double t) {
+            spatial::SimulationBands bands;
+            for (std::size_t band = 0; band < bands.size(); ++band)
+                bands[band] = 1e-6 * std::pow (10.0, -6.0 * t / profile.reverberationSeconds[band]);
+            return bands;
+        });
+        constexpr int seeds = 16;
+        spatial::SimulationBands mean {}, worst {};
+        for (std::uint64_t seed = 1; seed <= seeds; ++seed)
+        {
+            const auto late = spatial::renderLateReverb (histogram, settingsFor (profile.volumeM3, profile.lengthSeconds, seed));
+            const auto decay = spatial::analyzeDecay (late.channels[0], sampleRate, profile.lengthSeconds);
+            for (std::size_t band = 0; band < mean.size(); ++band)
+            {
+                const auto error = decay.bands[band].t30Seconds.value_or (0.0) / profile.reverberationSeconds[band] - 1.0;
+                mean[band] += 100.0 * error / seeds;
+                worst[band] = std::max (worst[band], 100.0 * std::abs (error));
+            }
+        }
+        std::cout << "condition 5, " << profile.name << ", T30 error over " << seeds << " seeds [%]: mean";
+        for (const auto value : mean)
+            std::cout << " " << std::showpos << value << std::noshowpos;
+        std::cout << " | largest";
+        for (const auto value : worst)
+            std::cout << " " << value;
+        std::cout << "\n";
+    }
+
+    // Condition 6: one reflection as an image source and as a histogram
+    // value, per seed.
+    struct Reflection
+    {
+        double volumeM3;
+        double arrivalSeconds;
+    };
+    for (const auto test : { Reflection { 30.0, 0.3 }, Reflection { 1000.0, 0.5 }, Reflection { 100000.0, 1.8 }, Reflection { 100000.0, 0.2 } })
+    {
+        constexpr double amplitude = 0.01;
+        const auto lengthSeconds = test.arrivalSeconds + 0.1;
+        spatial::ImageSource image;
+        image.order = 1;
+        image.arrivalTimeSeconds = 0.02 + test.arrivalSeconds;
+        image.amplitude.fill (amplitude);
+        spatial::ReflectionRenderSettings render;
+        render.sampleRateHz = sampleRate;
+        render.timeFrame = { 0.02, lengthSeconds };
+        const auto early = spatial::renderReflections (std::span<const spatial::ImageSource> (&image, 1), render);
+        auto earlyEnergy = 0.0;
+        for (const auto sample : early)
+            earlyEnergy += static_cast<double> (sample) * static_cast<double> (sample);
+        const auto bin = static_cast<std::size_t> (test.arrivalSeconds / binWidth);
+        const auto histogram = makeHistogram (lengthSeconds, [&] (double t) {
+            spatial::SimulationBands bands {};
+            if (static_cast<std::size_t> (t / binWidth) == bin)
+                bands.fill (amplitude * amplitude);
+            return bands;
+        });
+        std::cout << "condition 6, V " << std::setprecision (0) << test.volumeM3 << " m3, arrival " << std::setprecision (2) << test.arrivalSeconds
+                  << " s, late / early per seed [dB]:";
+        auto mean = 0.0;
+        for (std::uint64_t seed = 1; seed <= 16; ++seed)
+        {
+            const auto late = spatial::renderLateReverb (histogram, settingsFor (test.volumeM3, lengthSeconds, seed));
+            auto lateEnergy = 0.0;
+            for (const auto sample : late.channels[0])
+                lateEnergy += static_cast<double> (sample) * static_cast<double> (sample);
+            mean += lateEnergy / 16.0;
+            std::cout << " " << std::showpos << 10.0 * std::log10 (lateEnergy / earlyEnergy) << std::noshowpos;
+        }
+        std::cout << " | mean energy " << std::showpos << 10.0 * std::log10 (mean / earlyEnergy) << std::noshowpos << "\n";
+    }
 }

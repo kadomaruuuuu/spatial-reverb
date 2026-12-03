@@ -3,6 +3,7 @@
 #include "spatial/AcousticListener.h"
 #include "spatial/FrequencyBands.h"
 #include "spatial/ImageSourceEngine.h"
+#include "spatial/IrChannel.h"
 #include "spatial/IrTimeFrame.h"
 #include "spatial/SimulationScene.h"
 #include "spatial/Vec3.h"
@@ -22,13 +23,9 @@ namespace spatial
 // (docs/acoustic-model.md 4.3 to 4.5): paths with at least one diffuse
 // reflection, and mirror-only paths with more than N_ism reflections.
 
-enum class HistogramChannel
-{
-    mono,
-    left,
-    right
-};
-inline constexpr std::size_t histogramChannelCount = 3;
+// The histogram has the same three channels as the IR (IrChannel.h).
+using HistogramChannel = IrChannel;
+inline constexpr std::size_t histogramChannelCount = irChannelCount;
 
 // E_b[k] (acoustic-model.md 4.5, 5.4): the p^2-equivalent (relative to the
 // free field 1 m from the source) that arrives in time bin k and band b.

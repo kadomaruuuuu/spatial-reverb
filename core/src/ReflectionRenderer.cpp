@@ -1,10 +1,12 @@
 #include "spatial/ReflectionRenderer.h"
 
+#include "spatial/AcousticListener.h"
 #include "spatial/BandSplit.h"
 
 #include "detail/Clamp.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <complex>
@@ -177,20 +179,56 @@ double ReflectionFilterDesigner::magnitude (const SimulationBands& amplitude, st
     return sum;
 }
 
-std::vector<float> renderReflections (std::span<const ImageSource> images, const ReflectionRenderSettings& settings)
+std::size_t irSampleCount (const IrTimeFrame& timeFrame, double sampleRateHz) noexcept
+{
+    const auto lengthSeconds = detail::clampOrLow (timeFrame.lengthSeconds, IrTimeFrame::minLengthSeconds, IrTimeFrame::maxLengthSeconds);
+    return std::max<std::size_t> (1, static_cast<std::size_t> (std::llround (lengthSeconds * clampSampleRate (sampleRateHz))));
+}
+
+void applyIrFadeOut (std::span<double> ir, double sampleRateHz) noexcept
+{
+    // Half-cosine fade over the last 20 ms of T_ir, reaching 0 on the last sample.
+    const auto totalSamples = ir.size();
+    const auto fadeSamples = std::min (totalSamples, static_cast<std::size_t> (std::llround (irFadeOutSeconds * clampSampleRate (sampleRateHz))));
+    for (std::size_t i = 0; i < fadeSamples; ++i)
+    {
+        const auto gain = 0.5 * (1.0 + std::cos (std::numbers::pi * static_cast<double> (i + 1) / static_cast<double> (fadeSamples)));
+        ir[totalSamples - fadeSamples + i] *= gain;
+    }
+}
+
+std::vector<float> toTrimmedFloat (std::span<const double> ir)
+{
+    auto end = ir.size();
+    while (end > 0 && ir[end - 1] == 0.0)
+        --end;
+
+    std::vector<float> result (end);
+    for (std::size_t n = 0; n < end; ++n)
+        result[n] = static_cast<float> (ir[n]);
+    return result;
+}
+
+namespace
+{
+// Adds the FIR of every image in the order range to each output, scaled by
+// gain (image, output), then fades and trims the outputs.
+template <std::size_t outputCount, typename Gains>
+std::array<std::vector<float>, outputCount> renderScaled (std::span<const ImageSource> images, const ReflectionRenderSettings& settings, Gains&& gains)
 {
     const ReflectionFilterDesigner designer (settings.sampleRateHz);
     const auto sampleRate = designer.sampleRateHz();
 
-    const auto lengthSeconds = detail::clampOrLow (settings.timeFrame.lengthSeconds, IrTimeFrame::minLengthSeconds, IrTimeFrame::maxLengthSeconds);
     const auto originSeconds = settings.timeFrame.originSeconds >= 0.0 ? settings.timeFrame.originSeconds : 0.0;
-    const auto totalSamples = std::max<std::size_t> (1, static_cast<std::size_t> (std::llround (lengthSeconds * sampleRate)));
+    const auto totalSamples = irSampleCount (settings.timeFrame, sampleRate);
     // A FIR reaches from N/2 - 1 samples before its position to 3N/2 - 1
     // after it.
     const auto before = static_cast<double> (designer.filterLength() / 2);
     const auto after = 3.0 * before;
 
-    std::vector<double> ir (totalSamples, 0.0);
+    std::array<std::vector<double>, outputCount> irs;
+    for (auto& ir : irs)
+        ir.assign (totalSamples, 0.0);
 
     for (const auto& image : images)
     {
@@ -202,30 +240,45 @@ std::vector<float> renderReflections (std::span<const ImageSource> images, const
             continue;
 
         const auto filter = designer.design (image.amplitude, positionSamples);
-        for (std::size_t k = 0; k < filter.taps.size(); ++k)
+        for (std::size_t output = 0; output < outputCount; ++output)
         {
-            const auto sample = filter.firstSample + static_cast<std::ptrdiff_t> (k);
-            if (sample >= 0 && static_cast<std::size_t> (sample) < totalSamples)
-                ir[static_cast<std::size_t> (sample)] += filter.taps[k];
+            const double gain = gains (image, output);
+            auto& ir = irs[output];
+            for (std::size_t k = 0; k < filter.taps.size(); ++k)
+            {
+                const auto sample = filter.firstSample + static_cast<std::ptrdiff_t> (k);
+                if (sample >= 0 && static_cast<std::size_t> (sample) < totalSamples)
+                    ir[static_cast<std::size_t> (sample)] += gain * filter.taps[k];
+            }
         }
     }
 
-    // Half-cosine fade over the last 20 ms of T_ir, reaching 0 on the last sample.
-    const auto fadeSamples = std::min (totalSamples, static_cast<std::size_t> (std::llround (irFadeOutSeconds * sampleRate)));
-    for (std::size_t i = 0; i < fadeSamples; ++i)
+    std::array<std::vector<float>, outputCount> result;
+    for (std::size_t output = 0; output < outputCount; ++output)
     {
-        const auto gain = 0.5 * (1.0 + std::cos (std::numbers::pi * static_cast<double> (i + 1) / static_cast<double> (fadeSamples)));
-        ir[totalSamples - fadeSamples + i] *= gain;
+        applyIrFadeOut (irs[output], sampleRate);
+        result[output] = toTrimmedFloat (irs[output]);
     }
-
-    auto end = ir.size();
-    while (end > 0 && ir[end - 1] == 0.0)
-        --end;
-
-    std::vector<float> result (end);
-    for (std::size_t n = 0; n < end; ++n)
-        result[n] = static_cast<float> (ir[n]);
     return result;
+}
+} // namespace
+
+std::vector<float> renderReflections (std::span<const ImageSource> images, const ReflectionRenderSettings& settings)
+{
+    auto result = renderScaled<1> (images, settings, [] (const ImageSource&, std::size_t) { return 1.0; });
+    return std::move (result[0]);
+}
+
+IrChannels renderReflectionChannels (std::span<const ImageSource> images, const ReflectionRenderSettings& settings,
+                                     const Vec3& leftEar, double separation)
+{
+    const auto k = detail::clampOrLow (separation, minStereoSeparation, maxStereoSeparation);
+    return renderScaled<irChannelCount> (images, settings, [&] (const ImageSource& image, std::size_t output) {
+        if (output == channelIndex (IrChannel::mono))
+            return 1.0;
+        const auto weights = stereoEnergyWeights (image.arrivalDirection, leftEar, k);
+        return std::sqrt (output == channelIndex (IrChannel::left) ? weights.left : weights.right);
+    });
 }
 
 } // namespace spatial
