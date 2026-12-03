@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace spatial
@@ -23,7 +24,7 @@ namespace spatial
 //    FFT of the whole carrier.
 // 3. Envelope: for every channel, band b and bin k, the gain
 //      g_b[k] = sqrt( sum_window E_b / sum_window P_b )
-//    where E_b is the histogram of the channel and P_b the square sum of
+//    where E_b is the histogram of the channel (sideEnergy below) and P_b the square sum of
 //    the channel's carrier before the band split in each bin: P_C for mono,
 //    rho_b P_C + (1 - rho_b) P_L for the left channel and the same with P_R
 //    for the right one. The window is centred on bin k; it starts as the
@@ -39,6 +40,20 @@ namespace spatial
 // 5. Sum: mono = sum_b g_b d_C,b; left = sum_b g_b (sqrt(rho_b) d_C,b +
 //    sqrt(1 - rho_b) d_L,b); right likewise with d_R,b.
 // The last 20 ms of T_ir are faded out (applyIrFadeOut).
+//
+// rho_b is interauralCorrelation (d_ear, c) for the speakers, or the HRTF's
+// diffuse-field coherence for headphones (sideCorrelation below).
+
+// Where the energy E_b of the left and right channels comes from.
+enum class LateSideEnergy
+{
+    // The left and right channels of the histogram (energy panning; speakers).
+    sideHistograms,
+    // Half of the mono channel each (headphones: the ray tracing gives no
+    // direction to apply the HRTF to, acoustic-model.md 5.3).
+    halfMono
+};
+
 struct LateReverbSettings
 {
     static constexpr double defaultMaxPulseRatePerSecond = 10000.0;
@@ -68,6 +83,11 @@ struct LateReverbSettings
     double maxWindowSeconds = defaultMaxWindowSeconds;
     // d_ear of rho_b. Negative and NaN values become 0 (rho_b = 1).
     double earDistanceM = defaultEarDistanceM;
+    // rho_b of every band, used instead of interauralCorrelation (earDistanceM, c)
+    // when set (headphones: BinauralHrtf::interauralCoherence). Clamped into
+    // 0..1; NaN becomes 0.
+    std::optional<SimulationBands> sideCorrelation;
+    LateSideEnergy sideEnergy = LateSideEnergy::sideHistograms;
     std::uint64_t seed = 0;
 };
 

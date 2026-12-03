@@ -1,5 +1,6 @@
 #pragma once
 
+#include <spatial/ImpulseResponseGenerator.h>
 #include <spatial/Orientation.h>
 #include <spatial/RayTracingEngine.h>
 #include <spatial/RoomModel.h>
@@ -50,6 +51,9 @@ struct Options
     double sampleRateHz = 48000.0;
     std::uint64_t seed = 0;
     int imageSourceOrder = 3;
+    // headphones: the HRTF (binaural); speakers: energy panning with the
+    // separation below (acoustic-model.md 5.3).
+    PlaybackMode playback = PlaybackMode::headphones;
     double stereoSeparation = 0.8;
     double receiverRadiusM = RayTracingSettings::defaultReceiverRadiusM;
     // 0: as many as the hardware has.

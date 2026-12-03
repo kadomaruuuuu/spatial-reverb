@@ -1,6 +1,6 @@
 # 参考資料と出典
 
-状態: Step 5 時点（R5 と 2 節の材質データを Step 2 で、R1 を Step 3 で、R2、R3、R4 の実装を Step 4 で確かめた。Step 5 では R3 の後期残響の手順との違いを決め、R20 を足した。R6 と R8 は照合していない）。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
+状態: Step 5b 時点（R5 と 2 節の材質データを Step 2 で、R1 を Step 3 で、R2、R3、R4 の実装を Step 4 で確かめた。Step 5 では R3 の後期残響の手順との違いを決め、R20 を足した。Step 5b で HRTF のデータ R21 と、それを取り出す h5dump を足した。R6 と R8 は照合していない）。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
 
 ## 1. 音響モデル
 
@@ -19,6 +19,7 @@
 | R18 | EN 12354-6:2003, "Building acoustics — Estimation of acoustic performance of buildings from the performance of elements — Part 6: Sound absorption in enclosed spaces" | 照合だけ。R2 の付録の空気の減衰係数の表の出典を確かめるのに使った（1.4 節の注 6） | 2026-12-02 に、SIS が公開しているスウェーデン版 SS-EN 12354-6:2004 の見本（https://www.sis.se/api/document/preview/35096/ 、英語の原文を含む）で、4.3 節の空気吸収の等価吸音面積の式 (2) とその説明、表 1 とその注を読んだ。見本は規格の一部で、全文は読んでいない |
 | R19 | J. H. Rindel, "Air Attenuation in Octave Bands and How to Normalize Room Acoustic Measurements to a Standard Atmosphere," Applied Sciences 14(22), 10139, 2024（doi:10.3390/app142210139、CC BY） | オクターブ帯域の空気吸収の総和法（帯域の中の純音の倍率の平均。Step 4 で実装。acoustic-model.md 2.2 節）と、中心周波数の値で代表させる近似の誤差（known-limitations.md 2.1 節） | 2026-12-02 に出版社のページ（https://www.mdpi.com/2076-3417/14/22/10139 ）で全文を読んだ。図と表の中身、式の多くは画像で、本文の説明から読んだ。論文が引く ISO 9613-1 の 8 節（オクターブ帯域で中心周波数の値を使える範囲）は、R5 の見本に含まれず、原文を読んでいない |
 | R20 | A. Lundeby, T. E. Vigran, H. Bietz, M. Vorländer, "Uncertainties of measurements in room acoustics," Acustica 81(4), 344–355, 1995 | インパルス応答の雑音の床と、逆積分を打ち切る時刻を求める手順（acoustic-model.md 6 節の減衰の範囲。本設計は簡単にした形） | 原文は読んでいない。書誌情報も、手順の概要（ブロックのパワー、雑音の床、後半の直線と床の交点、打ち切り後の補正）も、記憶と二次的な説明に基づく。本設計の手順は acoustic-model.md 6 節に書いた形で、原論文の手順（反復など）のとおりではない |
+| R21 | RIEC HRTF データベース（東北大学 電気通信研究所 先端音情報システム研究室）の被験者 080（KEMAR のダミーヘッド）。https://www.riec.tohoku.ac.jp/pub/hrtf/index.html 。論文: K. Watanabe, Y. Iwaya, Y. Suzuki, S. Takane, S. Sato, "Dataset of head-related transfer functions measured with a circular loudspeaker array," Acoust. Sci. & Tech. 35(3), 159–165, 2014 | ヘッドホン用の HRTF（acoustic-model.md 5.3.2）と、後期残響の左右のコヒーレンス（5.4 節）。データの取得と利用条件は 3 節 | データの形（865 方向、2 耳、512 タップ、48 kHz、距離 1.5 m、方向の並び）は、SOFA ファイルの中身を h5dump で読んで確かめた（2026-12-03）。論文は読んでいない（書誌情報はデータベースのページの引用の指定による）。測定の方法と、データの単位（音圧か、自由音場での基準か）は確かめていない。本設計は拡散音場で等化するので、測定系の全体の利得は結果に影響しない |
 
 「記憶に基づく記載」とした式と数値は、該当する Step で原文と照合し、違いがあれば設計書を直す。経路の分け方と寄与の式は R3 と（1.2 節）、レイトレーシングの手順、受音球、ヒストグラムは R2 と（1.4 節）照合した。
 
@@ -202,6 +203,8 @@ R2 の付録（303 ページ）は、吸音率の表の大半を、PTB の室内
 | libX11 | 1.8.14（OS のパッケージ。版はこのリポジトリでは固定しない） | MIT AND X11 | パッケージの表示と `/usr/share/licenses/libx11/COPYING` で確認した。Linux のテストのプログラムだけがリンクし、ウィンドウが表示されたかを X サーバーに問い合わせる。JUCE も実行時に読み込む |
 | Xvfb、xvfb-run | xorg-server-xvfb 21.1.25（CI のランナーの OS のパッケージ。2026-12-02 に導入。版はこのリポジトリでは固定しない） | Xvfb は MIT、xvfb-run は GPL-2.0-only | パッケージの表示（MIT と GPL-2.0-only）と、`/usr/share/licenses/xorg-server-xvfb/COPYING`、`/usr/bin/xvfb-run` の冒頭の著作権表示で確認した。CI と手元でテストを動かす道具で、製品にはリンクしない |
 | FFmpeg（`ffmpeg`、`ffprobe`） | 9.0.2（開発機の OS のパッケージ 2:9.0.2-2。2026-12-03 に確認。版はこのリポジトリでは固定しない） | GPL-3.0-only（このパッケージのビルド） | パッケージの表示と、`ffmpeg -L` の表示で確認した。`scripts/render-listening-irs.sh --sound` だけが、外部のコマンドとして呼ぶ（音源の読み込み、畳み込み、音量）。製品にもテストにもリンクせず、CI でも使わない |
+| HDF5 の `h5dump` | 2.2.0（開発機と CI のランナーの OS のパッケージ hdf5 2.2.0-1。2026-12-03 に確認。版はこのリポジトリでは固定しない） | BSD-3-Clause | パッケージの表示（BSD-3-Clause）と `/usr/share/licenses/hdf5/LICENSE` の冒頭で確認した。構成のときに外部のコマンドとして呼び、SOFA ファイル（HDF5 形式）から 3 つのデータセットを取り出す（`cmake/SpatialHrtf.cmake`）。製品にもテストにもリンクしない。取り出したバイト列の SHA-256 を確かめるので、h5dump の版が変わって中身が変われば構成が止まる |
+| RIEC HRTF データベースの被験者 080（R21） | SOFA ファイル `RIEC_hrir_subject_080.sofa`（下の表） | データの利用条件（下） | 2026-12-03 に、データベースのページ（https://www.riec.tohoku.ac.jp/pub/hrtf/index.html ）の条件を読んだ。所有者が、自分で使うことは条件に合うと確かめた（2026-12-03） |
 
 ### 依存の固定と取得（Step 1）
 
@@ -210,8 +213,18 @@ R2 の付録（303 ページ）は、吸音率の表の大半を、PTB の室内
 | `JUCE-9.0.6.tar.gz` | https://github.com/juce-framework/JUCE/archive/refs/tags/9.0.6.tar.gz | `103e6c9d5f17f19bc7b5485a890573609d326513aad4db6b045181f4936ef424` |
 | `Catch2-3.16.1.tar.gz` | https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz | `d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d` |
 | `pluginval-1.0.4-Linux.zip` | https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip | `c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352` |
+| `RIEC_hrir_subject_080.sofa`（4,792,286 バイト。Step 5b） | https://www.riec.tohoku.ac.jp/pub/hrtf/data/RIEC_hrir_subject_080.sofa | `bb79c206c6b1a607bd7e5b1482660b44b307f9146e9a18da4dd51926c6f4f1e9` |
 
-- JUCE と Catch2 は `cmake/SpatialDependencies.cmake` が、pluginval は `scripts/run-pluginval.sh` が取得する。SHA-256 が合わなければ止まる。
+- JUCE と Catch2 は `cmake/SpatialDependencies.cmake` が、pluginval は `scripts/run-pluginval.sh` が、SOFA ファイルは `cmake/SpatialHrtf.cmake` が取得する。SHA-256 が合わなければ止まる。
+- SOFA ファイルから h5dump で取り出したデータセットも、SHA-256 を確かめる（`-d /<名前> -b LE -o <ファイル>`。リトルエンディアンの生のバイト列）。
+
+  | データセット | 取り出したファイル | SHA-256 |
+  |---|---|---|
+  | `Data.IR`（865 × 2 × 512、64 bit 浮動小数点） | `ir.bin` | `dcd558d6035cf97d2e4d9dc5a387740f6ff216b4443afca109c6999078849928` |
+  | `SourcePosition`（865 × 3、方位角 °、仰角 °、距離 m） | `source-position.bin` | `eb842a3a86d47bc436be35d3758b11809e142bcc11dcdb767284dc0a304082aa` |
+  | `Data.SamplingRate`（1、Hz） | `sampling-rate.bin` | `785be3e3bbebb8cf9742b0c7eea63698a3640f7145c9052648f83d54b4c3b6ab` |
+
+  取り出したファイルはビルドのフォルダ（`build/<構成>/hrtf-data/`）に置き、ライブラリ `spatial_hrtf_data`（`hrtf/`）にバイト列として埋め込む。SOFA ファイル、取り出したファイル、埋め込んだライブラリは、どれもリポジトリに入れない（`.cache/` と `build/` は Git の管理の外）。
 - JUCE と Catch2 のアーカイブは、GitHub がタグから作るものである。GitHub が作り方を変えるとハッシュが変わることがあり、そのときは取得が失敗して止まる（別の中身を黙って使うことはない）。中身がタグのコミットと同じことを確かめてから、ハッシュを更新する。
 - ビルドの道具の版（開発機と CI のランナーで共通）: CMake 4.4.4、Ninja 1.13.2、GCC 16.2.1、Clang 23.1.3。
 
@@ -236,6 +249,21 @@ R2 の付録（303 ページ）は、吸音率の表の大半を、PTB の室内
 - JUCE の利用者情報の収集について EULA 10.1 に記載がある。内容はプライバシーポリシーに委ねられており、未確認。
 
 このプロジェクトは配布しない方針で、商用ライセンスを取らずに AGPLv3 のもとで使う（2026-12-02 に決定。requirements.md 6.6）。公式の FAQ（https://juce.com/get-juce/ ）には、JUCE を含むクローズドソースのソフトウェアを組織の外へ “propagating” も “conveying” もしないなら AGPLv3 の条件の内でありうる、という趣旨の記述がある。配布する方針に変えるときは、決め直す。
+
+### RIEC HRTF データベースの利用条件（Step 5b）
+
+データベースのページ（https://www.riec.tohoku.ac.jp/pub/hrtf/index.html 、2026-12-03 に読んだ）の記載の要点。法的な判断ではない。
+
+- 著作権は東北大学 電気通信研究所 先端音情報システム研究室にある（2013 年）。
+- 研究、学術、教育の活動での利用に限り、利用に制限なく無料で使える。トップページには、非営利の学術目的で自由にダウンロードできるとある。
+- 条件は 2 つ。データベースのページと Watanabe ほか 2014 の論文（R21）を引用すること。どんな形でも手を加えたあとのデータを、他人に公開してはならないこと。
+
+本設計の扱い:
+
+- 所有者は、このプロジェクトでの自分の利用が条件に合うと確かめた（2026-12-03）。
+- 埋め込むデータは、左耳から右耳を作り、拡散音場で等化し、遅れを除いて切ったもの（acoustic-model.md 5.3.2）で、手を加えたデータに当たる。そのため、データを含むビルドは他人に渡さない（requirements.md 6.6 節）。いまデータを含むのは `spatial_cli`、`spatial_hrtf_tests`、`spatial_core_bench` で、プラグインは Step 6 から含む予定。
+- データと、データから作った表は Git に入れない。構成のときに取得して SHA-256 を確かめる（上の表）。
+- 引用は、この節と R21、acoustic-model.md 5.3.2 で行う。
 
 ## 4. JUCE の実装の調査
 

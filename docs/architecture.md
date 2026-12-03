@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。
 
 ## 1. リポジトリ構成
 
@@ -8,18 +8,23 @@
 spatial-reverb/
 ├── CMakeLists.txt
 ├── CMakePresets.json
-├── cmake/                  依存の取得（バージョン固定）、警告設定
+├── cmake/                  依存の取得（バージョン固定）、HRTF のデータの取得と取り出し（Step 5b）、警告設定
 ├── core/                   音響シミュレーションのライブラリ（JUCE に依存しない）
 │   ├── include/spatial/    公開ヘッダ
 │   └── src/
 ├── plugin/                 JUCE プラグイン（DSP、スレッド管理、GUI）
 │   └── src/
-├── cli/                    オフライン検証用のコマンド（core だけに依存。Step 5）
+├── hrtf/                   埋め込む HRTF のデータ（spatial_hrtf_data。Step 5b。データそのものは構成のときに取得し、Git には入れない）
+│   ├── include/spatial/    RiecKemar080.h（埋め込んだ測定を読む関数）
+│   ├── src/
+│   └── tools/              バイト列を C++ の配列にする道具（EmbedBytes、標準ライブラリだけ）
+├── cli/                    オフライン検証用のコマンド（core と HRTF のデータだけに依存。Step 5）
 │   └── src/                オプションの読み取り（spatial_cli_options）と main
 ├── tests/
 │   ├── core/               物理演算と音響特性のテスト
 │   ├── plugin/             DSP とプラグインのテスト
 │   ├── cli/                CLI のオプションのテスト
+│   ├── hrtf/               埋め込んだ HRTF のデータのテスト（Step 5b）
 │   ├── sanitizers/         サニタイザが働いていることの確認
 │   ├── support/            テストの補助（オーディオスレッド扱いの呼び出し、X サーバーへの問い合わせ）
 │   └── bench/              パフォーマンス計測
@@ -35,14 +40,19 @@ spatial-reverb/
 |---|---|---|
 | `spatial_core` | 静的ライブラリ | C++20 標準ライブラリのみ |
 | `SpatialReverb` | JUCE プラグイン（VST3、Standalone） | `spatial_core`、JUCE |
+| `spatial_embed_bytes` | 実行ファイル（ビルドのときだけ使う道具。`hrtf/tools/EmbedBytes.cpp`） | C++20 標準ライブラリのみ |
+| `spatial_hrtf_data` | 静的ライブラリ（RIEC の被験者 080 の測定をバイト列として埋め込み、`HrirMeasurement` として返す。Step 5b） | `spatial_core`。構成のときに取り出したファイル（references.md 3 節） |
 | `spatial_cli_options` | 静的ライブラリ（CLI のオプションの読み取りとシーンの組み立て。テストのために分けた） | `spatial_core` |
-| `spatial_cli` | 実行ファイル | `spatial_cli_options`、スレッド（`std::thread`） |
+| `spatial_cli` | 実行ファイル | `spatial_cli_options`、`spatial_hrtf_data`、スレッド（`std::thread`） |
 | `spatial_core_tests` | テスト | `spatial_core`、Catch2 |
 | `spatial_cli_tests` | テスト | `spatial_cli_options`、Catch2 |
+| `spatial_hrtf_tests` | テスト | `spatial_hrtf_data`、Catch2 |
 | `spatial_plugin_tests` | テスト | プラグインのコード、JUCE、Catch2 |
-| `spatial_core_bench` | ベンチマークと計測の報告（ctest では動かさない） | `spatial_core`、Catch2 |
+| `spatial_core_bench` | ベンチマークと計測の報告（ctest では動かさない） | `spatial_core`、`spatial_hrtf_data`、Catch2 |
 
-`spatial_cli` は JUCE に依存しないので、`core-only` の構成でもビルドされる。
+`spatial_cli` と `spatial_hrtf_data` は JUCE に依存しないので、`core-only` の構成でもビルドされる。
+
+HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeasurement`）を受け取って準備する関数だけを持ち、データを含むのは `spatial_hrtf_data` をリンクしたプログラムだけである。データを含むビルドは他人に渡さない（requirements.md 6.6 節）。プラグインは Step 6 から `spatial_hrtf_data` をリンクする予定。
 
 `spatial_core` が JUCE のヘッダを含んでいないことは、JUCE なしでこのターゲットだけをビルドする CI ジョブで確かめる。
 
@@ -59,10 +69,11 @@ spatial-reverb/
 | `AcousticListener` | 聴取者の位置と向き（向きは `Orientation`、ヨー角とピッチ角）。到達方向 → 左右の重み（Step 4） | — |
 | `Medium` | 気温と湿度 → 音速、帯域別の空気吸収（帯域の中の 32 個の純音の平均。acoustic-model.md 2.2 節）。レイトレーシング用には、経路長ごとの倍率の表 `AirAttenuationTable`（Step 4） | 経路長 → 帯域別のエネルギーの倍率 |
 | `ImageSourceEngine` | 鏡像音源の列挙と、描画用の反射経路（Step 3） | 部屋、音源、聴取者 → 反射の一覧（面ごとの反射回数、経路長、時間、方向、帯域別の振幅）。鏡像 1 つ → 反射点の列 |
-| `ReflectionRenderer` | 反射を分数遅延つきの FIR にして足し込む（Step 3）。左右への分け方（Step 5） | 反射の一覧、サンプルレート、時間の原点と長さ（、左耳の向きと分離度）→ 直接音／初期反射の IR（モノラル、左、右） |
+| `ReflectionRenderer` | 反射を分数遅延つきの FIR にして足し込む（Step 3）。左右への分け方（Step 5）。ヘッドホン用は FIR に HRIR を畳み込む（Step 5b） | 反射の一覧、サンプルレート、時間の原点と長さ（、左耳の向きと分離度。ヘッドホン用は聴取者の向きと準備した HRTF）→ 直接音／初期反射の IR（モノラル、左、右） |
+| `Hrtf` | HRTF の準備（Step 5b。acoustic-model.md 5.3.2）: 測定の確かめ、左耳から右耳、立体角、拡散音場の等化、共通の遅れ、コヒーレンス、標本化周波数の変換、いちばん近い方向 | 測定（`HrirMeasurement`）、IR のサンプルレート → 準備した HRTF（`BinauralHrtf`）。到達方向 → 方向の番号 |
 | `RayTracingEngine` | レイトレーシング | 同上＋設定 → エネルギーヒストグラム、描画用のレイの見本 |
-| `LateReverb` | 後期残響の波形（Step 5。acoustic-model.md 5.4 節）: ポアソン分布のパルス列、帯域分割、包絡 | ヒストグラム、部屋の体積、サンプルレート、シード → 後期残響の IR（モノラル、左、右）と統計 |
-| `ImpulseResponseGenerator` | 波形の生成（Step 5。鏡像音源の列挙、`ReflectionRenderer`、`LateReverb` を呼ぶ） | シーン、レイトレーシングの設定とヒストグラム、サンプルレート → 直接音／初期反射／後期残響の IR（3 チャンネル） |
+| `LateReverb` | 後期残響の波形（Step 5。acoustic-model.md 5.4 節）: ポアソン分布のパルス列、帯域分割、包絡 | ヒストグラム、部屋の体積、サンプルレート、シード（、左右のエネルギーの取り方と左右の相関。Step 5b）→ 後期残響の IR（モノラル、左、右）と統計 |
+| `ImpulseResponseGenerator` | 波形の生成（Step 5。鏡像音源の列挙、`ReflectionRenderer`、`LateReverb` を呼ぶ）。再生の方式（`PlaybackMode`。スピーカー用とヘッドホン用、Step 5b）で左右の作り方を選ぶ | シーン、レイトレーシングの設定とヒストグラム、サンプルレート、再生の方式と準備した HRTF → 直接音／初期反射／後期残響の IR（3 チャンネル） |
 | `AcousticAnalyzer` | EDC、RT60（T30、T20）、EDT、C80、直接音と残響音の比、1/3 オクターブのスペクトル、Sabine 式と Eyring 式（Step 5） | IR → 指標（測れない値は空） |
 | `SimulationScene` | 上記の入力をまとめた値型（部屋、音源、聴取者、媒質、設定）。位置の制約を守る関数。JSON との変換 | Step 2 では部屋、音源、聴取者、媒質と位置の制約まで。設定と JSON は後の Step（Step 5 の CLI はコマンドの引数でシーンを受け取り、JSON は使わない） |
 | `WavWriter` | 32 bit float の WAV 書き出し（Step 5。CLI 用。数十行で書けるので外部ライブラリは使わない） | チャンネルの波形、サンプルレート → WAV のバイト列、ファイル |
@@ -73,10 +84,11 @@ spatial-reverb/
 
 ### 3.2 cli（Step 5）
 
-`spatial_cli` は、コマンドの引数でシーン（部屋の寸法、6 面の材質、音源と聴取者の位置と向き、気温と湿度）と設定（品質かレイ数、反射回数の上限、ISM の次数、IR の長さ、サンプルレート、シード、分離度）を受け取り、IR を 32 bit float の WAV に書き、分析の結果を表で出す。使い方は `spatial_cli --help` と README。
+`spatial_cli` は、コマンドの引数でシーン（部屋の寸法、6 面の材質、音源と聴取者の位置と向き、気温と湿度）と設定（品質かレイ数、反射回数の上限、ISM の次数、IR の長さ、サンプルレート、シード、再生の方式、分離度）を受け取り、IR を 32 bit float の WAV に書き、分析の結果を表で出す。使い方は `spatial_cli --help` と README。
 
 - 位置は `applyPositionConstraints` を通す（動かしたら知らせる）。聴取者の向きを指定しなければ、音源の方を向く（水平）。
 - レイトレーシングは、32 のレイのグループを `std::thread` のワーカー（既定は CPU のスレッドの数）で分けて計算し、グループごとの結果を `RayGroupAccumulator` で足す（足す順はグループの番号順なので、スレッドの数によらず同じ結果）。プラグインのスレッドプール（Step 6）とは別の、簡単な実装である。
+- 再生の方式（Step 5b）: `--playback headphones`（既定）では、埋め込んだ HRTF を IR のサンプルレートで準備してから IR を作る。`--playback speakers` では HRTF を使わず、`--separation` の分離度でパンする。
 - 書き出すもの: 既定は Wet（初期反射＋後期残響）のステレオ。`--direct` で直接音を含め、`--split` で直接音、初期反射、後期残響を別ファイルにし、`--mono` でモノラルにする。
 - 終了コード: 0 は成功、1 は計算か書き出しの失敗、2 は引数の誤り。
 
@@ -102,7 +114,8 @@ PluginEditor ──▶ PluginProcessor ──▶ SimulationManager ──▶ spa
      │                 │
      │                 └──▶ ConvolutionEngine / WetProcessor ──▶ JUCE DSP
      └──▶（結果の読み取り、シーンの編集）
-spatial_cli ──▶ spatial_core
+spatial_cli ──▶ spatial_hrtf_data ──▶ spatial_core
+     └──────────────────────────────▶ spatial_core
 ```
 
 矢印の逆向きの依存は作らない。
@@ -114,9 +127,11 @@ spatial_cli ──▶ spatial_core
 | 種類 | 内容 | 保持の方法 |
 |---|---|---|
 | DSP パラメータ | Mix、ゲイン、Pre-Delay など 11 個 | `AudioProcessorValueTreeState`（ホストに公開、オートメーション対応） |
-| 空間の状態 | `SimulationScene`（寸法、材質、位置、向き、気温、湿度、品質、IR の長さ、乱数シード、ISM の次数など） | プラグインの状態の中の `ValueTree`。ホストのパラメータにはしない（requirements.md 6.3 で決定） |
+| 空間の状態 | `SimulationScene`（寸法、材質、位置、向き、気温、湿度、品質、IR の長さ、乱数シード、ISM の次数など）と、再生の方式（ヘッドホン用かスピーカー用か。Step 5b で足した項目。保存は Step 9） | プラグインの状態の中の `ValueTree`。ホストのパラメータにはしない（requirements.md 6.3 で決定） |
 
 空間の状態はオートメーションの対象外である（2026-12-02 に決定）。DAW で部屋や位置の動きを記録して再生することはできない。
+
+再生の方式を切り替えても、レイトレーシングはやり直さない。プラグインは最後のレイトレーシングの結果（ヒストグラム）を持っておき、切り替えのときは IR だけを作り直す（Step 6。acoustic-model.md 5.3 節）。HRTF の準備（RIEC のデータで約 0.07 秒、48 kHz 以外ではさらに変換の時間。performance.md 10 節）は、サンプルレートが決まったときに 1 回だけ行う。
 
 ### 5.2 保存形式
 

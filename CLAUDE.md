@@ -4,7 +4,7 @@ AI エージェントと人の両方に向けた作業ルール。`AGENTS.md` �
 
 ## 現在の位置
 
-Step 0（設計）から Step 4（音響レイトレーシング）までは承認された（どれも 2026-12-02）。Step 5（ハイブリッド IR 生成）は実装し、レビュー待ち。
+Step 0（設計）から Step 5（ハイブリッド IR 生成）までは承認された（Step 4 までは 2026-12-02、Step 5 は 2026-12-03）。Step 5 の試聴を受けて足した Step 5b（ヘッドホン用の HRTF）は実装し、レビュー待ち。
 進み具合は `docs/development-plan.md` を見る。
 
 ## 進め方
@@ -18,6 +18,7 @@ Step 0（設計）から Step 4（音響レイトレーシング）までは承�
 - 物理の式を足したり変えたりしたら、式、単位、出典を `docs/acoustic-model.md` と `docs/references.md` に書く。
 - 依存を足すときは、理由と版とライセンスを `docs/references.md` に書く。版は固定する。
 - 材質の数値は出典のあるものだけを入れる。外挿と推定はそう明記する。
+- HRTF のデータ（RIEC HRTF データベース）と、そこから作った表やファイルは Git に入れない。構成のときに取得し、SHA-256 を確かめる。データの利用条件により、データを含むビルド（`spatial_hrtf_data` をリンクしたもの）は他人に渡さない（`docs/requirements.md` 6.6 節、`docs/references.md` 3 節）。
 
 ## Step 完了時の報告
 
@@ -47,21 +48,21 @@ Step 0（設計）から Step 4（音響レイトレーシング）までは承�
 
 ## ビルドとテスト
 
-必要なもの: CMake 3.25 以上、Ninja、C++20 の GCC か Clang（`rtsan` の構成だけは Clang 20 以上）。Linux では JUCE が使うパッケージ（X11、Xi、FreeType、fontconfig、ALSA など）。
+必要なもの: CMake 3.25 以上、Ninja、C++20 の GCC か Clang（`rtsan` の構成だけは Clang 20 以上）、HDF5 の `h5dump`（構成のときに HRTF のデータを取り出す。見つからなければ構成が止まる。別の場所なら `-DSPATIAL_H5DUMP=<パス>`）。Linux では JUCE が使うパッケージ（X11、Xi、FreeType、fontconfig、ALSA など）。
 
 ```sh
-cmake --preset debug          # 構成。初回は JUCE と Catch2 を取得し、SHA-256 を確かめる
+cmake --preset debug          # 構成。初回は JUCE、Catch2、HRTF のデータを取得し、SHA-256 を確かめる
 cmake --build --preset debug  # ビルド
 ctest --preset debug          # テスト
 scripts/run-pluginval.sh "build/debug/plugin/SpatialReverb_artefacts/Debug/VST3/Spatial Reverb.vst3" 5
 ```
 
-- プリセット: `debug`、`release`、`asan`（AddressSanitizer＋UndefinedBehaviorSanitizer）、`tsan`（ThreadSanitizer）、`rtsan`（Clang の RealtimeSanitizer）、`core-only`（JUCE なしで `spatial_core`、`spatial_cli` とそれらのテストだけ）。
+- プリセット: `debug`、`release`、`asan`（AddressSanitizer＋UndefinedBehaviorSanitizer）、`tsan`（ThreadSanitizer）、`rtsan`（Clang の RealtimeSanitizer）、`core-only`（JUCE なしで `spatial_core`、`spatial_hrtf_data`、`spatial_cli` とそれらのテストだけ）。
 - CI と同じく警告をエラーにするには、構成のときに `-DSPATIAL_WARNINGS_AS_ERRORS=ON` を付ける。
 - 取得したアーカイブは `.cache/downloads/` に置いて使い回す（環境変数 `SPATIAL_DOWNLOAD_CACHE` で場所を変えられる）。手元のソースを使うときは `-DFETCHCONTENT_SOURCE_DIR_JUCE=<パス>` か `-DFETCHCONTENT_SOURCE_DIR_CATCH2=<パス>` を付ける。そのときアーカイブはダウンロードしない。`scripts/check-local-sources.sh <Catch2 のソース> [<JUCE のソース>]` で確かめられる（CI の `release` の構成で実行）。
 - JUCE は Linux では X11 だけを使う（Wayland のデスクトップでは XWayland 経由）。`DISPLAY` がないと、ウィンドウを開くテスト（`[gui]`）はスキップになり、pluginval は GUI のテストを省く。`DISPLAY` があるのに X サーバーに接続できないときは、テストは失敗し、pluginval のスクリプトは止まる。画面のない環境では `xvfb-run -a ctest --preset debug` のように Xvfb の仮想の画面を使える。`SPATIAL_REQUIRE_DISPLAY=1` にすると、`DISPLAY` がないときもスキップせずに失敗にする（CI で使う）。
-- `spatial_core` の部品の速さは `build/release/tests/spatial_core_bench "[!benchmark]"` で測る（ctest では動かさない。結果は `docs/performance.md` 6、7 節）。初期反射の FIR の帯域ごとの誤差の表は `spatial_core_bench "[report][early]"` で出す（`docs/known-limitations.md` 2.2 節）。レイトレーシングの計算時間、打ち切りによる損失、壁際のばらつきは `spatial_core_bench "[raytracing]"` で出す（`docs/performance.md` 8 節）。IR 生成の時間は `spatial_core_bench "[report][ir]"`（9 節）、後期残響の再分析の条件 5、6、8 のシードごとの値は `spatial_core_bench "[report][late]"`（`docs/acoustic-model.md` 5.4 節）。
-- `build/release/cli/spatial_cli` は、引数で指定した直方体の部屋の IR を 32 bit float の WAV に書き、分析の表を出す（`--help`、README）。試聴用の IR は `scripts/render-listening-irs.sh` で作る（既定の書き出し先 `listening/step-5/` は Git の管理の外）。`--sound FILE` を付けると、その音源を各部屋に通した WAV を作る（ffmpeg が必要。development-plan.md 3.5 節）。
+- `spatial_core` の部品の速さは `build/release/tests/spatial_core_bench "[!benchmark]"` で測る（ctest では動かさない。結果は `docs/performance.md` 6、7 節）。初期反射の FIR の帯域ごとの誤差の表は `spatial_core_bench "[report][early]"` で出す（`docs/known-limitations.md` 2.2 節）。レイトレーシングの計算時間、打ち切りによる損失、壁際のばらつきは `spatial_core_bench "[raytracing]"` で出す（`docs/performance.md` 8 節）。IR 生成の時間は `spatial_core_bench "[report][ir]"`（9、10 節）、HRTF の準備の時間は `spatial_core_bench "[report][hrtf]"`（10 節）、後期残響の再分析の条件 5、6、8 のシードごとの値は `spatial_core_bench "[report][late]"`（`docs/acoustic-model.md` 5.4 節）。
+- `build/release/cli/spatial_cli` は、引数で指定した直方体の部屋の IR を 32 bit float の WAV に書き、分析の表を出す（`--help`、README）。試聴用の IR は `scripts/render-listening-irs.sh` で作る（既定の書き出し先 `listening/step-5/` は Git の管理の外）。`--sound FILE` を付けると、その音源を各部屋に通した WAV を作る（ffmpeg が必要。development-plan.md 3.5 節）。`--playback headphones|speakers` で再生の方式を選ぶ（CLI と同じく既定はヘッドホン）。
 - テストの実行中に JUCE のアサーション（`jassert`）が 1 回でも出たら、テストのプログラムは失敗で終わる（`tests/plugin/TestMain.cpp`）。
 - オーディオスレッドで呼ばれるコードをテストするときは、呼び出しを `spatial::test::runAsAudioThread` で包む。`rtsan` の構成では、その中でメモリの確保やブロックするロックが起きるとテストが止まる。
 - CI（`.github/workflows/ci.yml`）は組織の自前のランナー（ラベル `fast`）で、Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）を動かす。テストと pluginval は Xvfb の仮想の画面の上で、GUI のテストも含めて動かす。

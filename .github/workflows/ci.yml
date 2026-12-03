@@ -7,8 +7,11 @@
 # manager). SPATIAL_REQUIRE_DISPLAY=1 makes the window test and pluginval's
 # GUI tests fail instead of being skipped if the virtual display is missing.
 #
-# Downloaded archives (JUCE, Catch2, pluginval) are kept in the runner's tool
-# cache and checked against their SHA-256 on every run.
+# Downloaded archives (JUCE, Catch2, pluginval) and the HRTF data set (RIEC
+# subject 080, read with the runner's h5dump) are kept in the runner's tool
+# cache and checked against their SHA-256 on every run. Nothing is uploaded:
+# the builds contain the HRTF data, which must not be given to others
+# (docs/requirements.md 6.6).
 
 name: CI
 
@@ -56,6 +59,7 @@ jobs:
           clang++ --version | head -n 1
           command -v Xvfb xvfb-run
           pacman -Q xorg-server-xvfb
+          h5dump --version
 
       - name: Configure
         run: cmake --preset "${{ matrix.preset }}" -DSPATIAL_WARNINGS_AS_ERRORS=ON

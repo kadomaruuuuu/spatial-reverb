@@ -1,6 +1,8 @@
 // spatial_cli: simulates a box room and writes its impulse response as WAV
 // (docs/architecture.md 3.1, development-plan.md Step 5). The ray tracing
-// groups run on std::thread workers; core itself creates no threads.
+// groups run on std::thread workers; core itself creates no threads. For the
+// headphone playback it prepares the embedded HRTF (spatial_hrtf_data) at the
+// IR's sample rate.
 
 #include "CliOptions.h"
 
@@ -8,6 +10,8 @@
 #include <spatial/AcousticMaterial.h>
 #include <spatial/ImpulseResponseGenerator.h>
 #include <spatial/RayTracingEngine.h>
+#include <spatial/ReflectionRenderer.h>
+#include <spatial/RiecKemar080.h>
 #include <spatial/Version.h>
 #include <spatial/WavWriter.h>
 
@@ -16,10 +20,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace
@@ -78,7 +84,7 @@ spatial::RayTracingResult traceInParallel (const spatial::RayTracer& tracer, uns
 
 void printReport (const spatial::SimulationScene& scene, const spatial::cli::Options& options, const spatial::RayTracer& tracer,
                   const spatial::RayTracingResult& traced, const spatial::ImpulseResponse& response, double traceSeconds, double generateSeconds,
-                  unsigned threads, bool positionsMoved)
+                  double hrtfSeconds, unsigned threads, bool positionsMoved)
 {
     const auto& size = scene.room.dimensions();
     const auto& settings = tracer.settings();
@@ -93,8 +99,12 @@ void printReport (const spatial::SimulationScene& scene, const spatial::cli::Opt
                  scene.listener.positionM.z, scene.listener.orientation.yawDegrees, scene.listener.orientation.pitchDegrees,
                  positionsMoved ? " (positions moved into the allowed range)" : "");
     std::printf ("air         %.1f C, %.0f %% RH, c = %.2f m/s\n", scene.medium.temperatureC(), scene.medium.relativeHumidityPercent(), scene.medium.speedOfSound());
-    std::printf ("IR          %.3f s at %.0f Hz, origin %.4f s (direct sound), N_ism %d, separation %.2f\n", response.timeFrame.lengthSeconds,
-                 response.sampleRateHz, response.timeFrame.originSeconds, settings.imageSourceOrder, settings.stereoSeparation);
+    std::printf ("IR          %.3f s at %.0f Hz, origin %.4f s (direct sound), N_ism %d\n", response.timeFrame.lengthSeconds,
+                 response.sampleRateHz, response.timeFrame.originSeconds, settings.imageSourceOrder);
+    if (options.playback == spatial::PlaybackMode::headphones)
+        std::printf ("playback    headphones: HRTF of the %s, prepared in %.3f s\n", std::string (spatial::hrtfdata::riecKemar080Description).c_str(), hrtfSeconds);
+    else
+        std::printf ("playback    speakers: energy panning, separation %.2f\n", settings.stereoSeparation);
     std::printf ("rays        %llu rays, max %d reflections, seed %llu, receiver radius %.3f m, %u threads, %.3f s\n",
                  static_cast<unsigned long long> (settings.rayCount), settings.maxReflections, static_cast<unsigned long long> (settings.seed),
                  tracer.receiverRadiusM(), threads, traceSeconds);
@@ -185,6 +195,20 @@ int main (int argc, char** argv)
 
     spatial::ImpulseResponseSettings irSettings;
     irSettings.sampleRateHz = options.sampleRateHz;
+    irSettings.playback = options.playback;
+    double hrtfSeconds = 0.0;
+    if (options.playback == spatial::PlaybackMode::headphones)
+    {
+        const auto hrtfStart = std::chrono::steady_clock::now();
+        auto hrtf = spatial::prepareBinauralHrtf (spatial::hrtfdata::riecKemar080(), spatial::clampSampleRate (options.sampleRateHz));
+        hrtfSeconds = secondsSince (hrtfStart);
+        if (! hrtf)
+        {
+            std::fprintf (stderr, "spatial_cli: the embedded HRTF could not be prepared\n");
+            return 1;
+        }
+        irSettings.hrtf = std::make_shared<const spatial::BinauralHrtf> (std::move (*hrtf));
+    }
     const auto generateStart = std::chrono::steady_clock::now();
     const auto response = spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, irSettings);
     const auto generateSeconds = secondsSince (generateStart);
@@ -222,6 +246,6 @@ int main (int argc, char** argv)
     }
 
     if (! options.quiet)
-        printReport (scene, options, tracer, traced, response, traceSeconds, generateSeconds, threads, built.positionsMoved);
+        printReport (scene, options, tracer, traced, response, traceSeconds, generateSeconds, hrtfSeconds, threads, built.positionsMoved);
     return 0;
 }

@@ -281,4 +281,84 @@ IrChannels renderReflectionChannels (std::span<const ImageSource> images, const 
     });
 }
 
+std::array<std::vector<float>, 2> renderBinauralReflections (std::span<const ImageSource> images, const ReflectionRenderSettings& settings,
+                                                             const Orientation& orientation, const BinauralHrtf& hrtf)
+{
+    const ReflectionFilterDesigner designer (settings.sampleRateHz);
+    const auto sampleRate = designer.sampleRateHz();
+    if (hrtf.sampleRateHz() != sampleRate || hrtf.taps() == 0 || hrtf.directionCount() == 0)
+        return {};
+
+    const auto originSeconds = settings.timeFrame.originSeconds >= 0.0 ? settings.timeFrame.originSeconds : 0.0;
+    const auto totalSamples = irSampleCount (settings.timeFrame, sampleRate);
+    const auto hrirTaps = hrtf.taps();
+    // The HRIR starts leadTaps before the time the sound reaches the head.
+    const auto lead = static_cast<std::ptrdiff_t> (hrtf.leadTaps());
+    // A reflection FIR reaches from N/2 - 1 samples before its position to
+    // 3N/2 - 1 after it, and the HRIR adds lead more before and the rest of
+    // its taps after.
+    const auto before = static_cast<double> (designer.filterLength() / 2) + static_cast<double> (lead);
+    const auto after = 3.0 * static_cast<double> (designer.filterLength() / 2) + static_cast<double> (hrirTaps);
+
+    // One FFT convolution per image, long enough for the whole FIR and HRIR.
+    const auto fftSize = nextPowerOfTwo (2 * designer.filterLength() - 1 + hrirTaps - 1);
+    const Fft fft (static_cast<unsigned> (std::countr_zero (fftSize)));
+    std::vector<std::complex<double>> firSpectrum (fftSize);
+    std::vector<std::complex<double>> hrirSpectrum (fftSize);
+
+    std::array<std::vector<double>, 2> irs;
+    for (auto& ir : irs)
+        ir.assign (totalSamples, 0.0);
+
+    for (const auto& image : images)
+    {
+        if (image.order < settings.minOrder || image.order > settings.maxOrder)
+            continue;
+
+        const auto positionSamples = (image.arrivalTimeSeconds - originSeconds) * sampleRate;
+        if (! (positionSamples > -after && positionSamples < static_cast<double> (totalSamples) + before))
+            continue;
+
+        const auto filter = designer.design (image.amplitude, positionSamples);
+        if (filter.taps.empty())
+            continue;
+        const auto direction = hrtf.nearestDirection (toListenerFrame (image.arrivalDirection, orientation));
+
+        // The FIR x and the HRIR pair packed as h = h_L + j h_R. With X and H
+        // their spectra, X H is the spectrum of x * h_L + j x * h_R: both ears
+        // come out of one inverse FFT, the left in the real part.
+        std::fill (firSpectrum.begin(), firSpectrum.end(), std::complex<double> {});
+        std::fill (hrirSpectrum.begin(), hrirSpectrum.end(), std::complex<double> {});
+        for (std::size_t k = 0; k < filter.taps.size(); ++k)
+            firSpectrum[k] = filter.taps[k];
+        const auto left = hrtf.left (direction);
+        const auto right = hrtf.right (direction);
+        for (std::size_t t = 0; t < hrirTaps; ++t)
+            hrirSpectrum[t] = { left[t], right[t] };
+        fft.forward (firSpectrum);
+        fft.forward (hrirSpectrum);
+        for (std::size_t k = 0; k < fftSize; ++k)
+            firSpectrum[k] *= hrirSpectrum[k];
+        fft.inverse (firSpectrum);
+
+        const auto length = filter.taps.size() + hrirTaps - 1;
+        for (std::size_t k = 0; k < length; ++k)
+        {
+            const auto sample = filter.firstSample + static_cast<std::ptrdiff_t> (k) - lead;
+            if (sample < 0 || static_cast<std::size_t> (sample) >= totalSamples)
+                continue;
+            irs[0][static_cast<std::size_t> (sample)] += binauralChannelGain * firSpectrum[k].real();
+            irs[1][static_cast<std::size_t> (sample)] += binauralChannelGain * firSpectrum[k].imag();
+        }
+    }
+
+    std::array<std::vector<float>, 2> result;
+    for (std::size_t ear = 0; ear < 2; ++ear)
+    {
+        applyIrFadeOut (irs[ear], sampleRate);
+        result[ear] = toTrimmedFloat (irs[ear]);
+    }
+    return result;
+}
+
 } // namespace spatial

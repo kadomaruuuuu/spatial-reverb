@@ -9,6 +9,8 @@
 #include <spatial/ReflectionRenderer.h>
 #include <spatial/SimulationScene.h>
 
+#include "SyntheticHrtf.h"
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -18,6 +20,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -473,5 +476,121 @@ TEST_CASE ("In a diffuse room the IR's reverberation time is close to Eyring's f
         CAPTURE (band, decay.t30Seconds.value_or (-1.0), eyring[band], sabine[band]);
         REQUIRE (decay.t30Seconds.has_value());
         CHECK (std::abs (*decay.t30Seconds / eyring[band] - 1.0) < 0.15);
+    }
+}
+
+TEST_CASE ("Both playback modes come from one ray tracing, with the same mono IR", "[core][ir][stereo][hrtf]")
+{
+    // The source straight to the listener's left (the listener faces +y, so
+    // its left is -x). One ray tracing; the IR in every playback mode.
+    const auto scene = makeScene ({ 7.0, 6.0, 3.2 }, uniform (flatMaterial (0.2, 0.3)), { 2.0, 4.2, 1.5 }, { 5.0, 4.2, 1.5 }, 0.0);
+    const spatial::RayTracer tracer (scene, makeSettings (scene, 8192, 0.8, 3));
+    const auto traced = spatial::traceRays (scene, tracer.settings());
+    REQUIRE (traced.accepted);
+    const auto hrtf = std::make_shared<const spatial::BinauralHrtf> (*spatial::equaliseHrtf (spatial::test::makeMeasurement()));
+
+    const auto generate = [&] (spatial::PlaybackMode playback, std::shared_ptr<const spatial::BinauralHrtf> set) {
+        spatial::ImpulseResponseSettings settings;
+        settings.playback = playback;
+        settings.hrtf = std::move (set);
+        auto response = spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, settings);
+        REQUIRE (response.accepted);
+        return response;
+    };
+    const auto byDefault = spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, {});
+    const auto speakers = generate (spatial::PlaybackMode::speakers, hrtf);
+    const auto headphones = generate (spatial::PlaybackMode::headphones, hrtf);
+    const auto withoutHrtf = generate (spatial::PlaybackMode::headphones, nullptr);
+    const auto otherRate = generate (spatial::PlaybackMode::headphones, std::make_shared<const spatial::BinauralHrtf> (spatial::resampleHrtf (*hrtf, 96000.0)));
+
+    // The default is the speakers, which need no HRTF and ignore one.
+    CHECK (byDefault.direct == speakers.direct);
+    CHECK (byDefault.early == speakers.early);
+    CHECK (byDefault.late == speakers.late);
+
+    // The mono IR and its statistics are the same in every mode.
+    const auto mono = spatial::channelIndex (IrChannel::mono);
+    for (const auto* response : { &headphones, &withoutHrtf, &otherRate })
+    {
+        CHECK (response->direct[mono] == speakers.direct[mono]);
+        CHECK (response->early[mono] == speakers.early[mono]);
+        CHECK (response->late[mono] == speakers.late[mono]);
+        CHECK (response->lateStatistics.histogramEnergy[mono] == speakers.lateStatistics.histogramEnergy[mono]);
+        CHECK (response->lateStatistics.pulseCount == speakers.lateStatistics.pulseCount);
+        CHECK (response->firstReflectionSeconds == speakers.firstReflectionSeconds);
+    }
+
+    // Both modes have left and right channels, and they differ.
+    for (const auto channel : { IrChannel::left, IrChannel::right })
+    {
+        const auto index = spatial::channelIndex (channel);
+        for (const auto* response : { &speakers, &headphones })
+        {
+            CHECK (! response->direct[index].empty());
+            CHECK (! response->early[index].empty());
+            CHECK (! response->late[index].empty());
+        }
+        CHECK (headphones.direct[index] != speakers.direct[index]);
+        CHECK (headphones.early[index] != speakers.early[index]);
+        CHECK (headphones.late[index] != speakers.late[index]);
+    }
+
+    // Headphones: the direct sound from the left is louder in the left ear
+    // (the synthetic HRIRs differ by a factor of 3 there).
+    const auto left = spatial::channelIndex (IrChannel::left);
+    const auto right = spatial::channelIndex (IrChannel::right);
+    CHECK_THAT (10.0 * std::log10 (energy (headphones.direct[left]) / energy (headphones.direct[right])), WithinAbs (20.0 * std::log10 (3.0), 0.1));
+    // The late part: half the mono histogram in each ear, so both ears
+    // together carry the mono energy.
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        CHECK (headphones.lateStatistics.histogramEnergy[left][band] == 0.5 * headphones.lateStatistics.histogramEnergy[mono][band]);
+        CHECK (headphones.lateStatistics.histogramEnergy[right][band] == 0.5 * headphones.lateStatistics.histogramEnergy[mono][band]);
+    }
+    CHECK (std::abs (10.0 * std::log10 ((energy (headphones.late[left]) + energy (headphones.late[right])) / energy (headphones.late[mono]))) < 0.3);
+
+    // Without the HRTF at the IR's sample rate the IR is mono only.
+    for (const auto* response : { &withoutHrtf, &otherRate })
+        for (const auto index : { left, right })
+        {
+            CHECK (response->direct[index].empty());
+            CHECK (response->early[index].empty());
+            CHECK (response->late[index].empty());
+        }
+}
+
+TEST_CASE ("In a symmetric scene the headphone channels are mirror images, correlated as the HRTF", "[core][ir][acoustics][stereo][hrtf]")
+{
+    // The scene of the speakers' symmetry test, with the synthetic HRTF (a
+    // symmetric head). The direct sound and the early reflections are mirror
+    // images: band energies of left and right within 10^-4. The late part
+    // gives both ears half the mono histogram, so their band energies are
+    // the same in expectation; with one seed they spread (16 seeds: up to
+    // 1.4 dB, as for the speakers, known-limitations.md), so the whole IR
+    // within 1.5 dB. The correlation of the late left and right in each band
+    // is near the HRTF's rho_b (within 0.15, as for the speakers).
+    const auto scene = makeScene ({ 8.0, 10.0, 4.0 }, uniform (flatMaterial (0.12, 0.5)), { 4.0, 3.0, 1.5 }, { 4.0, 7.0, 1.6 }, 0.0);
+    const auto hrtf = std::make_shared<const spatial::BinauralHrtf> (*spatial::equaliseHrtf (spatial::test::makeMeasurement()));
+    spatial::ImpulseResponseSettings settings;
+    settings.playback = spatial::PlaybackMode::headphones;
+    settings.hrtf = hrtf;
+    const auto response = spatial::simulateImpulseResponse (scene, makeSettings (scene, 16384, 1.5), settings);
+    REQUIRE (response.accepted);
+    const auto sampleRate = response.sampleRateHz;
+
+    const auto whole = bandEnergies (spatial::combineParts (response, IrChannel::left, true), spatial::combineParts (response, IrChannel::right, true), sampleRate);
+    const auto direct = bandEnergies (response.direct[1], response.direct[2], sampleRate);
+    const auto early = bandEnergies (response.early[1], response.early[2], sampleRate);
+    const auto late = bandEnergies (response.late[1], response.late[2], sampleRate);
+    const auto& rho = hrtf->interauralCoherence();
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        CHECK_THAT (direct[band].left, WithinRel (direct[band].right, 1e-4));
+        CHECK_THAT (early[band].left, WithinRel (early[band].right, 1e-4));
+        CHECK (std::abs (10.0 * std::log10 (whole[band].left / whole[band].right)) < 1.5);
+        const auto correlation = late[band].product / std::sqrt (late[band].left * late[band].right);
+        CAPTURE (correlation, rho[band]);
+        CHECK (std::abs (correlation - rho[band]) < 0.15);
     }
 }

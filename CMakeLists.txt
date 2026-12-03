@@ -28,8 +28,10 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(SpatialSanitizers)
 include(SpatialWarnings)
 include(SpatialDependencies)
+include(SpatialHrtf)
 
 add_subdirectory(core)
+add_subdirectory(hrtf)
 add_subdirectory(cli)
 
 if(SPATIAL_BUILD_PLUGIN)
