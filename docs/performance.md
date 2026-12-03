@@ -428,5 +428,7 @@ Step 5b の作業ツリー、Xvfb の上、`SPATIAL_REQUIRE_DISPLAY=1`、警告�
 
 どの構成でも、2 番目に長いのは Step 5b で足した「与えた左右の相関が 2 点の相関の代わりに使われる」テスト（`LateReverbTests.cpp`。8 つの帯域の相関を、左右のヒストグラムとモノラルの半分の 2 通りで測る）で、`debug` で 9.7 秒、`asan` で 27.3 秒、`tsan` で 76.9 秒、`rtsan` で 13.8 秒だった。Step 5b で足したテストは 20 件（core が 14 件、`spatial_hrtf_tests` が 6 件）。`tsan` では、埋め込んだデータを 44.1 kHz と 96 kHz に変換するテストが 31.2 秒で、その次に長い。
 
+`scripts/check-local-sources.sh`（Step 5b のレビューのあとで、HRTF の SOFA ファイルの確認を 2 つ足した。5 節）は 16.7 秒（1 回だけの計測。手元で実行）。
+
 Step 5（9.1 節）と比べると、`tsan` は 527.5 秒から 724.6 秒に増えた。CI の 1 つのジョブの上限（30 分。ビルドを含む）の内側だが、`tsan` のジョブはビルドと合わせて上限の半分を超える見込みである（CI での時間は、Pull Request の CI で確かめる）。
 

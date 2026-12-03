@@ -78,6 +78,8 @@ jobs:
           xvfb-run --auto-servernum --server-args="-screen 0 1920x1200x24 -nolisten tcp"
           scripts/run-pluginval.sh "build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3" 5
 
-      - name: Local source trees are used without downloading
+      - name: Local source trees and the local HRTF data set are used without downloading
         if: matrix.preset == 'release'
-        run: scripts/check-local-sources.sh build/release/_deps/catch2-src build/release/_deps/juce-src
+        run: >-
+          scripts/check-local-sources.sh --hrtf "$SPATIAL_DOWNLOAD_CACHE/RIEC_hrir_subject_080.sofa"
+          build/release/_deps/catch2-src build/release/_deps/juce-src

@@ -45,7 +45,7 @@ CI では、テストを Xvfb（ウィンドウマネージャーのない仮想
 | `plugin self-test: without DISPLAY the window test fails when a display is required` | `SPATIAL_REQUIRE_DISPLAY=1` で `DISPLAY` がないと、ウィンドウのテストが失敗する |
 | `rtsan: an allocation on the audio thread is detected`（`rtsan` だけ） | RealtimeSanitizer が報告を出して止める |
 | `asan: a memory leak is detected`（`asan` だけ） | LeakSanitizer がリークを報告する。ptrace が使えない環境ではリークの検査が動かず、このテストが失敗する |
-| `scripts/check-local-sources.sh`（CI の `release`） | `FETCHCONTENT_SOURCE_DIR_<名前>` で手元のソースを指定すると、ダウンロードせずに構成できる。通信を遮断し、空のダウンロード置き場で確かめる。遮断した状態で、指定なしの構成が失敗することも確かめる |
+| `scripts/check-local-sources.sh`（CI の `release`） | `FETCHCONTENT_SOURCE_DIR_<名前>` で手元のソースを、`SPATIAL_HRTF_SOFA_SOURCE` で手元の SOFA ファイルを指定すると、ダウンロードせずに構成できる。通信を遮断し、空のダウンロード置き場で確かめる。遮断した状態で、指定なしの構成が失敗すること、SOFA ファイルを指定しないと HRTF のデータのダウンロードで失敗すること、中身の違うファイルを SOFA ファイルに指定すると SHA-256 で止まることも確かめる（Step 5b のレビューで、HRTF のデータを足したあとこの確認が必ず失敗していたことが分かり、足した） |
 
 ## 3. 物理演算テスト
 

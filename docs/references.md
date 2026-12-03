@@ -216,6 +216,7 @@ R2 の付録（303 ページ）は、吸音率の表の大半を、PTB の室内
 | `RIEC_hrir_subject_080.sofa`（4,792,286 バイト。Step 5b） | https://www.riec.tohoku.ac.jp/pub/hrtf/data/RIEC_hrir_subject_080.sofa | `bb79c206c6b1a607bd7e5b1482660b44b307f9146e9a18da4dd51926c6f4f1e9` |
 
 - JUCE と Catch2 は `cmake/SpatialDependencies.cmake` が、pluginval は `scripts/run-pluginval.sh` が、SOFA ファイルは `cmake/SpatialHrtf.cmake` が取得する。SHA-256 が合わなければ止まる。
+- 手元の SOFA ファイルを使うときは `-DSPATIAL_HRTF_SOFA_SOURCE=<パス>` を付ける。同じ SHA-256 を確かめ、その場所のまま読むので、ダウンロードもダウンロードの置き場への複写もしない（JUCE と Catch2 の `FETCHCONTENT_SOURCE_DIR_<名前>` と同じ扱い。`scripts/check-local-sources.sh` で確かめる）。
 - SOFA ファイルから h5dump で取り出したデータセットも、SHA-256 を確かめる（`-d /<名前> -b LE -o <ファイル>`。リトルエンディアンの生のバイト列）。
 
   | データセット | 取り出したファイル | SHA-256 |

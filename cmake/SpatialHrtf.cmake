@@ -2,7 +2,11 @@
 # docs/references.md 3): the RIEC HRTF Database, subject 080 (KEMAR).
 #
 # The SOFA file is downloaded into SPATIAL_DOWNLOAD_CACHE and checked against
-# its SHA-256, like the archives in SpatialDependencies.cmake. Its impulse
+# its SHA-256, like the archives in SpatialDependencies.cmake. As with
+# FETCHCONTENT_SOURCE_DIR_<NAME> for those, -DSPATIAL_HRTF_SOFA_SOURCE=<file>
+# uses a local copy instead: it is checked against the same SHA-256 and read
+# where it is, so nothing is downloaded or copied into the cache
+# (scripts/check-local-sources.sh). Its impulse
 # responses are a compressed HDF5 dataset, which the C++ standard library
 # cannot read, so h5dump (the HDF5 command line tools) writes the datasets
 # that are needed as raw little-endian binaries at configure time. Their
@@ -18,7 +22,23 @@ set(SPATIAL_HRTF_SOFA_URL "https://www.riec.tohoku.ac.jp/pub/hrtf/data/RIEC_hrir
 set(SPATIAL_HRTF_SOFA_FILE "RIEC_hrir_subject_080.sofa")
 set(SPATIAL_HRTF_SOFA_SHA256 "bb79c206c6b1a607bd7e5b1482660b44b307f9146e9a18da4dd51926c6f4f1e9")
 
-spatial_download_archive(SPATIAL_HRTF_SOFA "${SPATIAL_HRTF_SOFA_URL}" "${SPATIAL_HRTF_SOFA_FILE}" "${SPATIAL_HRTF_SOFA_SHA256}")
+set(SPATIAL_HRTF_SOFA_SOURCE "" CACHE FILEPATH
+    "A local copy of ${SPATIAL_HRTF_SOFA_FILE} to use instead of downloading it (its SHA-256 is still checked)")
+
+if(SPATIAL_HRTF_SOFA_SOURCE)
+    if(NOT EXISTS "${SPATIAL_HRTF_SOFA_SOURCE}" OR IS_DIRECTORY "${SPATIAL_HRTF_SOFA_SOURCE}")
+        message(FATAL_ERROR "Spatial Reverb: SPATIAL_HRTF_SOFA_SOURCE is not a file: ${SPATIAL_HRTF_SOFA_SOURCE}")
+    endif()
+    file(SHA256 "${SPATIAL_HRTF_SOFA_SOURCE}" local_sofa_hash)
+    if(NOT local_sofa_hash STREQUAL SPATIAL_HRTF_SOFA_SHA256)
+        message(FATAL_ERROR "Spatial Reverb: ${SPATIAL_HRTF_SOFA_SOURCE} (SPATIAL_HRTF_SOFA_SOURCE) has the SHA-256 ${local_sofa_hash}, "
+            "expected ${SPATIAL_HRTF_SOFA_SHA256}")
+    endif()
+    message(STATUS "Spatial Reverb: HRTF data set from ${SPATIAL_HRTF_SOFA_SOURCE} (SPATIAL_HRTF_SOFA_SOURCE); nothing is downloaded")
+    set(SPATIAL_HRTF_SOFA "${SPATIAL_HRTF_SOFA_SOURCE}")
+else()
+    spatial_download_archive(SPATIAL_HRTF_SOFA "${SPATIAL_HRTF_SOFA_URL}" "${SPATIAL_HRTF_SOFA_FILE}" "${SPATIAL_HRTF_SOFA_SHA256}")
+endif()
 
 find_program(SPATIAL_H5DUMP h5dump)
 if(NOT SPATIAL_H5DUMP)
