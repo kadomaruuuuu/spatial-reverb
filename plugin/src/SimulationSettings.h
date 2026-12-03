@@ -1,0 +1,68 @@
+#pragma once
+
+#include <spatial/ImpulseResponseGenerator.h>
+#include <spatial/RayTracingEngine.h>
+#include <spatial/SimulationScene.h>
+
+#include <cstdint>
+
+namespace spatial::plugin
+{
+
+// Everything that decides the IR, apart from the audio settings: the space
+// and the simulation settings (docs/architecture.md 5.1, "空間の状態"), and the
+// playback mode (Step 5b). Not automatable (docs/requirements.md 6.3).
+struct SimulationSettings
+{
+    SimulationScene scene;
+    SimulationQuality quality = SimulationQuality::normal;
+    double irLengthSeconds = 2.0;
+    std::uint64_t seed = 0;
+    int imageSourceOrder = ImageSourceSettings::defaultOrder;
+    // The playback mode only changes how the IR is made from the ray
+    // tracing result: switching it never traces again (docs/architecture.md
+    // 5.1).
+    PlaybackMode playback = PlaybackMode::headphones;
+    double stereoSeparation = defaultStereoSeparation;
+};
+
+// The audio settings an IR and its convolution slot are made for.
+struct AudioSpec
+{
+    double sampleRateHz = 48000.0;
+    int maximumBlockSize = 512;
+    // 1 (mono out) or 2 (stereo out).
+    int numChannels = 2;
+
+    // Exact: another sample rate needs another IR. Written out because a
+    // defaulted comparison of a double warns under -Wfloat-equal (Clang).
+    friend bool operator== (const AudioSpec& a, const AudioSpec& b) noexcept
+    {
+        return ! (a.sampleRateHz < b.sampleRateHz) && ! (b.sampleRateHz < a.sampleRateHz)
+            && a.maximumBlockSize == b.maximumBlockSize && a.numChannels == b.numChannels;
+    }
+};
+
+// The ray tracing settings of the settings (as the CLI makes them:
+// cli/src/CliOptions.cpp): the quality preset's rays and reflection limit,
+// and the Wet time frame of the scene.
+[[nodiscard]] RayTracingSettings makeRayTracingSettings (const SimulationSettings& settings);
+
+// True when the two settings give the same ray tracing result: the same
+// scene (room, materials' coefficients, positions, orientation, air) and the
+// same ray tracing settings. The playback mode does not count.
+[[nodiscard]] bool sameRayTracingInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept;
+
+// True when the two settings give the same IR at the same audio settings.
+[[nodiscard]] bool sameImpulseResponseInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept;
+
+// The space the plug-in plays until it has a space editor and presets
+// (Steps 7 to 9): room 03 of the listening set ("studio live room",
+// scripts/render-listening-irs.sh), chosen by the owner for Step 6
+// (2026-12-03). 7 x 6 x 3.2 m, wood with absorber panels on the left wall
+// and the ceiling, scattering 0.3 on every face, source (2.0, 2.0, 1.5) m,
+// listener (5.0, 4.2, 1.5) m facing the source, 20 C, 50 % RH. Normal
+// quality, a 2 s IR, the headphone playback.
+[[nodiscard]] SimulationSettings defaultSimulationSettings();
+
+} // namespace spatial::plugin

@@ -5,8 +5,13 @@
 add_library(spatial_plugin_code INTERFACE)
 
 target_sources(spatial_plugin_code INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ConvolutionEngine.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/PluginEditor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/PluginProcessor.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/PluginEditor.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/RayTracingPool.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SimulationManager.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SimulationSettings.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/WetProcessor.cpp")
 
 target_include_directories(spatial_plugin_code INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -20,8 +25,12 @@ target_compile_definitions(spatial_plugin_code INTERFACE
     JUCE_VST3_CAN_REPLACE_VST2=0
     SPATIAL_PLUGIN_VERSION_STRING="${PROJECT_VERSION}")
 
+# spatial_hrtf_data holds the RIEC HRTF data of the headphone playback.
+# Because of the data's terms, a plugin built with it must not be given to
+# others (docs/requirements.md 6.6, docs/references.md 3).
 target_link_libraries(spatial_plugin_code INTERFACE
     spatial::core
+    spatial::hrtf_data
     juce::juce_audio_utils
     juce::juce_dsp
     juce::juce_recommended_config_flags

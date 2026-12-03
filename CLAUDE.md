@@ -4,7 +4,7 @@ AI エージェントと人の両方に向けた作業ルール。`AGENTS.md` �
 
 ## 現在の位置
 
-Step 0（設計）から Step 5（ハイブリッド IR 生成）までは承認された（Step 4 までは 2026-12-02、Step 5 は 2026-12-03）。Step 5 の試聴を受けて足した Step 5b（ヘッドホン用の HRTF）は実装し、レビュー待ち。
+Step 0（設計）から Step 5b（ヘッドホン用の HRTF）までは承認された（Step 4 までは 2026-12-02、Step 5 と 5b は 2026-12-03）。Step 6（コンボリューションリバーブ）は実装し、レビュー待ち。
 進み具合は `docs/development-plan.md` を見る。
 
 ## 進め方
@@ -62,6 +62,8 @@ scripts/run-pluginval.sh "build/debug/plugin/SpatialReverb_artefacts/Debug/VST3/
 - 取得したアーカイブは `.cache/downloads/` に置いて使い回す（環境変数 `SPATIAL_DOWNLOAD_CACHE` で場所を変えられる）。手元のソースを使うときは `-DFETCHCONTENT_SOURCE_DIR_JUCE=<パス>` か `-DFETCHCONTENT_SOURCE_DIR_CATCH2=<パス>` を付ける。そのときアーカイブはダウンロードしない。HRTF の SOFA ファイルは、手元の写しを `-DSPATIAL_HRTF_SOFA_SOURCE=<パス>` で指定できる（SHA-256 は同じく確かめ、ダウンロードも置き場への複写もしない）。`scripts/check-local-sources.sh --hrtf <SOFA ファイル> <Catch2 のソース> [<JUCE のソース>]` で確かめられる（CI の `release` の構成で実行）。
 - JUCE は Linux では X11 だけを使う（Wayland のデスクトップでは XWayland 経由）。`DISPLAY` がないと、ウィンドウを開くテスト（`[gui]`）はスキップになり、pluginval は GUI のテストを省く。`DISPLAY` があるのに X サーバーに接続できないときは、テストは失敗し、pluginval のスクリプトは止まる。画面のない環境では `xvfb-run -a ctest --preset debug` のように Xvfb の仮想の画面を使える。`SPATIAL_REQUIRE_DISPLAY=1` にすると、`DISPLAY` がないときもスキップせずに失敗にする（CI で使う）。
 - `spatial_core` の部品の速さは `build/release/tests/spatial_core_bench "[!benchmark]"` で測る（ctest では動かさない。結果は `docs/performance.md` 6、7 節）。初期反射の FIR の帯域ごとの誤差の表は `spatial_core_bench "[report][early]"` で出す（`docs/known-limitations.md` 2.2 節）。レイトレーシングの計算時間、打ち切りによる損失、壁際のばらつきは `spatial_core_bench "[raytracing]"` で出す（`docs/performance.md` 8 節）。IR 生成の時間は `spatial_core_bench "[report][ir]"`（9、10 節）、HRTF の準備の時間は `spatial_core_bench "[report][hrtf]"`（10 節）、後期残響の再分析の条件 5、6、8 のシードごとの値は `spatial_core_bench "[report][late]"`（`docs/acoustic-model.md` 5.4 節）。
+- プラグインの計測は `build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench` で行う（ctest では動かさない。結果は `docs/performance.md` 11 節）。`"[report][convolution]"` がコンボルバの headSize と準備の時間、`"[report][processor]"` が `processBlock` の時間の分布、メモリ、IR が届くまでの時間、インスタンスの数ごとのスレッドと負荷（`processBlock` の表だけで約 40 分かかる。`SPATIAL_BENCH_RATE`、`SPATIAL_BENCH_IR`、`SPATIAL_BENCH_BLOCK` でその行だけに絞れる）。ほかの重い処理を止めた状態で測る。
+- 管理スレッドのテストの上限時間は `tests/plugin/TestTimeLimits.h` にある。短い上限は、上限そのものを確かめるテストだけで使い、ほかのテストは 120 秒にする（サニタイザの構成で、正常な処理が短い上限を超えるため）。
 - `build/release/cli/spatial_cli` は、引数で指定した直方体の部屋の IR を 32 bit float の WAV に書き、分析の表を出す（`--help`、README）。試聴用の IR は `scripts/render-listening-irs.sh` で作る（既定の書き出し先 `listening/step-5/` は Git の管理の外）。`--sound FILE` を付けると、その音源を各部屋に通した WAV を作る（ffmpeg が必要。development-plan.md 3.5 節）。`--playback headphones|speakers` で再生の方式を選ぶ（CLI と同じく既定はヘッドホン）。
 - テストの実行中に JUCE のアサーション（`jassert`）が 1 回でも出たら、テストのプログラムは失敗で終わる（`tests/plugin/TestMain.cpp`）。
 - オーディオスレッドで呼ばれるコードをテストするときは、呼び出しを `spatial::test::runAsAudioThread` で包む。`rtsan` の構成では、その中でメモリの確保やブロックするロックが起きるとテストが止まる。

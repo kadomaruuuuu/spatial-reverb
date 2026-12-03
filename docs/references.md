@@ -262,7 +262,7 @@ R2 の付録（303 ページ）は、吸音率の表の大半を、PTB の室内
 本設計の扱い:
 
 - 所有者は、このプロジェクトでの自分の利用が条件に合うと確かめた（2026-12-03）。
-- 埋め込むデータは、左耳から右耳を作り、拡散音場で等化し、遅れを除いて切ったもの（acoustic-model.md 5.3.2）で、手を加えたデータに当たる。そのため、データを含むビルドは他人に渡さない（requirements.md 6.6 節）。いまデータを含むのは `spatial_cli`、`spatial_hrtf_tests`、`spatial_core_bench` で、プラグインは Step 6 から含む予定。
+- 埋め込むデータは、左耳から右耳を作り、拡散音場で等化し、遅れを除いて切ったもの（acoustic-model.md 5.3.2）で、手を加えたデータに当たる。そのため、データを含むビルドは他人に渡さない（requirements.md 6.6 節）。いまデータを含むのは `spatial_cli`、`spatial_hrtf_tests`、`spatial_core_bench` と、Step 6 からはプラグイン（VST3、Standalone）、`spatial_plugin_tests`、`spatial_plugin_bench`。
 - データと、データから作った表は Git に入れない。構成のときに取得して SHA-256 を確かめる（上の表）。
 - 引用は、この節と R21、acoustic-model.md 5.3.2 で行う。
 

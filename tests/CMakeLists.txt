@@ -82,8 +82,13 @@ if(SPATIAL_BUILD_PLUGIN)
         PRODUCT_NAME "Spatial Plugin Tests")
     target_sources(spatial_plugin_tests PRIVATE
         plugin/TestMain.cpp
+        plugin/ConvolutionEngineTests.cpp
+        plugin/JuceConvolutionTests.cpp
         plugin/PluginProcessorTests.cpp
         plugin/PluginEditorTests.cpp
+        plugin/ReverbProcessorTests.cpp
+        plugin/SimulationManagerTests.cpp
+        plugin/WetProcessorTests.cpp
         support/DisplayConnection.cpp)
     target_include_directories(spatial_plugin_tests PRIVATE support)
     target_link_libraries(spatial_plugin_tests PRIVATE spatial_plugin_code Catch2::Catch2)
@@ -111,6 +116,20 @@ if(SPATIAL_BUILD_PLUGIN)
     endif()
     spatial_enable_realtime_sanitizer(spatial_plugin_tests)
     spatial_juce_warnings_as_errors(spatial_plugin_tests)
+
+    # Measurements of the plug-in's audio processing (docs/performance.md 11).
+    # Not run by ctest: run it by hand in the release preset.
+    juce_add_console_app(spatial_plugin_bench
+        PRODUCT_NAME "Spatial Plugin Bench")
+    target_sources(spatial_plugin_bench PRIVATE bench/PluginBenchmarks.cpp)
+    target_include_directories(spatial_plugin_bench PRIVATE support)
+    target_link_libraries(spatial_plugin_bench PRIVATE spatial_plugin_code Catch2::Catch2WithMain)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set_source_files_properties("${juce_SOURCE_DIR}/modules/juce_dsp/juce_dsp.cpp"
+            TARGET_DIRECTORY spatial_plugin_bench
+            PROPERTIES COMPILE_OPTIONS "-Wno-stringop-overflow")
+    endif()
+    spatial_juce_warnings_as_errors(spatial_plugin_bench)
 
     # The test tagged [gui] opens a window. Without DISPLAY it calls SKIP()
     # and ctest reports it as skipped (it fails instead when

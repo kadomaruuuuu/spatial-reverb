@@ -1,0 +1,266 @@
+#pragma once
+
+// The management of the simulation (docs/threading-model.md): one management
+// thread per instance takes the latest request, traces the rays on the shared
+// pool, generates the IR, prepares a convolution slot and offers it to the
+// audio thread. Generations decide which results may still sound
+// (threading-model.md 3); the offline wait (5) lets an offline render wait for
+// the IR of the latest request. The interface has no JUCE types.
+
+#include "ConvolutionEngine.h"
+#include "RayTracingPool.h"
+#include "SimulationSettings.h"
+
+#include <spatial/Hrtf.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <thread>
+#include <utility>
+
+namespace spatial::plugin
+{
+
+class SimulationManager
+{
+public:
+    // What the management thread is doing (docs/threading-model.md 5,
+    // "処理段階と生存通知").
+    enum class Stage : int
+    {
+        idle,
+        // Between taking a request and its first stage.
+        starting,
+        rayTracing,
+        // The HRTF (once per sample rate), the image sources and the IR.
+        impulseResponse,
+        // Waiting until fewer than maxExistingSlots slots exist.
+        waitingForSlot,
+        convolverPreparation
+    };
+
+    enum class Status : int
+    {
+        computing,
+        ready,
+        error
+    };
+
+    enum class WaitResult
+    {
+        // Condition a: the IR of the latest request has been adopted.
+        ready,
+        // Condition b: the latest request ended in an error.
+        failed,
+        // Condition c: no request is being worked on and none has produced
+        // a result.
+        noRequest,
+        // Condition d: the heartbeat stopped for longer than the stage's
+        // limit.
+        stalled,
+        // releaseResources was called during the wait.
+        interrupted,
+        // Condition e.
+        shuttingDown
+    };
+
+    // The time the heartbeat may stand still per stage (condition d).
+    struct Timeouts
+    {
+        std::chrono::milliseconds stage { 10'000 };
+        // One preparation of a juce::dsp::Convolution cannot report
+        // progress. Measured in Step 6: at most 0.11 s for a 10 s IR at
+        // 96 kHz (docs/performance.md 11.2); 30 s leaves a wide margin for a
+        // loaded machine and for 192 kHz.
+        std::chrono::milliseconds convolverPreparation { 30'000 };
+    };
+
+    // For tests: called on the management thread at the start of each stage
+    // except idle and starting. heartbeat reports progress; shouldStop is
+    // true when the job must end (a newer request, or shutdown). Returning
+    // false makes the stage fail.
+    struct StageContext
+    {
+        std::function<void()> heartbeat;
+        std::function<bool()> shouldStop;
+    };
+    using StageHook = std::function<bool (Stage, const StageContext&)>;
+
+    struct Options
+    {
+        Timeouts timeouts;
+        StageHook stageHook;
+        // The pool to trace on; null takes RayTracingPool::shared().
+        std::shared_ptr<RayTracingPool> pool;
+        // In debug builds condition c asserts (a design error,
+        // docs/threading-model.md 5). Tests that cause it on purpose turn it
+        // off.
+        bool assertOnDesignErrors = true;
+    };
+
+    // Durations of the last request that produced a slot, in seconds (0 for
+    // a stage that was skipped).
+    struct Timings
+    {
+        double rayTracingSeconds = 0.0;
+        double impulseResponseSeconds = 0.0;
+        double convolverPreparationSeconds = 0.0;
+        // From the request until the slot was offered.
+        double totalSeconds = 0.0;
+    };
+
+    // Slots that may exist at once (docs/threading-model.md 4).
+    static constexpr int maxExistingSlots = 4;
+
+    // Starts the management thread. Nothing is computed until the first
+    // setSettings.
+    explicit SimulationManager (ConvolutionEngine& engine);
+    SimulationManager (ConvolutionEngine& engine, Options options);
+    // shutdown().
+    ~SimulationManager();
+
+    SimulationManager (const SimulationManager&) = delete;
+    SimulationManager& operator= (const SimulationManager&) = delete;
+
+    // ---- Requests (the message thread, or the host's thread in prepareToPlay) ----
+
+    // The space and simulation settings. Without audio settings yet, only
+    // the ray tracing runs (stage 1 of the offline wait).
+    void setSettings (const SimulationSettings& settings);
+    // New audio settings (prepareToPlay with another sample rate, block size
+    // or channel count): minValid moves past every earlier request, and the
+    // IR is made again from the cached ray tracing. Also ends an
+    // interruption of the waits.
+    void setAudioSpec (const AudioSpec& spec);
+    // Ends an interruption of the waits (prepareToPlay with the same audio
+    // settings).
+    void resumeWaits() noexcept;
+    // Makes a running and every later wait return (releaseResources), until
+    // resumeWaits or setAudioSpec.
+    void interruptWaits() noexcept;
+    // Steps 1 to 3 of docs/threading-model.md 5: waits return, the
+    // management thread stops and is joined, the slots it holds and those in
+    // the hand-over and the return queue are destroyed. Called by the
+    // destructor; audio processing must have stopped.
+    void shutdown();
+
+    // Empty before the first setSettings.
+    [[nodiscard]] std::optional<SimulationSettings> settings() const;
+    [[nodiscard]] std::optional<AudioSpec> audioSpec() const;
+
+    // ---- The audio side (processBlock, or prepareToPlay while audio is stopped) ----
+
+    [[nodiscard]] std::uint64_t minValidGeneration() const noexcept { return minValid.load(); }
+    // Condition a without taking the offer.
+    [[nodiscard]] bool impulseResponseIsCurrent() const noexcept;
+    // The offline wait (docs/threading-model.md 5): every 1 ms takes the
+    // offered slot into the engine and checks conditions a to e. Only when
+    // the host renders offline.
+    [[nodiscard]] WaitResult waitForImpulseResponse();
+
+    // ---- State (any thread) ----
+
+    [[nodiscard]] Stage stage() const noexcept { return currentStage.load(); }
+    [[nodiscard]] Status status() const noexcept { return currentStatus.load(); }
+    [[nodiscard]] std::uint64_t latestRequestedGeneration() const noexcept { return latestRequested.load(); }
+    [[nodiscard]] std::uint64_t completedGeneration() const noexcept { return completed.load(); }
+    [[nodiscard]] std::uint64_t failedGeneration() const noexcept { return failed.load(); }
+    [[nodiscard]] int existingSlotCount() const noexcept { return slotCount.load(); }
+    [[nodiscard]] int builtSlotCount() const noexcept { return slotsBuilt.load(); }
+    [[nodiscard]] int rayTracingCount() const noexcept { return traceRuns.load(); }
+    [[nodiscard]] std::chrono::steady_clock::time_point lastHeartbeat() const noexcept;
+    [[nodiscard]] Timings lastTimings() const;
+
+private:
+    struct Request
+    {
+        std::uint64_t generation = 0;
+        SimulationSettings settings;
+        std::optional<AudioSpec> spec;
+        std::chrono::steady_clock::time_point time;
+    };
+
+    struct TracedResult
+    {
+        SimulationSettings settings;
+        RayTracingSettings rayTracing;
+        EnergyHistogram histogram;
+    };
+
+    struct OfferedContent
+    {
+        SimulationSettings settings;
+        AudioSpec spec;
+        std::uint64_t generation = 0;
+    };
+
+    enum class TraceOutcome
+    {
+        done,
+        cancelled,
+        failed
+    };
+
+    void submitLocked();
+    void run (std::stop_token stop);
+    void process (const Request& request, std::stop_token stop);
+    TraceOutcome trace (const SimulationSettings& settings, std::stop_token stop);
+    bool runHook (Stage stage, const std::function<bool()>& shouldStop);
+    void fail (const Request& request);
+    void finishIdle() noexcept;
+    void setStage (Stage stage) noexcept;
+    void heartbeat() noexcept;
+    void destroy (ConvolutionSlotPtr slot) noexcept;
+    void destroyReturnedSlots() noexcept;
+    [[nodiscard]] bool noRequestInProgress (std::uint64_t latest) const noexcept;
+
+    ConvolutionEngine& engine;
+    Options options;
+    std::shared_ptr<RayTracingPool> pool;
+
+    // Requests: the latest one only (docs/threading-model.md 4).
+    mutable std::mutex requestMutex;
+    std::condition_variable_any requestReady;
+    std::optional<Request> pending;
+    std::optional<SimulationSettings> currentSettings;
+    std::optional<AudioSpec> currentSpec;
+    // The settings the running ray tracing traces (under requestMutex).
+    std::optional<SimulationSettings> tracingSettings;
+
+    std::atomic<std::uint64_t> latestRequested { 0 };
+    std::atomic<std::uint64_t> minValid { 0 };
+    std::atomic<std::uint64_t> completed { 0 };
+    std::atomic<std::uint64_t> failed { 0 };
+    // The generation of the request the management thread took last.
+    std::atomic<std::uint64_t> handled { 0 };
+    std::atomic<Stage> currentStage { Stage::idle };
+    std::atomic<Status> currentStatus { Status::computing };
+    std::atomic<std::int64_t> heartbeatNanoseconds { 0 };
+    std::atomic<bool> cancelRayTracing { false };
+    std::atomic<bool> shuttingDown { false };
+    std::atomic<bool> waitsInterrupted { false };
+    std::atomic<int> slotCount { 0 };
+    std::atomic<int> slotsBuilt { 0 };
+    std::atomic<int> traceRuns { 0 };
+
+    mutable std::mutex timingsMutex;
+    Timings timings;
+
+    // The management thread's own state.
+    std::optional<TracedResult> traced;
+    std::optional<OfferedContent> lastOffered;
+    double hrtfSampleRateHz = 0.0;
+    std::shared_ptr<const BinauralHrtf> hrtf;
+
+    // Last: started when everything above exists.
+    std::jthread thread;
+};
+
+} // namespace spatial::plugin
