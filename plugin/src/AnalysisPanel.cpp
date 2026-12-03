@@ -450,10 +450,9 @@ AnalysisPanel::~AnalysisPanel() = default;
 void AnalysisPanel::update()
 {
     auto latest = processor.simulation().latestAnalysis();
-    auto older = false;
-    if (latest != nullptr)
-        if (const auto offered = processor.simulation().offeredSettings())
-            older = ! sameImpulseResponseInputs (latest->settings, *offered);
+    // By generation, not by the space settings: the same space makes another
+    // IR at another sample rate or channel count.
+    const auto older = latest != nullptr && latest->generation != processor.simulation().offeredGeneration();
     if (latest != shown || older != shownForOlderSettings)
         showAnalysis (std::move (latest), older);
 }

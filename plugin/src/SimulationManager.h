@@ -211,12 +211,16 @@ public:
     [[nodiscard]] Timings lastTimings() const;
     // The settings of the last slot offered (empty before the first).
     [[nodiscard]] std::optional<SimulationSettings> offeredSettings() const;
+    // The generation of the request whose slot was offered last (0 before
+    // the first). A request with the same IR offers nothing and keeps it.
+    [[nodiscard]] std::uint64_t offeredGeneration() const noexcept { return offeredGenerationValue.load(); }
 
     // ---- The display analysis (the message thread) ----
 
     // The analysis of the last IR that was analysed, or null. An analysis is
-    // skipped when a newer request is waiting, so it can be older than the
-    // IR that sounds; its generation tells which IR it belongs to.
+    // skipped when a newer request is waiting (made later if that request
+    // asks for the same IR) and may fail, so it can be older than the IR
+    // that sounds; its generation, compared with offeredGeneration, tells.
     [[nodiscard]] std::shared_ptr<const DisplayAnalysis> latestAnalysis() const;
     // Counts the analyses published, for cheap polling.
     [[nodiscard]] std::uint64_t analysisCount() const noexcept { return analysesPublished.load(); }
@@ -244,6 +248,17 @@ private:
         SimulationSettings settings;
         AudioSpec spec;
         std::uint64_t generation = 0;
+        // Kept while the analysis of this IR was skipped for a newer
+        // request, so that a request for the same IR can still make it.
+        std::shared_ptr<const ImpulseResponse> unanalysed;
+    };
+
+    enum class AnalysisOutcome
+    {
+        published,
+        // A newer request was waiting.
+        skipped,
+        failed
     };
 
     enum class TraceOutcome
@@ -261,7 +276,8 @@ private:
     TraceOutcome trace (const SimulationSettings& settings, std::stop_token stop);
     bool runHook (Stage stage, const std::function<bool()>& shouldStop);
     void fail (const Request& request, ErrorReason reason);
-    void analyse (const Request& request, const ImpulseResponse& response, const AudioSpec& spec, const std::function<bool()>& isStale);
+    AnalysisOutcome analyse (const SimulationSettings& settings, std::uint64_t generation, const ImpulseResponse& response, const AudioSpec& spec,
+                             const std::function<bool()>& isStale);
     void finishIdle() noexcept;
     void setStage (Stage stage) noexcept;
     void heartbeat() noexcept;
@@ -292,6 +308,7 @@ private:
     std::atomic<Status> currentStatus { Status::computing };
     std::atomic<ErrorReason> currentErrorReason { ErrorReason::none };
     std::atomic<std::size_t> tracedGroups { 0 };
+    std::atomic<std::uint64_t> offeredGenerationValue { 0 };
     std::atomic<std::uint64_t> analysesPublished { 0 };
     std::atomic<int> analysesFailed { 0 };
     std::atomic<std::int64_t> heartbeatNanoseconds { 0 };

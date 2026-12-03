@@ -527,6 +527,18 @@ double analysisBytes (const spatial::plugin::DisplayAnalysis& analysis)
     return bytes;
 }
 
+// The samples an IR holds (direct sound, early part and late part, each as
+// mono, left and right): what the manager keeps when an analysis is skipped
+// (docs/threading-model.md 2).
+double impulseResponseBytes (const spatial::ImpulseResponse& response)
+{
+    double bytes = sizeof (response);
+    for (const auto* parts : { &response.direct, &response.early, &response.late })
+        for (const auto& channel : *parts)
+            bytes += static_cast<double> (channel.capacity() * sizeof (float));
+    return bytes;
+}
+
 double medianOf (std::vector<double> values)
 {
     std::sort (values.begin(), values.end());
@@ -538,14 +550,15 @@ double medianOf (std::vector<double> values)
 // (makeDisplayAnalysis: the core analysis of the mono IR, the waveform
 // envelopes, Sabine and Eyring), for room 03 (2 s) and the concrete hall
 // (10 s), the plug-in's default playback (speakers), stereo output: its time
-// (the median of 5) and the memory it keeps. Then the time to paint the
+// (the median of 5) and the memory it keeps, and the memory of the IR it is
+// made from. Then the time to paint the
 // analysis panel and the whole editor with the 10 s, 96 kHz analysis: 20
 // paints into an image, one thread; the first paint, then the median and
 // the maximum of the other 19.
 TEST_CASE ("Editor analysis and paint", "[report][analysis]")
 {
     juce::ScopedJuceInitialiser_GUI juce;
-    std::cout << "rate_hz ir_s analysis_ms analysis_kib\n";
+    std::cout << "rate_hz ir_s analysis_ms analysis_kib ir_kib\n";
     std::shared_ptr<const spatial::plugin::DisplayAnalysis> longest;
     for (const auto& [sampleRateHz, irSeconds] : { std::pair { 48000.0, 2.0 }, std::pair { 48000.0, 10.0 }, std::pair { 96000.0, 10.0 } })
     {
@@ -565,7 +578,7 @@ TEST_CASE ("Editor analysis and paint", "[report][analysis]")
             times.push_back (analysis->analysisSeconds * 1000.0);
         }
         std::cout << std::fixed << std::setprecision (1) << sampleRateHz << ' ' << irSeconds << ' ' << medianOf (times) << ' '
-                  << analysisBytes (*analysis) / 1024.0 << std::endl;
+                  << analysisBytes (*analysis) / 1024.0 << ' ' << impulseResponseBytes (response) / 1024.0 << std::endl;
         longest = analysis;
     }
 

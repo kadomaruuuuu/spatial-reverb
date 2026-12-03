@@ -507,6 +507,7 @@ TEST_CASE ("Simulation manager: the analysis of the offered IR is published afte
     const auto offered = manager.offeredSettings();
     REQUIRE (offered.has_value());
     CHECK (spatial::plugin::sameImpulseResponseInputs (*offered, settings));
+    CHECK (manager.offeredGeneration() == analysis->generation);
     CHECK (manager.rayTracingProgress() >= 1.0);
     CHECK (manager.errorReason() == SimulationManager::ErrorReason::none);
     CHECK (manager.failedAnalysisCount() == 0);
@@ -564,6 +565,42 @@ TEST_CASE ("Simulation manager: the analysis is skipped when a newer request wai
         REQUIRE (offered.has_value());
         CHECK (spatial::plugin::sameImpulseResponseInputs (*offered, otherRoom()));
     }
+}
+
+TEST_CASE ("Simulation manager: an analysis skipped for a request with the same IR is made for that request", "[plugin][simulation][analysis]")
+{
+    std::atomic<SimulationManager*> manager { nullptr };
+    std::atomic<int> analysisStages { 0 };
+    Setup setup ([&] (Stage stage, const SimulationManager::StageContext&) {
+        // The first analysis stage asks for the same settings again (an edit
+        // and its undo, say), so the first analysis is skipped.
+        if (stage == Stage::analysis && analysisStages.fetch_add (1) == 0)
+            manager.load()->setSettings (quickSettings());
+        return true;
+    });
+    manager = &setup.manager;
+    setup.manager.setSettings (quickSettings());
+    setup.manager.setAudioSpec (spec48k);
+    REQUIRE (eventually ([&] {
+        return setup.manager.completedGeneration() == setup.manager.latestRequestedGeneration() && setup.manager.stage() == Stage::idle
+            && analysisStages.load() >= 2;
+    }));
+
+    // One slot, and its analysis, though the first IR's analysis was skipped
+    // and the second request made no IR.
+    CHECK (setup.manager.builtSlotCount() == 1);
+    CHECK (setup.manager.analysisCount() == 1);
+    const auto analysis = setup.manager.latestAnalysis();
+    REQUIRE (analysis != nullptr);
+    CHECK (analysis->generation == setup.manager.offeredGeneration());
+    CHECK (setup.manager.offeredGeneration() < setup.manager.latestRequestedGeneration());
+    CHECK (spatial::plugin::sameImpulseResponseInputs (analysis->settings, quickSettings()));
+
+    // A third request with the same IR keeps that analysis.
+    setup.manager.setSettings (quickSettings());
+    REQUIRE (eventually ([&] { return setup.manager.completedGeneration() == setup.manager.latestRequestedGeneration() && setup.manager.stage() == Stage::idle; }));
+    CHECK (setup.manager.analysisCount() == 1);
+    CHECK (setup.manager.latestAnalysis() == analysis);
 }
 
 TEST_CASE ("Simulation manager: errors carry their reason, and a later success clears it", "[plugin][simulation]")

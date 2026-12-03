@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 
 namespace spatial::plugin
@@ -104,13 +105,20 @@ public:
     void setSpaceSettingsNow (const SimulationSettings& settings);
     // Requests a waiting edit now.
     void flushSpaceSettings();
-    [[nodiscard]] bool hasPendingSpaceRequest() const noexcept;
+    // True while an edit waits for its request (any thread).
+    [[nodiscard]] bool hasPendingSpaceRequest() const noexcept { return spaceEditWaiting.load(); }
 
 private:
     [[nodiscard]] WetParameters readParameters() const noexcept;
     void handleWaitResult (SimulationManager::WaitResult result) noexcept;
 
+    // Requests `space` (the message thread).
     void requestSpace();
+    // Requests an edit that is still waiting, from the thread of an offline
+    // render (prepareToPlay or processBlock), so the render uses the
+    // settings the editor shows (docs/threading-model.md 5). Takes a lock and
+    // copies the settings: never in real time.
+    void requestWaitingEditForOfflineRender();
 
     juce::AudioProcessorValueTreeState parameters;
 
@@ -158,6 +166,12 @@ private:
 
     SimulationSettings space = defaultSimulationSettings();
     std::chrono::steady_clock::time_point lastSpaceEdit {};
+    // The edit waiting for its request, for an offline render on another
+    // thread. Every request of the space is sent under this lock, so requests
+    // from the two threads keep their order.
+    std::mutex spaceRequestMutex;
+    std::optional<SimulationSettings> waitingEdit;
+    std::atomic<bool> spaceEditWaiting { false };
     RequestTimer requestTimer { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpatialReverbProcessor)

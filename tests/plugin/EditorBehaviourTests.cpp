@@ -15,6 +15,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -453,6 +454,59 @@ bool hasColourNear (const juce::Image& image, float x, float y, juce::Colour col
     return false;
 }
 } // namespace
+
+TEST_CASE ("The analysis panel marks the analysis of an older IR, also when only the audio settings changed", "[plugin][editor][display]")
+{
+    using Stage = spatial::plugin::SimulationManager::Stage;
+    std::atomic<bool> failAnalysis { false };
+    spatial::plugin::SimulationManager::Options options;
+    options.timeouts.stage = spatial::test::generousLimit;
+    options.timeouts.convolverPreparation = spatial::test::generousLimit;
+    options.stageHook = [&] (Stage stage, const spatial::plugin::SimulationManager::StageContext&) {
+        return ! (stage == Stage::analysis && failAnalysis.load());
+    };
+    SpatialReverbProcessor processor (std::move (options));
+    auto settings = processor.spaceSettings();
+    settings.quality = spatial::SimulationQuality::draft;
+    settings.irLengthSeconds = 0.3;
+    processor.setSpaceSettingsNow (settings);
+    processor.setNonRealtime (true);
+    processor.setRateAndBufferSizeDetails (48000.0, 512);
+    processor.prepareToPlay (48000.0, 512);
+    REQUIRE (processor.lastWaitResult() == spatial::plugin::SimulationManager::WaitResult::ready);
+    auto& manager = processor.simulation();
+    REQUIRE (runMessageLoopUntil ([&] { return manager.analysisCount() == 1 && manager.stage() == Stage::idle; }, spatial::test::generousLimit));
+    const auto first = manager.latestAnalysis();
+
+    spatial::plugin::AnalysisPanel panel (processor);
+    panel.update();
+    CHECK (panel.shownAnalysis() == first.get());
+    CHECK_FALSE (panel.showsOlderAnalysis());
+
+    // Another sample rate: the same space, another IR, whose analysis fails.
+    failAnalysis = true;
+    processor.setRateAndBufferSizeDetails (44100.0, 512);
+    processor.prepareToPlay (44100.0, 512);
+    REQUIRE (processor.lastWaitResult() == spatial::plugin::SimulationManager::WaitResult::ready);
+    REQUIRE (runMessageLoopUntil ([&] { return manager.stage() == Stage::idle; }, spatial::test::generousLimit));
+    REQUIRE (manager.offeredGeneration() > first->generation);
+    const auto offered = manager.offeredSettings();
+    REQUIRE (offered.has_value());
+    // The settings alone would not tell.
+    CHECK (spatial::plugin::sameImpulseResponseInputs (*offered, first->settings));
+    panel.update();
+    CHECK (panel.shownAnalysis() == first.get());
+    CHECK (panel.showsOlderAnalysis());
+
+    // The next IR's analysis is current again.
+    failAnalysis = false;
+    settings.irLengthSeconds = 0.4;
+    processor.setSpaceSettingsNow (settings);
+    REQUIRE (runMessageLoopUntil ([&] { return manager.analysisCount() == 2 && manager.stage() == Stage::idle; }, spatial::test::generousLimit));
+    panel.update();
+    CHECK (panel.shownAnalysis() == manager.latestAnalysis().get());
+    CHECK_FALSE (panel.showsOlderAnalysis());
+}
 
 TEST_CASE ("The analysis panel draws its lines where the analysis values put them", "[plugin][editor][display]")
 {

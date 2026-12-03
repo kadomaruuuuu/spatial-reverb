@@ -76,8 +76,25 @@ SpatialReverbProcessor::SpatialReverbProcessor (SimulationManager::Options simul
 void SpatialReverbProcessor::requestSpace()
 {
     requestTimer.stopTimer();
+    const std::scoped_lock lock (spaceRequestMutex);
+    waitingEdit.reset();
+    spaceEditWaiting.store (false);
     irLengthSeconds.store (space.irLengthSeconds);
     simulationManager.setSettings (space);
+}
+
+void SpatialReverbProcessor::requestWaitingEditForOfflineRender()
+{
+    if (! spaceEditWaiting.load())
+        return;
+    const std::scoped_lock lock (spaceRequestMutex);
+    if (waitingEdit)
+    {
+        irLengthSeconds.store (waitingEdit->irLengthSeconds);
+        simulationManager.setSettings (*waitingEdit);
+        waitingEdit.reset();
+    }
+    spaceEditWaiting.store (false);
 }
 
 void SpatialReverbProcessor::RequestTimer::timerCallback()
@@ -94,13 +111,20 @@ void SpatialReverbProcessor::RequestTimer::timerCallback()
         return;
     }
     stopTimer();
-    owner.requestSpace();
+    // An offline render may have requested the edit already.
+    if (owner.spaceEditWaiting.load())
+        owner.requestSpace();
 }
 
 void SpatialReverbProcessor::editSpaceSettings (const SimulationSettings& settings)
 {
     space = settings;
     space.scene = applyPositionConstraints (space.scene);
+    {
+        const std::scoped_lock lock (spaceRequestMutex);
+        waitingEdit = space;
+        spaceEditWaiting.store (true);
+    }
     // Restarted by every edit: one request after the last edit.
     lastSpaceEdit = std::chrono::steady_clock::now();
     requestTimer.startTimer (spaceRequestDelayMilliseconds);
@@ -115,13 +139,8 @@ void SpatialReverbProcessor::setSpaceSettingsNow (const SimulationSettings& sett
 
 void SpatialReverbProcessor::flushSpaceSettings()
 {
-    if (requestTimer.isTimerRunning())
+    if (spaceEditWaiting.load())
         requestSpace();
-}
-
-bool SpatialReverbProcessor::hasPendingSpaceRequest() const noexcept
-{
-    return requestTimer.isTimerRunning();
 }
 
 SpatialReverbProcessor::~SpatialReverbProcessor()
@@ -152,6 +171,11 @@ void SpatialReverbProcessor::prepareToPlay (double sampleRate, int maximumExpect
     const auto numInputs = std::max (1, getTotalNumInputChannels());
     const auto numOutputs = std::max (1, getTotalNumOutputChannels());
     const AudioSpec spec { sampleRate, std::max (1, maximumExpectedSamplesPerBlock), numOutputs };
+
+    // An offline render does not wait for the 250 ms after the last edit
+    // (the timer needs the message thread, which the host may keep busy).
+    if (isNonRealtime())
+        requestWaitingEditForOfflineRender();
 
     wet.prepare (sampleRate, spec.maximumBlockSize, numInputs, numOutputs, readParameters());
     wetMutedWhileAdopted.reset();
@@ -233,8 +257,14 @@ void SpatialReverbProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
 
     // Stage 3 of the offline wait: the only wait allowed in processBlock,
     // and only when rendering offline (CLAUDE.md, docs/threading-model.md 5).
-    if (isNonRealtime() && ! simulationManager.impulseResponseIsCurrent())
-        handleWaitResult (simulationManager.waitForImpulseResponse());
+    // An edit still waiting for its request is requested first, so the
+    // render uses the settings the editor shows.
+    if (isNonRealtime())
+    {
+        requestWaitingEditForOfflineRender();
+        if (! simulationManager.impulseResponseIsCurrent())
+            handleWaitResult (simulationManager.waitForImpulseResponse());
+    }
 
     if (wetMutedWhileAdopted && wet.convolution().adoptedGeneration() != *wetMutedWhileAdopted)
         wetMutedWhileAdopted.reset();

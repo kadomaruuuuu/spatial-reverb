@@ -328,6 +328,12 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
         currentErrorReason.store (ErrorReason::none);
         completed.store (request.generation);
         currentStatus.store (Status::ready);
+        // The analysis of that IR was skipped for this request: it is made
+        // now (under the offered IR's generation).
+        if (lastOffered->unanalysed
+            && analyse (lastOffered->settings, lastOffered->generation, *lastOffered->unanalysed, lastOffered->spec, isStale)
+                   != AnalysisOutcome::skipped)
+            lastOffered->unanalysed.reset();
         finishIdle();
         return;
     }
@@ -413,14 +419,15 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
         irSettings.hrtf = hrtf;
     }
 
-    const auto response = generateImpulseResponse (request.settings.scene, traced->rayTracing, traced->histogram, irSettings);
+    const auto response = std::make_shared<const ImpulseResponse> (
+        generateImpulseResponse (request.settings.scene, traced->rayTracing, traced->histogram, irSettings));
     heartbeat();
-    if (! response.accepted)
+    if (! response->accepted)
     {
         fail (request, ErrorReason::sceneRejected);
         return;
     }
-    const auto wetIr = makeWetImpulseResponse (response, spec.numChannels);
+    const auto wetIr = makeWetImpulseResponse (*response, spec.numChannels);
     if (! isFinite (wetIr))
     {
         // docs/dsp-design.md 6: never offered.
@@ -487,7 +494,8 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     }
 
     destroy (engine.offer (std::move (slot)));
-    lastOffered = OfferedContent { request.settings, spec, request.generation };
+    lastOffered = OfferedContent { request.settings, spec, request.generation, {} };
+    offeredGenerationValue.store (request.generation);
     times.totalSeconds = secondsBetween (request.time, Clock::now());
     {
         const std::scoped_lock lock (timingsMutex);
@@ -500,33 +508,42 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
 
     // The display analysis comes after the hand-over, so it never delays the
     // sound; skipped when a newer request waits (docs/threading-model.md 2).
-    if (! isStale())
-        analyse (request, response, spec, isStale);
+    // The IR is kept then, in case that request asks for the same IR.
+    if (analyse (request.settings, request.generation, *response, spec, isStale) == AnalysisOutcome::skipped)
+        lastOffered->unanalysed = response;
     finishIdle();
 }
 
-void SimulationManager::analyse (const Request& request, const ImpulseResponse& response, const AudioSpec& spec,
-                                 const std::function<bool()>& isStale)
+SimulationManager::AnalysisOutcome SimulationManager::analyse (const SimulationSettings& settings, std::uint64_t generation,
+                                                               const ImpulseResponse& response, const AudioSpec& spec,
+                                                               const std::function<bool()>& isStale)
 {
+    if (isStale())
+        return AnalysisOutcome::skipped;
     setStage (Stage::analysis);
-    if (! runHook (Stage::analysis, isStale) || isStale())
-        return;
+    if (! runHook (Stage::analysis, isStale))
+        return isStale() ? AnalysisOutcome::skipped : AnalysisOutcome::failed;
+    if (isStale())
+        return AnalysisOutcome::skipped;
 
     try
     {
-        auto result = std::make_shared<const DisplayAnalysis> (makeDisplayAnalysis (response, request.settings, spec.numChannels, request.generation));
+        auto result = std::make_shared<const DisplayAnalysis> (makeDisplayAnalysis (response, settings, spec.numChannels, generation));
         heartbeat();
         {
             const std::scoped_lock lock (analysisMutex);
             analysis = std::move (result);
         }
         analysesPublished.fetch_add (1);
+        return AnalysisOutcome::published;
     }
     catch (const std::exception&)
     {
-        // The IR sounds anyway; the editor keeps the older analysis.
+        // The IR sounds anyway; the editor keeps the older analysis and marks
+        // it as older (its generation is not the offered one).
         heartbeat();
         analysesFailed.fetch_add (1);
+        return AnalysisOutcome::failed;
     }
 }
 

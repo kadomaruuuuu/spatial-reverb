@@ -26,9 +26,11 @@ public:
 
     // Picks up a newer analysis (the editor's 30 Hz timer).
     void update();
-    // Shows an analysis directly (tests).
+    // Shows an analysis directly (tests). forOlderSettings: it is not the
+    // analysis of the IR offered last (the panel says so).
     void showAnalysis (std::shared_ptr<const DisplayAnalysis> analysis, bool forOlderSettings = false);
     [[nodiscard]] const DisplayAnalysis* shownAnalysis() const noexcept { return shown.get(); }
+    [[nodiscard]] bool showsOlderAnalysis() const noexcept { return shownForOlderSettings; }
 
     enum class View
     {
