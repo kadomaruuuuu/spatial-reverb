@@ -230,6 +230,49 @@ TEST_CASE ("Convolution engine: no IR yet gives silence, and the first IR fades 
     }
 }
 
+TEST_CASE ("Convolution engine: the offline wait's first IR starts at full gain, and its later switches still cross-fade", "[plugin][convolution-engine]")
+{
+    // adoptOffer is the offline wait's adoption (docs/threading-model.md 5):
+    // the IR is there before the block, so an impulse at the first sample has
+    // its whole Wet output (a fade-in would drop it).
+    ConvolutionEngine engine;
+    engine.prepare (rateHz, blockSize, 2);
+    const auto irA = makeIr (1);
+    const auto irB = makeIr (2);
+    auto input = makeInput (2, 4000, 4);
+    for (auto& channel : input)
+        channel[0] = 1.0f;
+
+    constexpr int switchAt = 1024;
+    REQUIRE (engine.offer (makeSlot (irA, 1)) == nullptr);
+    spatial::test::runAsAudioThread ([&] { engine.adoptOffer (0); });
+    REQUIRE (engine.adoptedGeneration() == 1);
+    CHECK (engine.runningSlotCount() == 1);
+
+    const auto run = runEngine (engine, input, { blockSize }, [&] (int position) {
+        if (position == switchAt)
+        {
+            REQUIRE (engine.offer (makeSlot (irB, 2)) == nullptr);
+            spatial::test::runAsAudioThread ([&] { engine.adoptOffer (0); });
+            REQUIRE (engine.adoptedGeneration() == 2);
+        }
+    });
+    CHECK (*std::max_element (run.runningCounts.begin(), run.runningCounts.end()) == 2);
+
+    for (int channel = 0; channel < 2; ++channel)
+    {
+        const auto& output = run.output[static_cast<std::size_t> (channel)];
+        const auto expected = referenceOutput (input, channel,
+                                               { { &irA, [] (int n) { return n < switchAt ? 1.0 : ramp (n, switchAt, crossfadeSamples, 1.0, 0.0); } },
+                                                 { &irB, [] (int n) { return ramp (n, switchAt, crossfadeSamples, 0.0, 1.0); } } });
+        CHECK (relativeErrorDb (output, expected) < -90.0);
+        // The first sample is the impulse times the IR's first sample.
+        const auto first = static_cast<double> (irA.early[static_cast<std::size_t> (channel)][0] + irA.late[static_cast<std::size_t> (channel)][0]);
+        REQUIRE (std::abs (first) > 1e-3);
+        CHECK (std::abs (static_cast<double> (output[0]) - first) < 1e-6);
+    }
+}
+
 TEST_CASE ("Convolution engine: a single switch cross-fades the input and lets the old IR ring out", "[plugin][convolution-engine]")
 {
     ConvolutionEngine engine;

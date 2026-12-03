@@ -146,7 +146,12 @@ public:
                   std::uint64_t minValidGeneration) noexcept;
 
     // Takes the offered slot as process would, without processing audio
-    // (the offline wait, docs/threading-model.md 5).
+    // (the offline wait, docs/threading-model.md 5). One difference: when
+    // no slot is running, the new slot's input starts at full gain instead
+    // of fading in, because the wait ends before the block, so the IR is
+    // there from the block's first sample (an impulse at the first sample
+    // of an offline render has its whole Wet output). With a running slot it
+    // is the usual switch.
     void adoptOffer (std::uint64_t minValidGeneration) noexcept;
 
     // The generation of the last adopted slot (0: none yet).
@@ -185,7 +190,14 @@ private:
         std::int64_t ringRemaining = 0;
     };
 
-    void adopt (std::uint64_t minValidGeneration) noexcept;
+    // How the input of a slot that is adopted while no slot runs starts.
+    enum class FirstInput
+    {
+        fadeIn,   // over the cross-fade, as in real time
+        fullGain  // at once (the offline wait)
+    };
+
+    void adopt (std::uint64_t minValidGeneration, FirstInput firstInput) noexcept;
     // Puts a slot on the way back to the management thread. False only when
     // the queue and the pending array are both full (by the slot limit this
     // cannot happen).

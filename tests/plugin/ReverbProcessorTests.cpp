@@ -1,6 +1,7 @@
 // Tests of the processor as a reverb (Step 6): the 11 parameters, the Wet
-// output of the simulated IR, the offline wait in prepareToPlay and
-// processBlock (docs/threading-model.md 5, tests 9 to 12), real-time
+// output of the simulated IR (from the first sample of an offline render),
+// the offline wait in prepareToPlay and processBlock
+// (docs/threading-model.md 5, tests 9 to 12), real-time
 // processing while IRs switch, the state of the parameters, and destruction
 // during a computation.
 //
@@ -19,6 +20,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -116,6 +118,70 @@ std::uint64_t adopted (SpatialReverbProcessor& processor)
     return processor.wetProcessor().convolution().adoptedGeneration();
 }
 
+// The Wet output that an impulse should give with the settings (48 kHz,
+// headphones or speakers, Mix 100 %, the other parameters at their
+// defaults): the IR computed here on one thread, without the direct sound,
+// through the same filters (Low Cut 20 Hz, High Cut 20 kHz). At most
+// numSamples long.
+std::array<std::vector<float>, 2> expectedImpulseWet (const SimulationSettings& settings, std::size_t numSamples)
+{
+    const auto scene = settings.scene;
+    const auto rayTracing = spatial::plugin::makeRayTracingSettings (settings);
+    const auto traced = spatial::traceRays (scene, rayTracing);
+    spatial::ImpulseResponseSettings irSettings;
+    irSettings.sampleRateHz = rateHz;
+    irSettings.playback = settings.playback;
+    if (settings.playback == spatial::PlaybackMode::headphones)
+    {
+        auto hrtf = spatial::prepareBinauralHrtf (spatial::hrtfdata::riecKemar080(), rateHz);
+        REQUIRE (hrtf.has_value());
+        irSettings.hrtf = std::make_shared<const spatial::BinauralHrtf> (std::move (*hrtf));
+    }
+    const spatial::RayTracer tracer (scene, rayTracing);
+    const auto response = spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, irSettings);
+    REQUIRE (response.accepted);
+
+    juce::dsp::StateVariableTPTFilter<float> lowCut, highCut;
+    lowCut.setType (juce::dsp::StateVariableTPTFilterType::highpass);
+    highCut.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+    lowCut.prepare ({ rateHz, 1, 2 });
+    highCut.prepare ({ rateHz, 1, 2 });
+    lowCut.setCutoffFrequency (20.0f);
+    highCut.setCutoffFrequency (20000.0f);
+
+    const std::array irChannels { spatial::IrChannel::left, spatial::IrChannel::right };
+    std::array<std::vector<float>, 2> expected;
+    for (int channel = 0; channel < 2; ++channel)
+        expected[static_cast<std::size_t> (channel)] = spatial::combineParts (response, irChannels[static_cast<std::size_t> (channel)], false);
+    const auto length = std::min (expected[0].size(), numSamples);
+    for (auto& channel : expected)
+        channel.resize (length);
+    for (std::size_t i = 0; i < length; ++i)
+        for (int channel = 0; channel < 2; ++channel)
+        {
+            auto& sample = expected[static_cast<std::size_t> (channel)][i];
+            sample = highCut.processSample (channel, lowCut.processSample (channel, sample));
+        }
+    return expected;
+}
+
+// The error of a channel of output from sample start on against expected,
+// in dB of the energy of expected (which must not be silent).
+double errorDecibels (const juce::AudioBuffer<float>& output, int channel, int start, const std::vector<float>& expected)
+{
+    double error = 0.0, energy = 0.0;
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        const auto want = static_cast<double> (expected[i]);
+        const auto got = static_cast<double> (output.getSample (channel, start + static_cast<int> (i)));
+        error += (got - want) * (got - want);
+        energy += want * want;
+    }
+    CAPTURE (channel, energy);
+    REQUIRE (energy > 0.0);
+    return 10.0 * std::log10 (std::max (error, 1e-300) / energy);
+}
+
 } // namespace
 
 TEST_CASE ("The processor has the 11 DSP parameters with fixed IDs, and Bypass is the host's bypass", "[plugin][parameters]")
@@ -198,58 +264,70 @@ TEST_CASE ("The Wet output of an impulse is the simulated IR of the room, throug
             output.copyFrom (channel, position, block, channel, 0, std::min (blockSize, totalSamples - position));
     }
 
-    // The same IR, computed here on one thread, without the direct sound,
-    // through the same filters (Low Cut 20 Hz, High Cut 20 kHz).
-    const auto scene = settings.scene;
-    const auto rayTracing = spatial::plugin::makeRayTracingSettings (settings);
-    const auto traced = spatial::traceRays (scene, rayTracing);
-    spatial::ImpulseResponseSettings irSettings;
-    irSettings.sampleRateHz = rateHz;
-    irSettings.playback = spatial::PlaybackMode::headphones;
-    auto hrtf = spatial::prepareBinauralHrtf (spatial::hrtfdata::riecKemar080(), rateHz);
-    REQUIRE (hrtf.has_value());
-    irSettings.hrtf = std::make_shared<const spatial::BinauralHrtf> (std::move (*hrtf));
-    const spatial::RayTracer tracer (scene, rayTracing);
-    const auto response = spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, irSettings);
-    REQUIRE (response.accepted);
-
-    juce::dsp::StateVariableTPTFilter<float> lowCut, highCut;
-    lowCut.setType (juce::dsp::StateVariableTPTFilterType::highpass);
-    highCut.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
-    lowCut.prepare ({ rateHz, 1, 2 });
-    highCut.prepare ({ rateHz, 1, 2 });
-    lowCut.setCutoffFrequency (20.0f);
-    highCut.setCutoffFrequency (20000.0f);
-
-    const std::array irChannels { spatial::IrChannel::left, spatial::IrChannel::right };
-    std::array<std::vector<float>, 2> expected;
-    for (int channel = 0; channel < 2; ++channel)
-        expected[static_cast<std::size_t> (channel)] = spatial::combineParts (response, irChannels[static_cast<std::size_t> (channel)], false);
-    const auto length = std::min<std::size_t> (expected[0].size(), static_cast<std::size_t> (totalSamples - start));
-    for (std::size_t i = 0; i < length; ++i)
-        for (int channel = 0; channel < 2; ++channel)
-        {
-            auto& sample = expected[static_cast<std::size_t> (channel)][i];
-            sample = highCut.processSample (channel, lowCut.processSample (channel, sample));
-        }
-
+    const auto expected = expectedImpulseWet (settings, static_cast<std::size_t> (totalSamples - start));
     for (int channel = 0; channel < 2; ++channel)
     {
-        double error = 0.0, energy = 0.0;
-        for (std::size_t i = 0; i < length; ++i)
-        {
-            const auto want = static_cast<double> (expected[static_cast<std::size_t> (channel)][i]);
-            const auto got = static_cast<double> (output.getSample (channel, start + static_cast<int> (i)));
-            error += (got - want) * (got - want);
-            energy += want * want;
-        }
-        CAPTURE (channel, energy);
-        REQUIRE (energy > 0.0);
-        const auto errorDb = 10.0 * std::log10 (error / energy);
+        const auto errorDb = errorDecibels (output, channel, start, expected[static_cast<std::size_t> (channel)]);
         std::printf ("impulse through the processor, channel %d: error %.1f dB against the IR\n", channel, errorDb);
         CHECK (errorDb < -90.0);
         // Nothing before the impulse.
         CHECK (output.getMagnitude (channel, 0, start) <= 0.0f);
+    }
+}
+
+TEST_CASE ("Offline: an impulse at the first sample of a render has its whole Wet output", "[plugin][offline][reverb]")
+{
+    // The offline wait ends before the first block, in prepareToPlay or (when
+    // the host turns offline without preparing again) in processBlock. The
+    // first IR then starts at full gain: a 30 ms fade-in of its input would
+    // drop the first sample's reverberation and soften the first 30 ms.
+    const auto settings = quickSettings (spatial::PlaybackMode::headphones);
+    const auto totalSamples = static_cast<int> (0.4 * rateHz);
+    const auto expected = expectedImpulseWet (settings, static_cast<std::size_t> (totalSamples));
+
+    for (const auto waitInPrepare : { true, false })
+    {
+        CAPTURE (waitInPrepare);
+        SpatialReverbProcessor processor (testOptions());
+        // Mix 100 % before prepareToPlay, which sets it without a ramp.
+        setParameter (processor, ids::mix, 100.0f);
+        processor.simulation().setSettings (settings);
+        processor.setRateAndBufferSizeDetails (rateHz, blockSize);
+        processor.setNonRealtime (waitInPrepare);
+        processor.prepareToPlay (rateHz, blockSize);
+        if (waitInPrepare)
+        {
+            REQUIRE (processor.lastWaitResult() == WaitResult::ready);
+        }
+        else
+        {
+            REQUIRE (processor.lastWaitResult() == std::nullopt);
+            processor.setNonRealtime (true);
+        }
+
+        juce::AudioBuffer<float> output (2, totalSamples);
+        for (int position = 0; position < totalSamples; position += blockSize)
+        {
+            auto block = silence (blockSize);
+            if (position == 0)
+            {
+                block.setSample (0, 0, 1.0f);
+                block.setSample (1, 0, 1.0f);
+            }
+            processBlock (processor, block, false);
+            if (position == 0)
+                REQUIRE (processor.lastWaitResult() == WaitResult::ready);
+            for (int channel = 0; channel < 2; ++channel)
+                output.copyFrom (channel, position, block, channel, 0, std::min (blockSize, totalSamples - position));
+        }
+
+        for (int channel = 0; channel < 2; ++channel)
+        {
+            const auto errorDb = errorDecibels (output, channel, 0, expected[static_cast<std::size_t> (channel)]);
+            std::printf ("impulse at the first sample, offline (wait in %s), channel %d: error %.1f dB against the IR\n",
+                         waitInPrepare ? "prepareToPlay" : "processBlock", channel, errorDb);
+            CHECK (errorDb < -90.0);
+        }
     }
 }
 

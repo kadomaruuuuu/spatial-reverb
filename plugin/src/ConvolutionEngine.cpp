@@ -285,10 +285,10 @@ void ConvolutionEngine::startFadeOut (Running& entry) noexcept
 void ConvolutionEngine::adoptOffer (std::uint64_t minValidGeneration) noexcept
 {
     flushPendingReturns();
-    adopt (minValidGeneration);
+    adopt (minValidGeneration, FirstInput::fullGain);
 }
 
-void ConvolutionEngine::adopt (std::uint64_t minValidGeneration) noexcept
+void ConvolutionEngine::adopt (std::uint64_t minValidGeneration, FirstInput firstInput) noexcept
 {
     waitsForRoom = false;
     if (maximumPiece == 0 || offered.load (std::memory_order_acquire) == nullptr)
@@ -332,6 +332,7 @@ void ConvolutionEngine::adopt (std::uint64_t minValidGeneration) noexcept
     // The input cross-fade: the current slot's input goes to 0 while the new
     // one's goes to 1 over the same samples, so the two gains add up to 1.
     Running* freeEntry = nullptr;
+    auto replacesSlot = false;
     for (auto& entry : running)
     {
         if (entry.slot == nullptr)
@@ -339,6 +340,7 @@ void ConvolutionEngine::adopt (std::uint64_t minValidGeneration) noexcept
             freeEntry = &entry;
             continue;
         }
+        replacesSlot = true;
         entry.inputFrom = rampGain (entry.inputFrom, entry.inputTo, entry.inputPosition, entry.inputLength);
         entry.inputTo = 0.0f;
         entry.inputPosition = 0;
@@ -352,8 +354,15 @@ void ConvolutionEngine::adopt (std::uint64_t minValidGeneration) noexcept
     *freeEntry = Running {};
     freeEntry->slot = slot;
     freeEntry->role = Role::current;
-    freeEntry->inputFrom = 0.0f;
     freeEntry->inputTo = 1.0f;
+    if (! replacesSlot && firstInput == FirstInput::fullGain)
+    {
+        // The first IR of the offline wait: full gain from the first sample.
+        freeEntry->inputFrom = 1.0f;
+        freeEntry->inputPosition = freeEntry->inputLength = 1;
+        return;
+    }
+    freeEntry->inputFrom = 0.0f;
     freeEntry->inputPosition = 0;
     freeEntry->inputLength = crossfadeSamples;
 }
@@ -366,7 +375,7 @@ void ConvolutionEngine::process (const float* const* input, float* const* output
         return;
 
     flushPendingReturns();
-    adopt (minValidGeneration);
+    adopt (minValidGeneration, FirstInput::fadeIn);
 
     if (! levelsSet)
     {
