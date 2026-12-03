@@ -2,26 +2,133 @@
 
 #include "PluginEditor.h"
 
+#include <algorithm>
+#include <cmath>
+#include <memory>
+
 namespace spatial::plugin
 {
 
+namespace
+{
+std::unique_ptr<juce::AudioParameterFloat> makeFloat (const char* id, const char* name, juce::NormalisableRange<float> range, float defaultValue,
+                                                      const char* unit)
+{
+    return std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name, range, defaultValue,
+                                                        juce::AudioParameterFloatAttributes().withLabel (unit));
+}
+
+juce::NormalisableRange<float> logarithmicRange (float lowHz, float highHz)
+{
+    juce::NormalisableRange<float> range (lowHz, highHz, 0.1f);
+    range.setSkewForCentre (std::sqrt (lowHz * highHz));
+    return range;
+}
+} // namespace
+
+juce::AudioProcessorValueTreeState::ParameterLayout SpatialReverbProcessor::createParameterLayout()
+{
+    // Ranges from docs/dsp-design.md 5; defaults chosen in Step 6.
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    layout.add (makeFloat (parameterIds::mix, "Mix", { 0.0f, 100.0f, 0.1f }, 30.0f, "%"));
+    layout.add (makeFloat (parameterIds::inputGain, "Input Gain", { -24.0f, 24.0f, 0.1f }, 0.0f, "dB"));
+    layout.add (makeFloat (parameterIds::outputGain, "Output Gain", { -24.0f, 24.0f, 0.1f }, 0.0f, "dB"));
+    layout.add (makeFloat (parameterIds::preDelay, "Pre-Delay", { 0.0f, 500.0f, 0.1f }, 0.0f, "ms"));
+    layout.add (makeFloat (parameterIds::earlyLevel, "Early Reflections Level", { -60.0f, 12.0f, 0.1f }, 0.0f, "dB"));
+    layout.add (makeFloat (parameterIds::lateLevel, "Late Reverb Level", { -60.0f, 12.0f, 0.1f }, 0.0f, "dB"));
+    layout.add (makeFloat (parameterIds::lowCut, "Low Cut", logarithmicRange (20.0f, 1000.0f), 20.0f, "Hz"));
+    layout.add (makeFloat (parameterIds::highCut, "High Cut", logarithmicRange (1000.0f, 20000.0f), 20000.0f, "Hz"));
+    layout.add (makeFloat (parameterIds::stereoWidth, "Stereo Width", { 0.0f, 200.0f, 0.1f }, 100.0f, "%"));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { parameterIds::bypass, 1 }, "Bypass", false));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { parameterIds::wetSolo, 1 }, "Wet Solo", false));
+    return layout;
+}
+
 SpatialReverbProcessor::SpatialReverbProcessor()
-    : AudioProcessor (BusesProperties()
-                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+    : SpatialReverbProcessor (SimulationManager::Options {})
 {
 }
 
-SpatialReverbProcessor::~SpatialReverbProcessor() = default;
+SpatialReverbProcessor::SpatialReverbProcessor (SimulationManager::Options simulationOptions)
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      parameters (*this, nullptr, "Parameters", createParameterLayout()),
+      simulationManager (wet.convolution(), std::move (simulationOptions))
+{
+    raw.mix = parameters.getRawParameterValue (parameterIds::mix);
+    raw.inputGain = parameters.getRawParameterValue (parameterIds::inputGain);
+    raw.outputGain = parameters.getRawParameterValue (parameterIds::outputGain);
+    raw.preDelay = parameters.getRawParameterValue (parameterIds::preDelay);
+    raw.earlyLevel = parameters.getRawParameterValue (parameterIds::earlyLevel);
+    raw.lateLevel = parameters.getRawParameterValue (parameterIds::lateLevel);
+    raw.lowCut = parameters.getRawParameterValue (parameterIds::lowCut);
+    raw.highCut = parameters.getRawParameterValue (parameterIds::highCut);
+    raw.stereoWidth = parameters.getRawParameterValue (parameterIds::stereoWidth);
+    raw.bypass = parameters.getRawParameterValue (parameterIds::bypass);
+    raw.wetSolo = parameters.getRawParameterValue (parameterIds::wetSolo);
+
+    // Stage 1 of the offline wait (docs/threading-model.md 5): the ray
+    // tracing starts before the sample rate is known.
+    const auto settings = defaultSimulationSettings();
+    irLengthSeconds.store (settings.irLengthSeconds);
+    simulationManager.setSettings (settings);
+}
+
+SpatialReverbProcessor::~SpatialReverbProcessor()
+{
+    // Waits return, the management thread stops before the engine goes.
+    simulationManager.shutdown();
+}
+
+WetParameters SpatialReverbProcessor::readParameters() const noexcept
+{
+    WetParameters result;
+    result.mixPercent = raw.mix->load();
+    result.inputGainDecibels = raw.inputGain->load();
+    result.outputGainDecibels = raw.outputGain->load();
+    result.preDelayMilliseconds = raw.preDelay->load();
+    result.earlyLevelDecibels = raw.earlyLevel->load();
+    result.lateLevelDecibels = raw.lateLevel->load();
+    result.lowCutHz = raw.lowCut->load();
+    result.highCutHz = raw.highCut->load();
+    result.stereoWidthPercent = raw.stereoWidth->load();
+    result.bypass = raw.bypass->load() >= 0.5f;
+    result.wetSolo = raw.wetSolo->load() >= 0.5f;
+    return result;
+}
 
 void SpatialReverbProcessor::prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock)
 {
-    juce::ignoreUnused (sampleRate, maximumExpectedSamplesPerBlock);
-    setLatencySamples (0);
+    const auto numInputs = std::max (1, getTotalNumInputChannels());
+    const auto numOutputs = std::max (1, getTotalNumOutputChannels());
+    const AudioSpec spec { sampleRate, std::max (1, maximumExpectedSamplesPerBlock), numOutputs };
+
+    wet.prepare (sampleRate, spec.maximumBlockSize, numInputs, numOutputs, readParameters());
+    wetMutedWhileAdopted.reset();
+
+    // Other audio settings: the IR is made again (docs/dsp-design.md 7).
+    if (! preparedSpec || ! (*preparedSpec == spec))
+    {
+        simulationManager.setAudioSpec (spec);
+        preparedSpec = spec;
+    }
+    else
+    {
+        simulationManager.resumeWaits();
+    }
+
+    setLatencySamples (wet.latencySamples());
+
+    // Stage 2 of the offline wait: outside the audio callback.
+    if (isNonRealtime())
+        handleWaitResult (simulationManager.waitForImpulseResponse());
 }
 
 void SpatialReverbProcessor::releaseResources()
 {
+    // A wait in progress returns (docs/threading-model.md 5).
+    simulationManager.interruptWaits();
 }
 
 bool SpatialReverbProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -37,25 +144,53 @@ bool SpatialReverbProcessor::isBusesLayoutSupported (const BusesLayout& layouts)
         || (input == stereo && output == stereo);
 }
 
+void SpatialReverbProcessor::handleWaitResult (SimulationManager::WaitResult result) noexcept
+{
+    using WaitResult = SimulationManager::WaitResult;
+    lastWait.store (static_cast<int> (result));
+    switch (result)
+    {
+        case WaitResult::ready:
+            wetMutedWhileAdopted.reset();
+            break;
+        case WaitResult::failed:
+        case WaitResult::noRequest:
+        case WaitResult::stalled:
+            // Wet stays silent until the next IR (docs/threading-model.md 5,
+            // "失敗したとき").
+            wetMutedWhileAdopted = wet.convolution().adoptedGeneration();
+            break;
+        case WaitResult::interrupted:
+        case WaitResult::shuttingDown:
+            break;
+    }
+}
+
+std::optional<SimulationManager::WaitResult> SpatialReverbProcessor::lastWaitResult() const noexcept
+{
+    const auto value = lastWait.load();
+    if (value < 0)
+        return std::nullopt;
+    return static_cast<SimulationManager::WaitResult> (value);
+}
+
 void SpatialReverbProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ignoreUnused (midiMessages);
     const juce::ScopedNoDenormals noDenormals;
 
-    const auto numInputs = getTotalNumInputChannels();
-    const auto numOutputs = getTotalNumOutputChannels();
-    const auto numSamples = buffer.getNumSamples();
+    // Stage 3 of the offline wait: the only wait allowed in processBlock,
+    // and only when rendering offline (CLAUDE.md, docs/threading-model.md 5).
+    if (isNonRealtime() && ! simulationManager.impulseResponseIsCurrent())
+        handleWaitResult (simulationManager.waitForImpulseResponse());
 
-    // The buffer is processed in place: the input channels already hold the
-    // input. Output channels beyond the inputs hold undefined data and must
-    // be written. A mono input feeds every output channel.
-    for (auto channel = numInputs; channel < numOutputs; ++channel)
-    {
-        if (numInputs == 1)
-            buffer.copyFrom (channel, 0, buffer, 0, 0, numSamples);
-        else
-            buffer.clear (channel, 0, numSamples);
-    }
+    if (wetMutedWhileAdopted && wet.convolution().adoptedGeneration() != *wetMutedWhileAdopted)
+        wetMutedWhileAdopted.reset();
+
+    // The buffer is processed in place: the input channels hold the input,
+    // and the processor writes every output channel.
+    wet.process (buffer.getArrayOfWritePointers(), buffer.getNumSamples(), readParameters(), simulationManager.minValidGeneration(),
+                 ! wetMutedWhileAdopted.has_value());
 }
 
 juce::AudioProcessorEditor* SpatialReverbProcessor::createEditor()
@@ -90,7 +225,12 @@ bool SpatialReverbProcessor::isMidiEffect() const
 
 double SpatialReverbProcessor::getTailLengthSeconds() const
 {
-    return 0.0;
+    return irLengthSeconds.load() + static_cast<double> (raw.preDelay->load()) / 1000.0;
+}
+
+juce::AudioProcessorParameter* SpatialReverbProcessor::getBypassParameter() const
+{
+    return parameters.getParameter (parameterIds::bypass);
 }
 
 int SpatialReverbProcessor::getNumPrograms()
@@ -121,14 +261,19 @@ void SpatialReverbProcessor::changeProgramName (int index, const juce::String& n
 
 void SpatialReverbProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    // No state yet. The state format and its version are defined in Step 9
-    // (docs/architecture.md section 5).
-    juce::ignoreUnused (destData);
+    // The parameter values only. The state format with the space and its
+    // version is defined in Step 9 (docs/architecture.md section 5).
+    if (const auto xml = parameters.copyState().createXml())
+        copyXmlToBinary (*xml, destData);
 }
 
 void SpatialReverbProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    juce::ignoreUnused (data, sizeInBytes);
+    if (data == nullptr || sizeInBytes <= 0)
+        return;
+    const auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml != nullptr && xml->hasTagName (parameters.state.getType()))
+        parameters.replaceState (juce::ValueTree::fromXml (*xml));
 }
 
 } // namespace spatial::plugin

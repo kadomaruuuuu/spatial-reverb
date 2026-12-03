@@ -1,0 +1,574 @@
+#include "SimulationManager.h"
+
+#include <spatial/ImpulseResponseGenerator.h>
+#include <spatial/ReflectionRenderer.h>
+#include <spatial/RiecKemar080.h>
+
+#include <juce_core/juce_core.h>
+
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <vector>
+
+namespace spatial::plugin
+{
+
+namespace
+{
+using Clock = std::chrono::steady_clock;
+
+std::int64_t toNanoseconds (Clock::time_point time) noexcept
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds> (time.time_since_epoch()).count();
+}
+
+double secondsBetween (Clock::time_point start, Clock::time_point end) noexcept
+{
+    return std::chrono::duration<double> (end - start).count();
+}
+
+// One ray tracing, shared by the management thread and the pool's tasks. A
+// task holds it until it returns, so a job that was given up (a newer
+// request, shutdown) stays valid while its last groups stop.
+struct TraceJob
+{
+    TraceJob (const SimulationScene& scene, const RayTracingSettings& settings)
+        : tracer (scene, settings),
+          accumulator (tracer)
+    {
+    }
+
+    RayTracer tracer;
+    std::atomic<bool> cancelled { false };
+    std::atomic<std::size_t> nextGroup { 0 };
+
+    std::mutex mutex;
+    std::condition_variable done;
+    RayGroupAccumulator accumulator;
+    std::size_t finishedGroups = 0;
+    bool failed = false;
+};
+
+// A task of the pool: traces groups of the job until none is left. The
+// tracer checks keepGoing before every 256 rays (docs/threading-model.md 3).
+void traceGroups (TraceJob& job, RayTracingPool& pool)
+{
+    for (;;)
+    {
+        if (job.cancelled.load (std::memory_order_relaxed))
+            return;
+        const auto group = job.nextGroup.fetch_add (1);
+        if (group >= RayTracingSettings::groupCount)
+            return;
+
+        try
+        {
+            auto result = job.tracer.traceGroup (group, [&] {
+                pool.beat();
+                return ! job.cancelled.load (std::memory_order_relaxed);
+            });
+            pool.beat();
+            if (! result.completed)
+                return;
+
+            const std::scoped_lock lock (job.mutex);
+            job.accumulator.add (group, std::move (result));
+            ++job.finishedGroups;
+        }
+        catch (...)
+        {
+            const std::scoped_lock lock (job.mutex);
+            job.failed = true;
+        }
+        job.done.notify_all();
+    }
+}
+
+// The Wet IR of the convolution: the early reflections (the direct sound is
+// the Dry signal, acoustic-model.md 5.5) and the late part, per output
+// channel (docs/dsp-design.md 2: the mono IR for a mono output, the left and
+// right IRs for a stereo output).
+WetImpulseResponse makeWetImpulseResponse (const ImpulseResponse& response, int numChannels)
+{
+    WetImpulseResponse ir;
+    const auto channels = numChannels == 1 ? std::vector<IrChannel> { IrChannel::mono } : std::vector<IrChannel> { IrChannel::left, IrChannel::right };
+    for (const auto channel : channels)
+    {
+        ir.early.push_back (combineParts (response, channel, false, true, false));
+        ir.late.push_back (combineParts (response, channel, false, false, true));
+    }
+    return ir;
+}
+} // namespace
+
+SimulationManager::SimulationManager (ConvolutionEngine& engineIn)
+    : SimulationManager (engineIn, Options {})
+{
+}
+
+SimulationManager::SimulationManager (ConvolutionEngine& engineIn, Options optionsIn)
+    : engine (engineIn),
+      options (std::move (optionsIn)),
+      pool (options.pool != nullptr ? options.pool : RayTracingPool::shared())
+{
+    heartbeat();
+    thread = std::jthread ([this] (std::stop_token stop) { run (stop); });
+}
+
+SimulationManager::~SimulationManager()
+{
+    shutdown();
+}
+
+void SimulationManager::shutdown()
+{
+    shuttingDown.store (true);
+    if (thread.joinable())
+    {
+        thread.request_stop();
+        requestReady.notify_all();
+        thread.join();
+    }
+    destroyReturnedSlots();
+    destroy (engine.withdrawOffer());
+}
+
+void SimulationManager::setSettings (const SimulationSettings& settings)
+{
+    {
+        const std::scoped_lock lock (requestMutex);
+        currentSettings = settings;
+        submitLocked();
+    }
+    requestReady.notify_one();
+}
+
+void SimulationManager::setAudioSpec (const AudioSpec& spec)
+{
+    {
+        const std::scoped_lock lock (requestMutex);
+        currentSpec = spec;
+        // Slots made before this point are for the old settings
+        // (docs/threading-model.md 3).
+        minValid.store (latestRequested.load() + 1);
+        // Before the first settings there is nothing to compute; the first
+        // setSettings then submits generation minValid.
+        if (currentSettings)
+            submitLocked();
+    }
+    waitsInterrupted.store (false);
+    requestReady.notify_one();
+}
+
+void SimulationManager::resumeWaits() noexcept
+{
+    waitsInterrupted.store (false);
+}
+
+void SimulationManager::interruptWaits() noexcept
+{
+    waitsInterrupted.store (true);
+}
+
+std::optional<SimulationSettings> SimulationManager::settings() const
+{
+    const std::scoped_lock lock (requestMutex);
+    return currentSettings;
+}
+
+std::optional<AudioSpec> SimulationManager::audioSpec() const
+{
+    const std::scoped_lock lock (requestMutex);
+    return currentSpec;
+}
+
+void SimulationManager::submitLocked()
+{
+    const auto generation = latestRequested.load() + 1;
+
+    // The running ray tracing is still useful when the new request traces
+    // the same: a request that only changes the audio settings or the
+    // playback mode keeps it (docs/architecture.md 5.1).
+    if (tracingSettings && ! sameRayTracingInputs (*tracingSettings, *currentSettings))
+        cancelRayTracing.store (true);
+
+    pending = Request { generation, *currentSettings, currentSpec, Clock::now() };
+    // After the request is in place, so that a waiter that sees the new
+    // number also sees the request (noRequestInProgress).
+    latestRequested.store (generation);
+}
+
+std::chrono::steady_clock::time_point SimulationManager::lastHeartbeat() const noexcept
+{
+    return Clock::time_point (std::chrono::nanoseconds (heartbeatNanoseconds.load()));
+}
+
+SimulationManager::Timings SimulationManager::lastTimings() const
+{
+    const std::scoped_lock lock (timingsMutex);
+    return timings;
+}
+
+void SimulationManager::heartbeat() noexcept
+{
+    heartbeatNanoseconds.store (toNanoseconds (Clock::now()));
+}
+
+void SimulationManager::setStage (Stage stage) noexcept
+{
+    heartbeat();
+    currentStage.store (stage);
+}
+
+void SimulationManager::finishIdle() noexcept
+{
+    // completed or failed is stored before this (noRequestInProgress).
+    setStage (Stage::idle);
+}
+
+void SimulationManager::destroy (ConvolutionSlotPtr slot) noexcept
+{
+    if (slot == nullptr)
+        return;
+    slot.reset();
+    slotCount.fetch_sub (1);
+}
+
+void SimulationManager::destroyReturnedSlots() noexcept
+{
+    while (auto slot = engine.takeReturned())
+        destroy (std::move (slot));
+}
+
+void SimulationManager::fail (const Request& request)
+{
+    failed.store (request.generation);
+    currentStatus.store (Status::error);
+    finishIdle();
+}
+
+bool SimulationManager::runHook (Stage stage, const std::function<bool()>& shouldStop)
+{
+    if (! options.stageHook)
+        return true;
+    const StageContext context { [this] { heartbeat(); }, shouldStop };
+    return options.stageHook (stage, context);
+}
+
+void SimulationManager::run (std::stop_token stop)
+{
+    while (! stop.stop_requested())
+    {
+        std::optional<Request> request;
+        {
+            std::unique_lock lock (requestMutex);
+            // Wakes every 50 ms when idle to destroy the slots the audio
+            // thread has returned.
+            if (! requestReady.wait_for (lock, stop, std::chrono::milliseconds (50), [this] { return pending.has_value(); }))
+            {
+                lock.unlock();
+                destroyReturnedSlots();
+                continue;
+            }
+            request.emplace (std::move (*pending));
+            pending.reset();
+            // In this order: a waiter that sees `handled` at the latest
+            // generation also sees that the thread is busy with it.
+            currentStage.store (Stage::starting);
+            handled.store (request->generation);
+            tracingSettings = request->settings;
+            cancelRayTracing.store (false);
+        }
+
+        try
+        {
+            process (*request, stop);
+        }
+        catch (const std::exception&)
+        {
+            fail (*request);
+        }
+
+        const std::scoped_lock lock (requestMutex);
+        tracingSettings.reset();
+    }
+}
+
+void SimulationManager::process (const Request& request, std::stop_token stop)
+{
+    heartbeat();
+    destroyReturnedSlots();
+
+    const auto isStale = [&] { return stop.stop_requested() || request.generation != latestRequested.load(); };
+
+    // The same IR as the one offered last: no slot, no switch
+    // (docs/dsp-design.md 3.4).
+    if (request.spec && lastOffered && lastOffered->generation >= minValid.load() && lastOffered->spec == *request.spec
+        && sameImpulseResponseInputs (lastOffered->settings, request.settings))
+    {
+        completed.store (request.generation);
+        currentStatus.store (Status::ready);
+        finishIdle();
+        return;
+    }
+
+    currentStatus.store (Status::computing);
+    Timings times;
+
+    // The ray tracing, unless the cached result is for the same inputs: the
+    // audio settings and the playback mode do not change it.
+    if (! traced || ! sameRayTracingInputs (traced->settings, request.settings))
+    {
+        traced.reset();
+        const auto start = Clock::now();
+        setStage (Stage::rayTracing);
+        if (! runHook (Stage::rayTracing, [&] { return stop.stop_requested() || cancelRayTracing.load(); }))
+        {
+            fail (request);
+            return;
+        }
+        const auto outcome = trace (request.settings, stop);
+        if (outcome == TraceOutcome::cancelled)
+        {
+            finishIdle();
+            return;
+        }
+        if (outcome == TraceOutcome::failed)
+        {
+            fail (request);
+            return;
+        }
+        times.rayTracingSeconds = secondsBetween (start, Clock::now());
+    }
+
+    // Without audio settings the IR waits for prepareToPlay.
+    if (! request.spec || isStale())
+    {
+        finishIdle();
+        return;
+    }
+    const auto spec = *request.spec;
+
+    // The IR.
+    const auto irStart = Clock::now();
+    setStage (Stage::impulseResponse);
+    if (! runHook (Stage::impulseResponse, isStale))
+    {
+        fail (request);
+        return;
+    }
+    if (isStale())
+    {
+        finishIdle();
+        return;
+    }
+
+    ImpulseResponseSettings irSettings;
+    irSettings.sampleRateHz = spec.sampleRateHz;
+    irSettings.playback = request.settings.playback;
+    if (request.settings.playback == PlaybackMode::headphones)
+    {
+        // Once per sample rate (docs/architecture.md 5.1).
+        const auto rate = clampSampleRate (spec.sampleRateHz);
+        if (hrtf == nullptr || std::abs (hrtfSampleRateHz - rate) > 0.0)
+        {
+            hrtf.reset();
+            auto prepared = prepareBinauralHrtf (hrtfdata::riecKemar080(), rate);
+            heartbeat();
+            if (! prepared)
+            {
+                fail (request);
+                return;
+            }
+            hrtf = std::make_shared<const BinauralHrtf> (std::move (*prepared));
+            hrtfSampleRateHz = rate;
+        }
+        irSettings.hrtf = hrtf;
+    }
+
+    const auto response = generateImpulseResponse (request.settings.scene, traced->rayTracing, traced->histogram, irSettings);
+    heartbeat();
+    if (! response.accepted)
+    {
+        fail (request);
+        return;
+    }
+    const auto wetIr = makeWetImpulseResponse (response, spec.numChannels);
+    if (! isFinite (wetIr))
+    {
+        // docs/dsp-design.md 6: never offered.
+        fail (request);
+        return;
+    }
+    times.impulseResponseSeconds = secondsBetween (irStart, Clock::now());
+    if (isStale())
+    {
+        finishIdle();
+        return;
+    }
+
+    // Room for one more slot (docs/threading-model.md 4).
+    setStage (Stage::waitingForSlot);
+    if (! runHook (Stage::waitingForSlot, isStale))
+    {
+        fail (request);
+        return;
+    }
+    for (;;)
+    {
+        destroyReturnedSlots();
+        if (slotCount.load() < maxExistingSlots)
+            break;
+        if (isStale())
+        {
+            finishIdle();
+            return;
+        }
+        heartbeat();
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+
+    // The convolutions.
+    const auto convolverStart = Clock::now();
+    setStage (Stage::convolverPreparation);
+    if (! runHook (Stage::convolverPreparation, isStale))
+    {
+        fail (request);
+        return;
+    }
+    slotCount.fetch_add (1);
+    ConvolutionSlotPtr slot;
+    try
+    {
+        slot = makeConvolutionSlot (wetIr, SlotSpec { spec.sampleRateHz, spec.maximumBlockSize, spec.numChannels }, request.generation,
+                                    [this] { heartbeat(); });
+    }
+    catch (...)
+    {
+        slotCount.fetch_sub (1);
+        throw;
+    }
+    slotsBuilt.fetch_add (1);
+    times.convolverPreparationSeconds = secondsBetween (convolverStart, Clock::now());
+
+    // The last check before the hand-over (docs/threading-model.md 3).
+    if (isStale())
+    {
+        destroy (std::move (slot));
+        finishIdle();
+        return;
+    }
+
+    destroy (engine.offer (std::move (slot)));
+    lastOffered = OfferedContent { request.settings, spec, request.generation };
+    times.totalSeconds = secondsBetween (request.time, Clock::now());
+    {
+        const std::scoped_lock lock (timingsMutex);
+        timings = times;
+    }
+    completed.store (request.generation);
+    currentStatus.store (Status::ready);
+    finishIdle();
+}
+
+SimulationManager::TraceOutcome SimulationManager::trace (const SimulationSettings& settings, std::stop_token stop)
+{
+    auto job = std::make_shared<TraceJob> (settings.scene, makeRayTracingSettings (settings));
+    if (! job->tracer.accepted())
+        return TraceOutcome::failed;
+    traceRuns.fetch_add (1);
+
+    const auto taskCount = std::min<std::size_t> (pool->threadCount(), RayTracingSettings::groupCount);
+    for (std::size_t i = 0; i < taskCount; ++i)
+        pool->post ([job, poolPointer = pool.get()] { traceGroups (*job, *poolPointer); });
+
+    std::unique_lock lock (job->mutex);
+    for (;;)
+    {
+        if (job->failed)
+        {
+            job->cancelled.store (true);
+            return TraceOutcome::failed;
+        }
+        if (job->finishedGroups == RayTracingSettings::groupCount)
+            break;
+        if (stop.stop_requested() || cancelRayTracing.load())
+        {
+            // The tasks stop within 256 rays and release the job.
+            job->cancelled.store (true);
+            return TraceOutcome::cancelled;
+        }
+        job->done.wait_for (lock, std::chrono::milliseconds (5));
+        // Alive while the pool works, also on other instances' jobs that
+        // run before this one.
+        heartbeatNanoseconds.store (std::max (heartbeatNanoseconds.load(), toNanoseconds (pool->lastBeat())));
+    }
+
+    const auto result = job->accumulator.take();
+    traced = TracedResult { settings, job->tracer.settings(), result.histogram };
+    return TraceOutcome::done;
+}
+
+bool SimulationManager::noRequestInProgress (std::uint64_t latest) const noexcept
+{
+    // In this order (run): if `handled` is the latest generation, the
+    // thread took that request, and an idle stage after that means it has
+    // finished with it.
+    if (handled.load() != latest)
+        return false;
+    if (currentStage.load() != Stage::idle)
+        return false;
+    return completed.load() != latest && failed.load() != latest;
+}
+
+bool SimulationManager::impulseResponseIsCurrent() const noexcept
+{
+    const auto latest = latestRequested.load();
+    return latest != 0 && completed.load() == latest && (! engine.hasOffer() || engine.offerWaitsForRoom())
+        && engine.adoptedGeneration() >= minValid.load();
+}
+
+SimulationManager::WaitResult SimulationManager::waitForImpulseResponse()
+{
+    for (;;)
+    {
+        if (shuttingDown.load())
+            return WaitResult::shuttingDown;
+        if (waitsInterrupted.load())
+            return WaitResult::interrupted;
+
+        // The offline wait takes the slot itself (no 100 ms interval while
+        // no slot rings out, docs/threading-model.md 5).
+        engine.adoptOffer (minValid.load());
+        if (impulseResponseIsCurrent())
+            return WaitResult::ready;
+
+        const auto latest = latestRequested.load();
+        if (latest != 0 && failed.load() == latest)
+            return WaitResult::failed;
+
+        if (latest == 0 || noRequestInProgress (latest))
+        {
+            // A design error: nothing will complete (condition c).
+            jassert (! options.assertOnDesignErrors);
+            currentStatus.store (Status::error);
+            return WaitResult::noRequest;
+        }
+
+        const auto stage = currentStage.load();
+        if (stage != Stage::idle)
+        {
+            const auto limit = stage == Stage::convolverPreparation ? options.timeouts.convolverPreparation : options.timeouts.stage;
+            if (Clock::now() - lastHeartbeat() > limit)
+            {
+                currentStatus.store (Status::error);
+                return WaitResult::stalled;
+            }
+        }
+
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+}
+
+} // namespace spatial::plugin

@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。
 
 ## 1. リポジトリ構成
 
@@ -47,12 +47,14 @@ spatial-reverb/
 | `spatial_core_tests` | テスト | `spatial_core`、Catch2 |
 | `spatial_cli_tests` | テスト | `spatial_cli_options`、Catch2 |
 | `spatial_hrtf_tests` | テスト | `spatial_hrtf_data`、Catch2 |
+| `spatial_plugin_code` | INTERFACE ライブラリ（プラグインのソースの一覧。プラグインとテストが同じコードを同じ JUCE の設定でビルドするため） | `spatial_core`、`spatial_hrtf_data`（Step 6 から）、JUCE |
 | `spatial_plugin_tests` | テスト | プラグインのコード、JUCE、Catch2 |
 | `spatial_core_bench` | ベンチマークと計測の報告（ctest では動かさない） | `spatial_core`、`spatial_hrtf_data`、Catch2 |
+| `spatial_plugin_bench` | プラグインの計測の報告（ctest では動かさない。Step 6） | プラグインのコード、JUCE、Catch2 |
 
 `spatial_cli` と `spatial_hrtf_data` は JUCE に依存しないので、`core-only` の構成でもビルドされる。
 
-HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeasurement`）を受け取って準備する関数だけを持ち、データを含むのは `spatial_hrtf_data` をリンクしたプログラムだけである。データを含むビルドは他人に渡さない（requirements.md 6.6 節）。プラグインは Step 6 から `spatial_hrtf_data` をリンクする予定。
+HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeasurement`）を受け取って準備する関数だけを持ち、データを含むのは `spatial_hrtf_data` をリンクしたプログラムだけである。データを含むビルドは他人に渡さない（requirements.md 6.6 節）。プラグインは Step 6 から `spatial_hrtf_data` をリンクしている（`plugin/CMakeLists.txt`）。したがって、Step 6 からのプラグインのビルド（VST3、Standalone）は他人に渡さない。
 
 `spatial_core` が JUCE のヘッダを含んでいないことは、JUCE なしでこのターゲットだけをビルドする CI ジョブで確かめる。
 
@@ -107,6 +109,20 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 
 GUI は `SimulationManager` が公開する結果（読み取り専用）と、`SimulationScene` の編集操作だけを使う。音響計算のコードを直接呼ばない。
 
+Step 6 で作ったもの（`plugin/src/`）:
+
+| ファイル | 内容 |
+|---|---|
+| `PluginProcessor.{h,cpp}` | 11 個の DSP パラメータ（dsp-design.md 5 節）、Bypass をホストのバイパスに、状態の保存と復元（パラメータだけ）、オフラインの待機の段 2 と段 3（threading-model.md 5 節）、テール = IR の長さ + Pre-Delay |
+| `WetProcessor.{h,cpp}` | Input Gain から Output Gain までの流れ（dsp-design.md 1 節）。`ConvolutionEngine` を持つ |
+| `ConvolutionEngine.{h,cpp}` | スロット（`juce::dsp::Convolution` の組）、受け渡し口、返却キュー、入力側クロスフェード、鳴り終わり、フェードアウト。公開のインターフェースに JUCE の型を出さない（6 節の 3） |
+| `SimulationManager.{h,cpp}` | インスタンスごとの管理スレッド、世代、レイトレーシングの結果と HRTF のキャッシュ、スロットの数の上限、オフラインの待機 |
+| `RayTracingPool.{h,cpp}` | プロセス全体で共有するレイトレーシング用のスレッドプール |
+| `SimulationSettings.{h,cpp}` | 要求の中身（空間、品質、IR の長さ、シード、再生の方式など）、オーディオの設定、同じ内容かどうかの比較、Step 6 の固定の部屋（03 スタジオのライブルーム。Normal、IR 2 秒、ヘッドホン用） |
+| `RealtimeUtilities.h` | ロックなしの単一生産者・単一消費者キュー、直線の平滑化 |
+
+`PresetManager`、`RoomViewport`、`AnalysisPanel` と、エディタの中身はまだない（Step 7〜9）。エディタは Step 1 の空の画面のままなので、Step 6 ではパラメータはホストの汎用の画面（REAPER の「UI」の切り替えなど）から操作する。
+
 ## 4. 依存の向き
 
 ```
@@ -131,7 +147,11 @@ spatial_cli ──▶ spatial_hrtf_data ──▶ spatial_core
 
 空間の状態はオートメーションの対象外である（2026-12-02 に決定）。DAW で部屋や位置の動きを記録して再生することはできない。
 
+Step 6 の実装: 保存と復元はパラメータ（APVTS の XML）だけで、空間の状態は持たない（Step 9）。空間はコンストラクタで設定する固定の部屋 03 で、画面（Step 7）とプリセット（Step 9）ができるまで変えられない。
+
 再生の方式を切り替えても、レイトレーシングはやり直さない。プラグインは最後のレイトレーシングの結果（ヒストグラム）を持っておき、切り替えのときは IR だけを作り直す（Step 6。acoustic-model.md 5.3 節）。HRTF の準備（RIEC のデータで約 0.07 秒、48 kHz 以外ではさらに変換の時間。performance.md 10 節）は、サンプルレートが決まったときに 1 回だけ行う。
+
+Step 6 の実装: 上のとおり、レイトレーシングの入力が同じ要求ではヒストグラムを使い回す（再生の方式とオーディオの設定の変更はこれに当たる。テストで確かめた）。HRTF は、ヘッドホン用の IR を初めて作るときと、サンプルレートが変わったときに、インスタンスごとに準備して持つ（インスタンスの間では共有しない）。
 
 ### 5.2 保存形式
 

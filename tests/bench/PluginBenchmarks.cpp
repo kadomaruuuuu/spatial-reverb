@@ -1,0 +1,499 @@
+// Measurements of the plug-in's audio processing (docs/performance.md 11).
+// Not run by ctest. Run by hand in the release preset, for example:
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][convolution]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][processor]"
+
+#include "PluginProcessor.h"
+
+#include <spatial/AcousticMaterial.h>
+
+#include <juce_dsp/juce_dsp.h>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <iomanip>
+#include <iostream>
+#include <cstdlib>
+#include <memory>
+#include <numbers>
+#include <random>
+#include <thread>
+#include <vector>
+
+#include <malloc.h>
+#include <sys/resource.h>
+
+namespace
+{
+
+using juce::dsp::Convolution;
+using Clock = std::chrono::steady_clock;
+
+juce::AudioBuffer<float> makeImpulseResponse (int numChannels, int lengthSamples, std::uint32_t seed)
+{
+    juce::AudioBuffer<float> ir (numChannels, lengthSamples);
+    std::mt19937 random (seed);
+    std::normal_distribution<float> noise (0.0f, 1.0f);
+    const auto decayPerSample = std::exp (-6.9 / static_cast<double> (lengthSamples));
+
+    for (int channel = 0; channel < numChannels; ++channel)
+    {
+        auto envelope = 1.0;
+        for (int sample = 0; sample < lengthSamples; ++sample)
+        {
+            ir.setSample (channel, sample, static_cast<float> (envelope) * noise (random));
+            envelope *= decayPerSample;
+        }
+    }
+
+    return ir;
+}
+
+std::unique_ptr<Convolution> makePreparedConvolution (const juce::AudioBuffer<float>& ir,
+                                                      double sampleRateHz,
+                                                      int maximumBlockSize,
+                                                      int headSizeSamples)
+{
+    auto convolution = std::make_unique<Convolution> (Convolution::NonUniform { headSizeSamples });
+    const juce::dsp::ProcessSpec spec { sampleRateHz,
+                                        static_cast<juce::uint32> (maximumBlockSize),
+                                        static_cast<juce::uint32> (ir.getNumChannels()) };
+    convolution->prepare (spec);
+    auto copy = ir;
+    convolution->loadImpulseResponse (std::move (copy), sampleRateHz, Convolution::Stereo::yes, Convolution::Trim::no, Convolution::Normalise::no);
+    convolution->prepare (spec);
+    return convolution;
+}
+
+struct Distribution
+{
+    double meanUs = 0.0, p50Us = 0.0, p99Us = 0.0, p999Us = 0.0, maxUs = 0.0;
+};
+
+Distribution summarise (std::vector<double> timesUs)
+{
+    std::sort (timesUs.begin(), timesUs.end());
+    const auto at = [&] (double fraction) {
+        const auto index = static_cast<std::size_t> (fraction * static_cast<double> (timesUs.size() - 1));
+        return timesUs[index];
+    };
+
+    Distribution result;
+    for (const auto t : timesUs)
+        result.meanUs += t;
+    result.meanUs /= static_cast<double> (timesUs.size());
+    result.p50Us = at (0.5);
+    result.p99Us = at (0.99);
+    result.p999Us = at (0.999);
+    result.maxUs = timesUs.back();
+    return result;
+}
+
+} // namespace
+
+// The time of one process() call of a stereo juce::dsp::Convolution with a
+// non-uniform partition, for the head sizes that docs/dsp-design.md 3.1
+// considers. The tail engine computes all of its partitions once every
+// head-size samples, inside one call: the maximum shows that peak.
+TEST_CASE ("Convolution process() time by head size", "[report][convolution]")
+{
+    std::cout << "rate_hz ir_s block head mean_us p50_us p99_us p99.9_us max_us max_%_of_block\n";
+
+    for (const auto sampleRateHz : { 48000.0, 96000.0 })
+    {
+        for (const auto irSeconds : { 3.0, 10.0 })
+        {
+            const auto irLength = static_cast<int> (irSeconds * sampleRateHz);
+            const auto ir = makeImpulseResponse (2, irLength, 1);
+
+            for (const auto blockSize : { 32, 128, 512 })
+            {
+                for (const auto headSize : { 256, 1024, 2048, 4096 })
+                {
+                    auto convolution = makePreparedConvolution (ir, sampleRateHz, blockSize, headSize);
+
+                    // 10 s of noise, processed in place block by block.
+                    const auto totalSamples = static_cast<int> (10.0 * sampleRateHz);
+                    juce::AudioBuffer<float> buffer (2, blockSize);
+                    std::mt19937 random (2);
+                    std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
+
+                    std::vector<double> timesUs;
+                    timesUs.reserve (static_cast<std::size_t> (totalSamples / blockSize + 1));
+
+                    for (int position = 0; position + blockSize <= totalSamples; position += blockSize)
+                    {
+                        for (int channel = 0; channel < 2; ++channel)
+                            for (int sample = 0; sample < blockSize; ++sample)
+                                buffer.setSample (channel, sample, noise (random));
+
+                        juce::dsp::AudioBlock<float> block (buffer);
+                        const auto start = Clock::now();
+                        convolution->process (juce::dsp::ProcessContextReplacing<float> (block));
+                        const auto end = Clock::now();
+                        timesUs.push_back (std::chrono::duration<double, std::micro> (end - start).count());
+                    }
+
+                    const auto d = summarise (std::move (timesUs));
+                    const auto blockUs = 1.0e6 * blockSize / sampleRateHz;
+                    std::cout << std::fixed << std::setprecision (1)
+                              << sampleRateHz << ' ' << irSeconds << ' ' << blockSize << ' ' << headSize << ' '
+                              << d.meanUs << ' ' << d.p50Us << ' ' << d.p99Us << ' ' << d.p999Us << ' ' << d.maxUs << ' '
+                              << 100.0 * d.maxUs / blockUs << '\n';
+                }
+            }
+        }
+    }
+}
+
+// The time of preparing a stereo convolution on the worker thread
+// (prepare(), loadImpulseResponse(), prepare(): docs/dsp-design.md 3.2).
+TEST_CASE ("Convolution preparation time", "[report][convolution]")
+{
+    std::cout << "rate_hz ir_s block head prepare_ms\n";
+
+    for (const auto sampleRateHz : { 48000.0, 96000.0 })
+    {
+        for (const auto irSeconds : { 0.5, 3.0, 10.0 })
+        {
+            const auto ir = makeImpulseResponse (2, static_cast<int> (irSeconds * sampleRateHz), 1);
+
+            for (const auto blockSize : { 128, 1024 })
+            {
+                for (const auto headSize : { 256, 1024, 4096 })
+                {
+                    const auto start = Clock::now();
+                    auto convolution = makePreparedConvolution (ir, sampleRateHz, blockSize, headSize);
+                    const auto end = Clock::now();
+                    std::cout << std::fixed << std::setprecision (1)
+                              << sampleRateHz << ' ' << irSeconds << ' ' << blockSize << ' ' << headSize << ' '
+                              << std::chrono::duration<double, std::milli> (end - start).count() << '\n';
+                }
+            }
+        }
+    }
+}
+
+namespace
+{
+
+using spatial::plugin::SimulationManager;
+using spatial::plugin::SimulationSettings;
+using spatial::plugin::SpatialReverbProcessor;
+
+// The threads of this process (Linux).
+int threadCount()
+{
+    auto count = 0;
+    for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator ("/proc/self/task"))
+        ++count;
+    return count;
+}
+
+double processCpuSeconds()
+{
+    rusage usage {};
+    getrusage (RUSAGE_SELF, &usage);
+    return static_cast<double> (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + 1e-6 * static_cast<double> (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
+}
+
+// SPATIAL_BENCH_RATE, SPATIAL_BENCH_IR and SPATIAL_BENCH_BLOCK limit the
+// processBlock table to the rows with that value (to measure a row again).
+bool selected (const char* variable, double value)
+{
+    const char* text = std::getenv (variable);
+    return text == nullptr || std::abs (std::atof (text) - value) < 1e-9;
+}
+
+bool waitForOffer (SimulationManager& simulation, std::chrono::seconds limit = std::chrono::seconds (120))
+{
+    const auto end = Clock::now() + limit;
+    while (simulation.completedGeneration() != simulation.latestRequestedGeneration())
+    {
+        if (Clock::now() > end)
+            return false;
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+    return true;
+}
+
+// Room 03 with another IR length. Its reverb ends at about 1.2 s (the IR is
+// exactly 0 after that, and the slot leaves those zeros out), so a longer
+// IR length does not make its convolution longer.
+SimulationSettings room03 (double irLengthSeconds)
+{
+    auto settings = spatial::plugin::defaultSimulationSettings();
+    settings.irLengthSeconds = irLengthSeconds;
+    return settings;
+}
+
+// A concrete hall (20 x 15 x 10 m, the CLI's default positions for that
+// size) whose reverb fills a 10 s IR, so the convolution is as long as the
+// IR length: the cost of long IRs (docs/performance.md 11.3).
+SimulationSettings concreteHall (double irLengthSeconds)
+{
+    std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
+    materials.fill (*spatial::findPresetMaterial ("concrete"));
+
+    auto settings = spatial::plugin::defaultSimulationSettings();
+    settings.scene.room = spatial::RoomModel ({ 20.0, 15.0, 10.0 }, materials);
+    settings.scene.source.positionM = { 6.0, 5.25, 1.5 };
+    settings.scene.listener.positionM = { 13.0, 9.0, 1.5 };
+    settings.scene = spatial::applyPositionConstraints (settings.scene);
+    const auto towards = settings.scene.source.positionM - settings.scene.listener.positionM;
+    settings.scene.listener.orientation.yawDegrees = std::atan2 (-towards.x, towards.y) * 180.0 / std::numbers::pi;
+    settings.irLengthSeconds = irLengthSeconds;
+    return settings;
+}
+
+// Room 03 for its own IR length (2 s, the plug-in's setting in Step 6), the
+// concrete hall for longer IRs.
+SimulationSettings roomForLength (double irLengthSeconds)
+{
+    return irLengthSeconds <= 2.0 ? room03 (irLengthSeconds) : concreteHall (irLengthSeconds);
+}
+
+// A processor at the audio settings, with the IR in place (prepared offline,
+// which waits for it), then switched to real time.
+std::unique_ptr<SpatialReverbProcessor> makeReadyProcessor (const SimulationSettings& settings, double sampleRateHz, int blockSize)
+{
+    auto processor = std::make_unique<SpatialReverbProcessor>();
+    processor->simulation().setSettings (settings);
+    processor->setRateAndBufferSizeDetails (sampleRateHz, blockSize);
+    processor->setNonRealtime (true);
+    processor->prepareToPlay (sampleRateHz, blockSize);
+    processor->setNonRealtime (false);
+    return processor;
+}
+
+} // namespace
+
+// The time of one processBlock call of the whole plug-in (room 03 for the
+// 2 s IR, the concrete hall for 3 s and 10 s; the headphone playback, the
+// default parameters), over 60 s of audio per row
+// (docs/performance.md 3): steady, and while the IR switches every 0.5 s.
+// With these IR lengths the previous IR is still ringing out at each switch,
+// so every switch first fades it out (100 ms) and 2 slots run nearly all the
+// time: the worst case of continuous updates. The switching rows use Draft
+// quality (the same IR length, so the same convolution cost, computed
+// faster); each switch waits outside the timing until the new slot is
+// offered.
+TEST_CASE ("processBlock time", "[report][processor]")
+{
+    std::cout << "mode rate_hz ir_s block blocks mean_us p50_us p99_us p99.9_us max_us mean_%_of_block max_%_of_block\n";
+
+    for (const auto sampleRateHz : { 44100.0, 48000.0, 96000.0 })
+    {
+        for (const auto irSeconds : { 2.0, 3.0, 10.0 })
+        {
+            for (const auto blockSize : { 32, 64, 128, 256, 512, 1024 })
+            {
+                if (! selected ("SPATIAL_BENCH_RATE", sampleRateHz) || ! selected ("SPATIAL_BENCH_IR", irSeconds)
+                    || ! selected ("SPATIAL_BENCH_BLOCK", blockSize))
+                    continue;
+
+                for (const auto switching : { false, true })
+                {
+                    auto settings = roomForLength (irSeconds);
+                    if (switching)
+                        settings.quality = spatial::SimulationQuality::draft;
+                    auto processor = makeReadyProcessor (settings, sampleRateHz, blockSize);
+                    REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+
+                    juce::AudioBuffer<float> buffer (2, blockSize);
+                    juce::MidiBuffer midi;
+                    std::mt19937 random (3);
+                    std::uniform_real_distribution<float> noise (-0.5f, 0.5f);
+                    const auto blocksPerSecond = sampleRateHz / blockSize;
+                    const auto totalBlocks = static_cast<int> (60.0 * blocksPerSecond);
+                    const auto switchEvery = std::max (1, static_cast<int> (0.5 * blocksPerSecond));
+                    std::vector<double> timesUs;
+                    timesUs.reserve (static_cast<std::size_t> (totalBlocks));
+
+                    for (int index = 0; index < totalBlocks; ++index)
+                    {
+                        if (switching && index % switchEvery == 0)
+                        {
+                            settings.scene.listener.orientation.yawDegrees += 1.0;
+                            processor->simulation().setSettings (settings);
+                            REQUIRE (waitForOffer (processor->simulation()));
+                        }
+                        for (int channel = 0; channel < 2; ++channel)
+                            for (int sample = 0; sample < blockSize; ++sample)
+                                buffer.setSample (channel, sample, noise (random));
+
+                        const auto start = Clock::now();
+                        processor->processBlock (buffer, midi);
+                        const auto end = Clock::now();
+                        timesUs.push_back (std::chrono::duration<double, std::micro> (end - start).count());
+                    }
+
+                    const auto d = summarise (std::move (timesUs));
+                    const auto blockUs = 1.0e6 * blockSize / sampleRateHz;
+                    std::cout << std::fixed << std::setprecision (1) << (switching ? "switching " : "steady ") << sampleRateHz << ' ' << irSeconds << ' '
+                              << blockSize << ' ' << totalBlocks << ' ' << d.meanUs << ' ' << d.p50Us << ' ' << d.p99Us << ' ' << d.p999Us << ' '
+                              << d.maxUs << ' ' << 100.0 * d.meanUs / blockUs << ' ' << 100.0 * d.maxUs / blockUs << std::endl;
+                }
+            }
+        }
+    }
+}
+
+// The heap in use (glibc's mallinfo2: small blocks and mmap'd ones) after a
+// processor has made its IR (room 03 for 2 s, the concrete hall for longer
+// IRs), by IR length and sample rate, and the part of it that is one
+// convolution slot (early and late, stereo, decaying noise of the full
+// length).
+TEST_CASE ("Memory by IR length and sample rate", "[report][processor]")
+{
+    const auto inUse = [] {
+        const auto info = mallinfo2();
+        return static_cast<double> (info.uordblks + info.hblkhd);
+    };
+    std::cout << "rate_hz ir_s processor_mib slot_mib\n";
+    for (const auto sampleRateHz : { 44100.0, 48000.0, 96000.0 })
+    {
+        for (const auto irSeconds : { 2.0, 3.0, 10.0 })
+        {
+            const auto before = inUse();
+            auto processor = makeReadyProcessor (roomForLength (irSeconds), sampleRateHz, 512);
+            REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+            std::this_thread::sleep_for (std::chrono::milliseconds (100));
+            const auto processorBytes = inUse() - before;
+
+            // A slot of the same size, made here: decaying noise of the IR's
+            // length in both parts.
+            spatial::plugin::WetImpulseResponse ir;
+            const auto length = static_cast<int> (irSeconds * sampleRateHz);
+            const auto noise = makeImpulseResponse (2, length, 4);
+            for (int channel = 0; channel < 2; ++channel)
+            {
+                const auto* samples = noise.getReadPointer (channel);
+                ir.early.emplace_back (samples, samples + static_cast<int> (0.1 * sampleRateHz));
+                ir.late.emplace_back (samples, samples + length);
+            }
+            const auto beforeSlot = inUse();
+            auto slot = spatial::plugin::makeConvolutionSlot (ir, { sampleRateHz, 512, 2 }, 1);
+            const auto slotBytes = inUse() - beforeSlot;
+            slot.reset();
+
+            std::cout << std::fixed << std::setprecision (1) << sampleRateHz << ' ' << irSeconds << ' ' << processorBytes / 1048576.0 << ' '
+                      << slotBytes / 1048576.0 << std::endl;
+        }
+    }
+}
+
+// The time from a request to the offered slot (development-plan.md risk 7),
+// per quality, for room 03 (2 s) and the concrete hall (10 s): a change of
+// the listener's direction, so the ray tracing runs again. The median of 5
+// requests per row.
+TEST_CASE ("Time until the IR arrives", "[report][processor]")
+{
+    std::cout << "quality rate_hz ir_s ray_tracing_ms ir_ms convolver_ms total_ms\n";
+    using Quality = spatial::SimulationQuality;
+    const std::vector<std::pair<Quality, const char*>> qualities { { Quality::draft, "draft" }, { Quality::normal, "normal" }, { Quality::high, "high" }, { Quality::ultra, "ultra" } };
+
+    for (const auto& [sampleRateHz, irSeconds] : { std::pair { 48000.0, 2.0 }, std::pair { 48000.0, 10.0 }, std::pair { 96000.0, 10.0 } })
+    {
+        for (const auto& [quality, name] : qualities)
+        {
+            auto settings = roomForLength (irSeconds);
+            settings.quality = quality;
+            auto processor = makeReadyProcessor (settings, sampleRateHz, 512);
+            REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+
+            std::vector<SimulationManager::Timings> runs;
+            for (int run = 0; run < 5; ++run)
+            {
+                settings.scene.listener.orientation.yawDegrees += 1.0;
+                processor->simulation().setSettings (settings);
+                REQUIRE (waitForOffer (processor->simulation()));
+                runs.push_back (processor->simulation().lastTimings());
+                // Let the audio side take it, so the slots go back.
+                juce::AudioBuffer<float> buffer (2, 512);
+                juce::MidiBuffer midi;
+                buffer.clear();
+                processor->processBlock (buffer, midi);
+            }
+            const auto median = [&] (double SimulationManager::Timings::*member) {
+                std::vector<double> values;
+                for (const auto& timings : runs)
+                    values.push_back (timings.*member * 1000.0);
+                std::sort (values.begin(), values.end());
+                return values[values.size() / 2];
+            };
+            std::cout << std::fixed << std::setprecision (1) << name << ' ' << sampleRateHz << ' ' << irSeconds << ' '
+                      << median (&SimulationManager::Timings::rayTracingSeconds) << ' ' << median (&SimulationManager::Timings::impulseResponseSeconds) << ' '
+                      << median (&SimulationManager::Timings::convolverPreparationSeconds) << ' ' << median (&SimulationManager::Timings::totalSeconds)
+                      << std::endl;
+        }
+    }
+}
+
+// Threads and idle load with 1, 4 and 16 instances (docs/threading-model.md
+// 4): the threads of the process with every instance's IR in place, the CPU
+// time the process uses in 5 s without audio (the JUCE convolution threads
+// wake every 10 ms), and the most threads seen (every ~10 ms) while every
+// instance switches IRs continuously, with the slots built meanwhile.
+TEST_CASE ("Threads and idle load by instance count", "[report][processor]")
+{
+    std::cout << "instances threads_before threads_steady idle_cpu_% threads_switching_max slots_built_while_switching\n";
+    for (const auto count : { 1, 4, 16 })
+    {
+        const auto before = threadCount();
+        std::vector<std::unique_ptr<SpatialReverbProcessor>> processors;
+        for (int i = 0; i < count; ++i)
+            processors.push_back (makeReadyProcessor (room03 (2.0), 48000.0, 512));
+
+        juce::AudioBuffer<float> buffer (2, 512);
+        juce::MidiBuffer midi;
+        buffer.clear();
+        for (auto& processor : processors)
+            processor->processBlock (buffer, midi);
+        std::this_thread::sleep_for (std::chrono::milliseconds (200));
+        const auto steady = threadCount();
+
+        const auto cpuStart = processCpuSeconds();
+        const auto wallStart = Clock::now();
+        std::this_thread::sleep_for (std::chrono::seconds (5));
+        const auto idleCpu = 100.0 * (processCpuSeconds() - cpuStart) / std::chrono::duration<double> (Clock::now() - wallStart).count();
+
+        // Continuous switching for 5 s while the audio runs in real time:
+        // each instance gets a new direction as soon as its last request
+        // has been offered. (A request that comes before the last one is
+        // offered stops it, so faster requests would switch nothing.)
+        auto most = steady;
+        std::vector<SimulationSettings> settings (static_cast<std::size_t> (count), room03 (2.0));
+        std::vector<int> firstSlots;
+        for (const auto& processor : processors)
+            firstSlots.push_back (processor->simulation().builtSlotCount());
+        const auto end = Clock::now() + std::chrono::seconds (5);
+        while (Clock::now() < end)
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                auto& simulation = processors[static_cast<std::size_t> (i)]->simulation();
+                if (simulation.completedGeneration() == simulation.latestRequestedGeneration())
+                {
+                    settings[static_cast<std::size_t> (i)].scene.listener.orientation.yawDegrees += 1.0;
+                    simulation.setSettings (settings[static_cast<std::size_t> (i)]);
+                }
+            }
+            for (auto& processor : processors)
+                processor->processBlock (buffer, midi);
+            most = std::max (most, threadCount());
+            std::this_thread::sleep_for (std::chrono::milliseconds (10));
+        }
+        auto switches = 0;
+        for (std::size_t i = 0; i < processors.size(); ++i)
+            switches += processors[i]->simulation().builtSlotCount() - firstSlots[i];
+
+        std::cout << count << ' ' << before << ' ' << steady << ' ' << std::fixed << std::setprecision (2) << idleCpu << ' ' << most << ' '
+                  << switches << std::endl;
+    }
+}

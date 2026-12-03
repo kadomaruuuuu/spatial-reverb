@@ -17,6 +17,22 @@ using spatial::plugin::SpatialReverbProcessor;
 namespace
 {
 
+// Sets a parameter by its value in the parameter's own units.
+void setParameter (SpatialReverbProcessor& processor, const char* id, float value)
+{
+    auto* parameter = processor.parameterState().getParameter (id);
+    REQUIRE (parameter != nullptr);
+    parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+}
+
+// Step 1 checked that the processor passed audio through. Since Step 6 it is
+// a reverb; with Bypass on (set before prepareToPlay, so without the 20 ms
+// cross-fade) it must still pass audio through bit for bit.
+void bypass (SpatialReverbProcessor& processor)
+{
+    setParameter (processor, spatial::plugin::parameterIds::bypass, 1.0f);
+}
+
 struct Layout
 {
     juce::AudioChannelSet input;
@@ -134,7 +150,7 @@ TEST_CASE ("The processor accepts only the documented bus layouts", "[plugin][la
     CHECK_FALSE (processor.checkBusesLayoutSupported (makeLayout ({ stereo, surround })));
 }
 
-TEST_CASE ("Audio passes through unchanged", "[plugin][passthrough]")
+TEST_CASE ("With Bypass on, audio passes through unchanged", "[plugin][passthrough]")
 {
     const auto mono = juce::AudioChannelSet::mono();
     const auto stereo = juce::AudioChannelSet::stereo();
@@ -153,6 +169,7 @@ TEST_CASE ("Audio passes through unchanged", "[plugin][passthrough]")
 
     SpatialReverbProcessor processor;
     REQUIRE (processor.setBusesLayout (makeLayout (layout)));
+    bypass (processor);
 
     const auto maximumBlockSize = *std::max_element (blockSizes.begin(), blockSizes.end());
     processor.setRateAndBufferSizeDetails (sampleRate, maximumBlockSize);
@@ -192,13 +209,17 @@ TEST_CASE ("Silence in gives exact silence out", "[plugin][passthrough]")
             REQUIRE (bitIdentical (output.getSample (channel, i), 0.0f));
 }
 
-TEST_CASE ("The processor reports no latency and no tail", "[plugin]")
+TEST_CASE ("The processor reports no latency, and the IR length plus the pre-delay as its tail", "[plugin]")
 {
     SpatialReverbProcessor processor;
     processor.prepareToPlay (48000.0, 256);
 
+    // The zero-latency convolution (docs/dsp-design.md 4); room 03 has a 2 s
+    // IR.
     CHECK (processor.getLatencySamples() == 0);
-    CHECK (std::fpclassify (processor.getTailLengthSeconds()) == FP_ZERO);
+    CHECK (std::abs (processor.getTailLengthSeconds() - 2.0) < 1e-9);
+    setParameter (processor, spatial::plugin::parameterIds::preDelay, 250.0f);
+    CHECK (std::abs (processor.getTailLengthSeconds() - 2.25) < 1e-3);
     CHECK_FALSE (processor.acceptsMidi());
     CHECK_FALSE (processor.producesMidi());
     CHECK (processor.hasEditor());
@@ -211,6 +232,7 @@ TEST_CASE ("The processor can be created, used and destroyed repeatedly", "[plug
     for (auto iteration = 0; iteration < 100; ++iteration)
     {
         auto processor = std::make_unique<SpatialReverbProcessor>();
+        bypass (*processor);
         const auto sampleRate = std::array { 44100.0, 48000.0, 96000.0 }[static_cast<size_t> (iteration % 3)];
         processor->setRateAndBufferSizeDetails (sampleRate, 256);
         processor->prepareToPlay (sampleRate, 256);
@@ -223,6 +245,7 @@ TEST_CASE ("The processor can be created, used and destroyed repeatedly", "[plug
 TEST_CASE ("prepareToPlay can be called again with a different sample rate and block size", "[plugin][lifecycle]")
 {
     SpatialReverbProcessor processor;
+    bypass (processor);
     const auto input = makeInput (2, 3000);
 
     for (const auto& [sampleRate, blockSize] : std::array { std::pair { 44100.0, 64 }, std::pair { 96000.0, 1024 }, std::pair { 48000.0, 32 } })
@@ -236,7 +259,7 @@ TEST_CASE ("prepareToPlay can be called again with a different sample rate and b
     }
 }
 
-TEST_CASE ("Saving and restoring the (still empty) state does not fail", "[plugin][state]")
+TEST_CASE ("Saving and restoring the state does not fail", "[plugin][state]")
 {
     SpatialReverbProcessor first;
     juce::MemoryBlock state;
