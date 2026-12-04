@@ -70,3 +70,5 @@ scripts/run-pluginval.sh "build/debug/plugin/SpatialReverb_artefacts/Debug/VST3/
 - テストの実行中に JUCE のアサーション（`jassert`）が 1 回でも出たら、テストのプログラムは失敗で終わる（`tests/plugin/TestMain.cpp`）。
 - オーディオスレッドで呼ばれるコードをテストするときは、呼び出しを `spatial::test::runAsAudioThread` で包む。`rtsan` の構成では、その中でメモリの確保やブロックするロックが起きるとテストが止まる。
 - CI（`.github/workflows/ci.yml`）は組織の自前のランナー（ラベル `fast`）で、Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）を動かす。テストと pluginval は Xvfb の仮想の画面の上で、GUI のテストも含めて動かす。
+- Windows と macOS は、GitHub のランナーで手で起動したときだけ確かめる（`.github/workflows/cross-platform.yml`。release のビルド、ctest、pluginval の strictness 10）。Pull Request にラベル `windows-macos` を付けると動く（もう一度動かすには、外して付け直す）。main に入ったあとは「Run workflow」でも動かせる。成果物はアップロードせず、キャッシュも使わない（HRTF のデータが入るため）。
+- 版は `CMakeLists.txt` の `project(... VERSION ...)`（いまは 1.0.0）。`scripts/install-local.sh` が、release のビルドの VST3 を `~/.vst3`、Standalone を `~/.local/bin/spatial-reverb` に写す（Linux だけ。開発中のシンボリックリンクも置き換えるので、ビルドし直したら実行し直す）。入れたものも他人に渡さない。

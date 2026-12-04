@@ -1,8 +1,8 @@
 # Linux CI on the organisation's self-hosted runner (label "fast").
 #
 # The repository is private, and the owner decided to run jobs on their own
-# runners only, so Windows and macOS are not built here (see
-# docs/known-limitations.md). The runner has no desktop, so the tests and
+# runners only, so Windows and macOS are not built here; they are checked by
+# hand on GitHub's runners in cross-platform.yml (Step 10). The runner has no desktop, so the tests and
 # pluginval run inside xvfb-run (Xvfb, a virtual X server without a window
 # manager). SPATIAL_REQUIRE_DISPLAY=1 makes the window test and pluginval's
 # GUI tests fail instead of being skipped if the virtual display is missing.

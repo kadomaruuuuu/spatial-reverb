@@ -176,6 +176,18 @@ Step 9 で作ったもの、変えたもの（`plugin/src/` と `presets/`。5 �
 | `PluginEditor.{h,cpp}`（変更） | 状態かプリセットが読み込まれたら、空間設定パネルと空間エディタを読み直す |
 | `RoomViewGeometry.h`（変更） | 空間エディタの表示の状態（`RoomViewState`） |
 
+Step 10 で変えたもの（品質改善。performance.md 15 節、threading-model.md 2、3 節）:
+
+| ファイル | 内容 |
+|---|---|
+| core `Fft.cpp`（変更） | 大きい変換で、互いに独立なバタフライの順序を変えてキャッシュに乗りやすくした（結果はビット単位で同じ）。ビット反転の表を作る手順も変えた（同じ表） |
+| core `AcousticAnalyzer.{h,cpp}`（変更） | 途中で止められる `analyzeDecay` と `analyzeImpulseResponse`（止めるかを尋ねる関数 `AnalysisStopCheck` を受け取る。止めたら値を返さない） |
+| `DisplayAnalysis.{h,cpp}`（変更） | 途中で止められる `makeDisplayAnalysis` |
+| `SimulationManager.{h,cpp}`（変更） | 新しい要求が来たら分析を途中で止める（止めた IR は分析を飛ばした IR と同じに扱う）。止めた数（`stoppedAnalysisCount`）。テスト用の口（`Options::analysisStopPointHook`）。停止の合図を `std::thread` と `std::atomic<bool>` に変えた |
+| `PluginProcessor.{h,cpp}`（変更） | ドラッグの要求の IR の上限をサンプル数で決める（`dragMaxIrLengthSecondsAt`。48 kHz 以下は 2 秒、96 kHz で 1 秒）。`dragRequestSettings` は標本化周波数も受け取る |
+| `scripts/install-local.sh` | リリースのビルドを `~/.vst3` と `~/.local/bin` に入れる（Linux だけ。開発中のシンボリックリンクを置き換える） |
+| `.github/workflows/cross-platform.yml` | Windows と macOS のビルド、テスト、pluginval（GitHub のランナー。手で始めるときだけ） |
+
 ## 4. 依存の向き
 
 ```
