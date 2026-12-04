@@ -54,7 +54,7 @@ RoomViewState readRoomView (const juce::XmlElement* element)
 
 SavedState defaultSavedState()
 {
-    return { defaultSimulationSettings(), defaultSpacePresetName, false, {} };
+    return { defaultSimulationSettings(), defaultSpacePresetName, {}, false, {} };
 }
 
 std::unique_ptr<juce::XmlElement> makeStateXml (const juce::ValueTree& parameters, const SavedState& state)
@@ -69,6 +69,7 @@ std::unique_ptr<juce::XmlElement> makeStateXml (const juce::ValueTree& parameter
 
     auto* preset = root->createNewChildElement (presetTag);
     preset->setAttribute ("name", state.presetName);
+    preset->setAttribute ("file", state.presetFileName);
     preset->setAttribute ("modified", state.presetModified);
 
     auto* roomView = root->createNewChildElement (roomViewTag);
@@ -104,11 +105,17 @@ std::optional<LoadedState> readStateXml (const juce::XmlElement& xml, const juce
     if (const auto* preset = xml.getChildByName (presetTag))
     {
         loaded.state.presetName = preset->getStringAttribute ("name");
+        // A file name only (it is compared with the listed files, never
+        // opened); anything with a path in it is dropped.
+        const auto file = preset->getStringAttribute ("file");
+        if (! file.containsAnyOf ("/\\") && file != "." && file != "..")
+            loaded.state.presetFileName = file;
         loaded.state.presetModified = preset->getBoolAttribute ("modified");
     }
     else
     {
         loaded.state.presetName = {};
+        loaded.state.presetFileName = {};
     }
     loaded.state.roomView = readRoomView (xml.getChildByName (roomViewTag));
     return loaded;

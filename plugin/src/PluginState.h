@@ -6,7 +6,8 @@
 //   SpatialReverbState version="1"
 //   ├── Parameters   (the parameter tree of the 11 DSP parameters)
 //   ├── Space        (all of the space settings, as JSON: SpaceState.h)
-//   ├── Preset       (the last preset loaded, and whether the space changed since)
+//   ├── Preset       (the last preset loaded: its name, a user preset's file
+//   │                 name, and whether the space changed since)
 //   └── RoomView     (the room view's view, layers and camera)
 //
 // Up to Step 8 the state was the parameter tree alone; it is still read.
@@ -27,6 +28,9 @@ struct SavedState
 {
     SimulationSettings settings;
     juce::String presetName;
+    // A user preset's file name in the user's folder (empty: a factory
+    // preset, or none).
+    juce::String presetFileName;
     bool presetModified = false;
     RoomViewState roomView;
 };

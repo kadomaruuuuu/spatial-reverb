@@ -170,7 +170,7 @@ Step 9 で作ったもの、変えたもの（`plugin/src/` と `presets/`。5 �
 | `PresetManager.{h,cpp}` | 出荷時のプリセット（埋め込んだ JSON）、ユーザーのプリセット（フォルダの JSON）、保存、上書き、削除、書き出し、ファイルの読み込み、ファイル名の作り方 |
 | `PresetBar.{h,cpp}` | ヘッダのプリセットの操作（プリセットのボタンとメニュー、◀ ▶、保存、読込、「（変更あり）」） |
 | `presets/*.json` | 出荷時のプリセット 9 個（試聴用の部屋 01〜09。`juce_add_binary_data` でプラグインに埋め込む） |
-| `PluginProcessor.{h,cpp}`（変更） | 状態の保存と読み込み（どのスレッドからでも）、プリセットの読み込み（`loadPreset`）、最後に読んだプリセットの名前と「変更あり」、空間エディタの表示の状態、読み込みの回数（エディタが読み直す合図） |
+| `PluginProcessor.{h,cpp}`（変更） | 状態の保存と読み込み（どのスレッドからでも）、プリセットの読み込み（`loadPreset`）、最後に読んだプリセットの名前（ユーザーのプリセットならファイル名も）と「変更あり」、空間エディタの表示の状態、読み込みの回数（エディタが読み直す合図） |
 | `HeaderBar.{h,cpp}`（変更） | プリセットの操作を置く。最小の幅では製品名を出さない |
 | `RoomViewport.{h,cpp}`（変更） | 表示、経路の表示、カメラをプロセッサに渡し（`setRoomViewState`）、開き直したときと状態を読み込んだときに戻す |
 | `PluginEditor.{h,cpp}`（変更） | 状態かプリセットが読み込まれたら、空間設定パネルと空間エディタを読み直す |
@@ -216,7 +216,7 @@ Step 6 の実装: 上のとおり、レイトレーシングの入力が同じ�
 SpatialReverbState  version="1"
 ├── Parameters      （APVTS の状態。11 個の DSP パラメータ）
 ├── Space           （空間の設定のすべてを JSON の文字列で。下の表）
-├── Preset          name="…" modified="0|1"（最後に読んだプリセットと、そのあと空間を変えたか）
+├── Preset          name="…" file="…" modified="0|1"（最後に読んだプリセットの名前、ユーザーのプリセットならそのファイル名、そのあと空間を変えたか）
 └── RoomView        view、direct、early、rays、azimuthDegrees、elevationDegrees、zoom（空間エディタの表示）
 ```
 

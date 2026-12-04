@@ -201,7 +201,7 @@ PresetBar::PresetBar (SpatialReverbProcessor& processorIn)
                                   | juce::FileBrowserComponent::warnAboutOverwriting,
                               [answer = std::move (onAnswer)] (const juce::FileChooser& finished) {
                                   const auto file = finished.getResult();
-                                  answer (file == juce::File() ? std::nullopt : std::optional<juce::File> (file.withFileExtension ("json")));
+                                  answer (file == juce::File() ? std::nullopt : std::optional<juce::File> (file));
                               });
     };
     dialogs.showMenu = [this] (juce::PopupMenu menu, std::function<void (int)> answer) {
@@ -272,10 +272,16 @@ std::vector<PresetBar::Entry> PresetBar::entries() const
     return result;
 }
 
+bool PresetBar::isCurrent (const Entry& entry) const
+{
+    if (entry.preset.name != processor.presetName())
+        return false;
+    return entry.user ? entry.file.getFileName() == processor.presetFileName() : processor.presetFileName().isEmpty();
+}
+
 void PresetBar::showPresetMenu()
 {
     auto listed = entries();
-    const auto current = processor.presetName();
     juce::PopupMenu menu;
     menu.addSectionHeader (ui ("出荷時のプリセット"));
     juce::PopupMenu removeMenu;
@@ -287,7 +293,7 @@ void PresetBar::showPresetMenu()
             menu.addSectionHeader (ui ("ユーザーのプリセット"));
         const auto base = entry.user ? userItemBase : factoryItemBase;
         const auto itemId = base + static_cast<int> (index);
-        menu.addItem (itemId, entry.preset.name, true, entry.preset.name == current);
+        menu.addItem (itemId, entry.preset.name, true, isCurrent (entry));
         if (entry.user)
         {
             removeMenu.addItem (deleteItemBase + static_cast<int> (index), entry.preset.name);
@@ -328,7 +334,7 @@ void PresetBar::chooseMenuItem (int itemId, const std::vector<Entry>& shown)
         return;
     }
     if (const auto index = itemId >= userItemBase ? indexOf (itemId, userItemBase) : indexOf (itemId, factoryItemBase))
-        load (shown[*index].preset);
+        load (shown[*index]);
 }
 
 void PresetBar::step (int direction)
@@ -337,18 +343,23 @@ void PresetBar::step (int direction)
     if (all.empty())
         return;
     const auto count = static_cast<int> (all.size());
-    const auto current = std::find_if (all.begin(), all.end(), [this] (const Entry& entry) { return entry.preset.name == processor.presetName(); });
+    const auto current = std::find_if (all.begin(), all.end(), [this] (const Entry& entry) { return isCurrent (entry); });
     int index = 0;
     if (current == all.end())
         index = direction > 0 ? 0 : count - 1;
     else
         index = ((static_cast<int> (current - all.begin()) + direction) % count + count) % count;
-    load (all[static_cast<std::size_t> (index)].preset);
+    load (all[static_cast<std::size_t> (index)]);
 }
 
-void PresetBar::load (const SpacePreset& preset)
+void PresetBar::load (const Entry& entry)
 {
-    processor.loadPreset (preset);
+    load (entry.preset, entry.user ? entry.file.getFileName() : juce::String());
+}
+
+void PresetBar::load (const SpacePreset& preset, const juce::String& userFileName)
+{
+    processor.loadPreset (preset, userFileName);
     update();
     if (onPresetLoaded)
         onPresetLoaded();
@@ -357,12 +368,11 @@ void PresetBar::load (const SpacePreset& preset)
 void PresetBar::save()
 {
     // A user preset's name is offered again (to update it); a factory
-    // preset's is not (it cannot be overwritten).
-    const auto current = processor.presetName();
-    const auto& factory = PresetManager::factoryPresets();
-    const auto isFactory = std::any_of (factory.begin(), factory.end(), [&current] (const SpacePreset& preset) { return preset.name == current; });
+    // preset's is not (it cannot be overwritten), even when a user preset has
+    // the same name.
+    const auto isUser = processor.presetFileName().isNotEmpty();
     juce::Component::SafePointer<PresetBar> safeThis (this);
-    dialogs.askName (isFactory ? juce::String() : current, [safeThis] (std::optional<juce::String> name) {
+    dialogs.askName (isUser ? processor.presetName() : juce::String(), [safeThis] (std::optional<juce::String> name) {
         if (safeThis == nullptr || ! name)
             return;
         const auto trimmed = name->trim();
@@ -392,12 +402,13 @@ void PresetBar::save()
 void PresetBar::saveAs (const juce::String& name)
 {
     const auto preset = presetOf (processor.spaceSettings(), name);
-    if (const auto error = processor.presets().save (preset); error.isNotEmpty())
+    auto& manager = processor.presets();
+    if (const auto error = manager.save (preset); error.isNotEmpty())
     {
         showError (error);
         return;
     }
-    processor.presetSaved (name);
+    processor.presetSaved (name, manager.fileFor (name).getFileName());
     update();
 }
 
@@ -418,12 +429,13 @@ void PresetBar::import()
         const auto copyAndLoad = [safeThis, preset] {
             if (safeThis == nullptr)
                 return;
-            if (const auto error = safeThis->processor.presets().save (preset); error.isNotEmpty())
+            auto& presets = safeThis->processor.presets();
+            if (const auto error = presets.save (preset); error.isNotEmpty())
             {
                 safeThis->showError (error);
                 return;
             }
-            safeThis->load (preset);
+            safeThis->load (preset, presets.fileFor (preset.name).getFileName());
         };
         auto& manager = safeThis->processor.presets();
         if (! manager.userPresetExists (preset.name))
@@ -447,14 +459,33 @@ void PresetBar::exportCurrent()
 {
     const auto current = processor.presetName();
     juce::Component::SafePointer<PresetBar> safeThis (this);
-    dialogs.chooseExportFile (current.isNotEmpty() ? current : juce::String ("Spatial Reverb"), [safeThis] (std::optional<juce::File> file) {
-        if (safeThis == nullptr || ! file)
+    dialogs.chooseExportFile (current.isNotEmpty() ? current : juce::String ("Spatial Reverb"), [safeThis] (std::optional<juce::File> chosen) {
+        if (safeThis == nullptr || ! chosen)
             return;
-        // The preset is named after its file.
-        const auto preset = presetOf (safeThis->processor.spaceSettings(), file->getFileNameWithoutExtension());
-        if (const auto error = PresetManager::exportTo (*file, preset); error.isNotEmpty())
-            safeThis->showError (error);
+        // A preset file ends in ".json": added to a name without it (whole,
+        // so that "St. Mary" stays "St. Mary.json"). The dialog asked about
+        // the file as chosen; the file with ".json" added is another one,
+        // and is not replaced without asking.
+        const auto file = chosen->hasFileExtension ("json") ? *chosen : chosen->getSiblingFile (chosen->getFileName() + ".json");
+        if (file == *chosen || ! file.exists())
+        {
+            safeThis->exportTo (file);
+            return;
+        }
+        safeThis->dialogs.confirm (ui ("「") + file.getFileName() + ui ("」はすでにあります。上書きしますか？"), ui ("上書き"),
+                                   [safeThis, file] (bool overwrite) {
+                                       if (safeThis != nullptr && overwrite)
+                                           safeThis->exportTo (file);
+                                   });
     });
+}
+
+void PresetBar::exportTo (const juce::File& file)
+{
+    // The preset is named after its file.
+    const auto preset = presetOf (processor.spaceSettings(), file.getFileNameWithoutExtension());
+    if (const auto error = PresetManager::exportTo (file, preset); error.isNotEmpty())
+        showError (error);
 }
 
 void PresetBar::remove (const Entry& entry)

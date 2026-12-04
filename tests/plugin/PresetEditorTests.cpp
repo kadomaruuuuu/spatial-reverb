@@ -591,6 +591,130 @@ TEST_CASE ("Deleting a user preset deletes the file it was listed from, whatever
     CHECK (manager.userPresets().front().preset.name == "Baz");
 }
 
+// Presets of the same name: a user preset named like a factory preset, and
+// two user files holding presets of the same name. The menu ticks the one
+// loaded only, ◀ ▶ go on from it, and 保存 offers a user preset's name only.
+TEST_CASE ("Presets of the same name are told apart by their kind and file, in the menu, by ◀ ▶ and by 保存", "[plugin][editor][preset]")
+{
+    PresetFixture fixture;
+    auto& bar = fixture.bar();
+    auto& processor = fixture.processor;
+    auto& manager = processor.presets();
+    const auto ticked = [&fixture] {
+        fixture.bar().showPresetMenu();
+        std::vector<int> ids;
+        juce::PopupMenu::MenuItemIterator items (fixture.shownMenu, false);
+        while (items.next())
+            if (items.getItem().isTicked)
+                ids.push_back (items.getItem().itemID);
+        return ids;
+    };
+
+    SECTION ("A user preset with a factory preset's name")
+    {
+        auto mine = factoryPreset ("Vocal Booth");
+        mine.irLengthSeconds = 1.5;
+        REQUIRE (manager.save (mine).isEmpty());
+        const auto factoryIrSeconds = factoryPreset ("Vocal Booth").irLengthSeconds;
+
+        // The menu's first "Vocal Booth" is the factory preset.
+        fixture.chooseFromMenu ("Vocal Booth");
+        CHECK (processor.presetFileName().isEmpty());
+        CHECK (sameBits (processor.spaceSettings().irLengthSeconds, factoryIrSeconds));
+        CHECK (ticked() == std::vector<int> { PresetBar::factoryItemBase });
+        fixture.nameAnswer = std::nullopt;
+        bar.save();
+        CHECK (fixture.suggestedName.isEmpty());
+
+        // ◀ from the first factory preset: round to the last, the user's.
+        bar.step (-1);
+        CHECK (processor.presetName() == "Vocal Booth");
+        CHECK (processor.presetFileName() == "Vocal Booth.json");
+        CHECK (sameBits (processor.spaceSettings().irLengthSeconds, 1.5));
+        CHECK (ticked() == std::vector<int> { PresetBar::userItemBase + 9 });
+        bar.save();
+        CHECK (fixture.suggestedName == "Vocal Booth");
+
+        // ▶ from the user's: round to the factory one, then on.
+        bar.step (+1);
+        CHECK (processor.presetFileName().isEmpty());
+        CHECK (sameBits (processor.spaceSettings().irLengthSeconds, factoryIrSeconds));
+        bar.step (+1);
+        CHECK (processor.presetName() == "Living Room");
+        bar.step (-1);
+        bar.step (-1);
+        CHECK (processor.presetFileName() == "Vocal Booth.json");
+        bar.step (-1);
+        CHECK (processor.presetName() == "Gymnasium");
+    }
+    SECTION ("Two user files with presets of the same name")
+    {
+        const auto settings = processor.spaceSettings();
+        REQUIRE (manager.userDirectory().createDirectory().wasOk());
+        REQUIRE (PresetManager::exportTo (manager.userDirectory().getChildFile ("one.json"), presetOf (settings, "Twin")).isEmpty());
+        REQUIRE (PresetManager::exportTo (manager.userDirectory().getChildFile ("two.json"), presetOf (settings, "Twin")).isEmpty());
+
+        fixture.chooseFromMenu ("Gymnasium");
+        bar.step (+1);
+        const auto first = processor.presetFileName();
+        CHECK (processor.presetName() == "Twin");
+        CHECK ((first == "one.json" || first == "two.json"));
+        CHECK (ticked().size() == 1);
+        bar.step (+1);
+        CHECK (processor.presetName() == "Twin");
+        CHECK (processor.presetFileName() != first);
+        CHECK (processor.presetFileName().isNotEmpty());
+        CHECK (ticked().size() == 1);
+        bar.step (+1);
+        CHECK (processor.presetName() == "Vocal Booth");
+        CHECK (processor.presetFileName().isEmpty());
+    }
+}
+
+// Export: the file dialog asks before replacing the file as chosen; a name
+// without ".json" gets it added (whole), and that other file is not replaced
+// without asking.
+TEST_CASE ("The export adds .json to the chosen name, and asks before replacing that other file", "[plugin][editor][preset]")
+{
+    PresetFixture fixture;
+    const auto folder = fixture.temporary.folder.getChildFile ("out");
+    REQUIRE (folder.createDirectory().wasOk());
+    const auto room = folder.getChildFile ("room.json");
+    REQUIRE (room.replaceWithText ("not a preset of mine"));
+    const auto exportAs = [&fixture] (const juce::File& chosen) {
+        fixture.fileAnswer = chosen;
+        fixture.chooseFromMenu (utf8 ("いまの空間をファイルに書き出す…"));
+    };
+
+    // "room" is written as room.json, which exists: asked first; declined,
+    // nothing is written.
+    fixture.confirmAnswer = false;
+    exportAs (folder.getChildFile ("room"));
+    REQUIRE (fixture.questions.size() == 1);
+    CHECK (fixture.questions[0].contains ("room.json"));
+    CHECK (room.loadFileAsString() == "not a preset of mine");
+    CHECK_FALSE (folder.getChildFile ("room").exists());
+
+    // Accepted: replaced, the preset named after the file.
+    fixture.confirmAnswer = true;
+    exportAs (folder.getChildFile ("room"));
+    CHECK (fixture.questions.size() == 2);
+    const auto replaced = PresetManager::read (room);
+    REQUIRE (replaced.preset.has_value());
+    CHECK (replaced.preset->name == "room");
+
+    // A name with a dot keeps all of it; a new file is not asked about.
+    exportAs (folder.getChildFile ("St. Mary"));
+    const auto mary = PresetManager::read (folder.getChildFile ("St. Mary.json"));
+    REQUIRE (mary.preset.has_value());
+    CHECK (mary.preset->name == "St. Mary");
+    // The file as chosen, with ".json": the dialog asked already.
+    exportAs (room);
+    CHECK (fixture.questions.size() == 2);
+    CHECK (fixture.errors.isEmpty());
+    CHECK (folder.findChildFiles (juce::File::findFiles, false).size() == 2);
+}
+
 TEST_CASE ("The room view's view, layers and camera are kept in the state and shown again", "[plugin][editor][state]")
 {
     PresetFixture fixture;

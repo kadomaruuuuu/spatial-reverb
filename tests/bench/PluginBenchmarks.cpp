@@ -950,7 +950,7 @@ TEST_CASE ("State and preset sizes and times", "[report][state]")
     settings.customRayCount = 123456;
     settings.customMaxReflections = 999;
     processor.setSpaceSettingsNow (settings);
-    processor.presetSaved (juce::String::repeatedString ("n", 60));
+    processor.presetSaved (juce::String::repeatedString ("n", 60), juce::String::repeatedString ("n", 60) + ".json");
     processor.getStateInformation (state);
     std::cout << "state bytes, custom materials and a 60-character preset name: " << state.getSize() << "\n";
 

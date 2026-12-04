@@ -147,12 +147,19 @@ public:
     // The last preset loaded (empty: none), and whether the space differs
     // from it since (samePresetContents).
     [[nodiscard]] const juce::String& presetName() const noexcept { return currentPresetName; }
+    // For a user preset, the name of its file in the user's folder; empty for
+    // a factory preset (or none). A user preset may have a factory preset's
+    // name, and two files may hold presets of the same name: the menu and
+    // ◀ ▶ tell them apart by the file.
+    [[nodiscard]] const juce::String& presetFileName() const noexcept { return currentPresetFileName; }
     [[nodiscard]] bool isPresetModified() const;
     // Replaces the preset's part of the space (applyPreset) and requests it
     // at once. The quality, the playback mode and the details stay.
-    void loadPreset (const SpacePreset& preset);
-    // The space was saved as a preset of this name: it is now the one loaded.
-    void presetSaved (const juce::String& name);
+    // `userFileName`: the user preset's file name (empty: a factory preset).
+    void loadPreset (const SpacePreset& preset, const juce::String& userFileName = {});
+    // The space was saved as a user preset of this name, in the file of this
+    // name: it is now the one loaded.
+    void presetSaved (const juce::String& name, const juce::String& userFileName);
 
     [[nodiscard]] const RoomViewState& roomViewState() const noexcept { return roomView; }
     void setRoomViewState (const RoomViewState& state);
@@ -250,6 +257,7 @@ private:
     // The presets and the state (message thread).
     PresetManager presetManager;
     juce::String currentPresetName { defaultSpacePresetName };
+    juce::String currentPresetFileName;
     // The space when the preset was loaded or saved; empty when the state
     // said it was modified (it then stays modified until the next preset).
     std::optional<SimulationSettings> presetBaseline;

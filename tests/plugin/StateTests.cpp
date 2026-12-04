@@ -206,6 +206,7 @@ TEST_CASE ("The state restores the parameters, the space, the preset and the roo
     CHECK (sameSpace (second.spaceSettings(), first.spaceSettings()));
     CHECK (sameBits (second.spaceSettings().stereoSeparation, 0.6));
     CHECK (second.presetName() == "Concrete Garage");
+    CHECK (second.presetFileName().isEmpty());
     CHECK (second.isPresetModified());
     CHECK (sameRoomView (second.roomViewState(), view));
     for (const auto* id : { ids::mix, ids::preDelay, ids::lateLevel })
@@ -323,6 +324,24 @@ TEST_CASE ("A broken state changes what it can and keeps the rest valid", "[plug
         CHECK (sameRoomView (second.roomViewState(), { RoomView::perspective, second.roomViewState().layers, second.roomViewState().camera.limited() }));
         CHECK (std::isfinite (second.roomViewState().camera.elevationDegrees));
     }
+    SECTION ("A user preset's file name with a path in it is dropped (the name stays)")
+    {
+        auto* preset = xml->getChildByName ("Preset");
+        REQUIRE (preset != nullptr);
+        preset->setAttribute ("name", "Mine");
+        SpatialReverbProcessor second (testOptions());
+        for (const auto* file : { "../../elsewhere.json", "sub/Mine.json", "..\\Mine.json", ".." })
+        {
+            CAPTURE (file);
+            preset->setAttribute ("file", file);
+            load (second, binaryOf (*xml));
+            CHECK (second.presetName() == "Mine");
+            CHECK (second.presetFileName().isEmpty());
+        }
+        preset->setAttribute ("file", "Mine.json");
+        load (second, binaryOf (*xml));
+        CHECK (second.presetFileName() == "Mine.json");
+    }
     SECTION ("Data of another plug-in, or no XML at all, changes nothing")
     {
         SpatialReverbProcessor second (testOptions());
@@ -398,8 +417,9 @@ TEST_CASE ("The modified mark follows the preset's part of the space", "[plugin]
     CHECK (processor.isPresetModified());
 
     // Saved as a user preset: that is the preset now.
-    processor.presetSaved ("Mine");
+    processor.presetSaved ("Mine", "Mine.json");
     CHECK (processor.presetName() == "Mine");
+    CHECK (processor.presetFileName() == "Mine.json");
     CHECK_FALSE (processor.isPresetModified());
 
     SECTION ("A state saved as modified stays modified, even when edited back")
@@ -419,6 +439,7 @@ TEST_CASE ("The modified mark follows the preset's part of the space", "[plugin]
         SpatialReverbProcessor second (testOptions());
         load (second, stateOf (processor));
         CHECK (second.presetName() == "Mine");
+        CHECK (second.presetFileName() == "Mine.json");
         CHECK_FALSE (second.isPresetModified());
         settings.irLengthSeconds = 4.0;
         second.editSpaceSettings (settings);

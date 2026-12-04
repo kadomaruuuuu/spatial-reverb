@@ -238,22 +238,24 @@ bool SpatialReverbProcessor::isPresetModified() const
     return currentPresetName.isNotEmpty() && (! presetBaseline || ! samePresetContents (*presetBaseline, space));
 }
 
-void SpatialReverbProcessor::loadPreset (const SpacePreset& preset)
+void SpatialReverbProcessor::loadPreset (const SpacePreset& preset, const juce::String& userFileName)
 {
     dragging = false;
     dragRequestWaiting = false;
     space = applyPreset (space, preset);
     space.scene = applyPositionConstraints (space.scene);
     currentPresetName = preset.name;
+    currentPresetFileName = userFileName;
     presetBaseline = space;
     requestSpace();
     ++loads;
     updateSavedState();
 }
 
-void SpatialReverbProcessor::presetSaved (const juce::String& name)
+void SpatialReverbProcessor::presetSaved (const juce::String& name, const juce::String& userFileName)
 {
     currentPresetName = name;
+    currentPresetFileName = userFileName;
     presetBaseline = space;
     updateSavedState();
 }
@@ -273,6 +275,7 @@ void SpatialReverbProcessor::updateSavedState()
         return;
     saved.settings = space;
     saved.presetName = currentPresetName;
+    saved.presetFileName = currentPresetFileName;
     saved.presetModified = isPresetModified();
     saved.roomView = roomView;
 }
@@ -334,6 +337,7 @@ void SpatialReverbProcessor::takeLoadedState()
     dragRequestWaiting = false;
     space = state->settings;
     currentPresetName = state->presetName;
+    currentPresetFileName = state->presetFileName;
     presetBaseline.reset();
     if (! state->presetModified)
         presetBaseline = space;

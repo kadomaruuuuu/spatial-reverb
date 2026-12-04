@@ -972,7 +972,7 @@ Step 8 の作業ツリー（2 回目のレビューの指摘を直したあと�
 
 ### 14.4 テストの時間
 
-保存のダイアログを直したあとの作業ツリーで、構成ごとに続けて ctest を実行した時間（Xvfb の上、`SPATIAL_REQUIRE_DISPLAY=1`。ビルドは済んだ状態。1 回）。`core-only` と `asan` の実行中に、REAPER と Standalone の確認（14 節の外。development-plan.md 3.10 節）を同時に動かした。直す前の作業ツリーで同じ手順を実行したときは、`core-only` が 106 秒、`asan` が 498 秒だった。
+保存のダイアログを直したあとの作業ツリー（PR #11 のレビューで直す前）で、構成ごとに続けて ctest を実行した時間（Xvfb の上、`SPATIAL_REQUIRE_DISPLAY=1`。ビルドは済んだ状態。1 回）。`core-only` と `asan` の実行中に、REAPER と Standalone の確認（14 節の外。development-plan.md 3.10 節）を同時に動かした。直す前の作業ツリーで同じ手順を実行したときは、`core-only` が 106 秒、`asan` が 498 秒だった。
 
 | 構成 | テストの件数 | ctest の時間 |
 |---|---:|---:|

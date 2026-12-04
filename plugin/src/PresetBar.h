@@ -78,6 +78,9 @@ public:
         std::function<void (const juce::String& question, const juce::String& action, std::function<void (bool)>)> confirm;
         std::function<void (const juce::String& message)> showError;
         std::function<void (std::function<void (std::optional<juce::File>)>)> chooseImportFile;
+        // The file as chosen (the dialog asked before overwriting that file).
+        // The export adds ".json" when it has no such extension, and asks
+        // again when that other file exists.
         std::function<void (const juce::String& suggestedName, std::function<void (std::optional<juce::File>)>)> chooseExportFile;
         // Shows the menu under the preset's button; the answer is the chosen
         // item's id (0: none).
@@ -130,9 +133,14 @@ private:
     };
     // The factory presets, then the user's.
     [[nodiscard]] std::vector<Entry> entries() const;
-    void load (const SpacePreset& preset);
+    // Whether this is the preset loaded last: the same name, and the same
+    // kind (a factory preset, or a user preset in the same file).
+    [[nodiscard]] bool isCurrent (const Entry& entry) const;
+    void load (const Entry& entry);
+    void load (const SpacePreset& preset, const juce::String& userFileName);
     void saveAs (const juce::String& name);
     void exportCurrent();
+    void exportTo (const juce::File& file);
     void remove (const Entry& entry);
     void chooseMenuItem (int itemId, const std::vector<Entry>& shown);
     void showError (const juce::String& message);
