@@ -12,25 +12,38 @@
 namespace spatial
 {
 
+namespace
+{
+IrTimeFrame clampedTimeFrame (const IrTimeFrame& frame) noexcept
+{
+    IrTimeFrame result;
+    result.originSeconds = frame.originSeconds >= 0.0 && std::isfinite (frame.originSeconds) ? frame.originSeconds : 0.0;
+    result.lengthSeconds = detail::clampOrLow (frame.lengthSeconds, IrTimeFrame::minLengthSeconds, IrTimeFrame::maxLengthSeconds);
+    return result;
+}
+} // namespace
+
+std::vector<ImageSource> impulseResponseImageSources (const SimulationScene& scene, const RayTracingSettings& rayTracing)
+{
+    ImageSourceSettings imageSettings;
+    imageSettings.maxOrder = rayTracing.imageSourceOrder;
+    imageSettings.maxPathLengthM = clampedTimeFrame (rayTracing.timeFrame).maxPathLengthM (scene.medium.speedOfSound());
+    return computeImageSources (scene, imageSettings);
+}
+
 ImpulseResponse generateImpulseResponse (const SimulationScene& scene, const RayTracingSettings& rayTracing,
                                          const EnergyHistogram& histogram, const ImpulseResponseSettings& settings)
 {
     ImpulseResponse result;
     result.sampleRateHz = clampSampleRate (settings.sampleRateHz);
-    result.timeFrame.originSeconds = rayTracing.timeFrame.originSeconds >= 0.0 && std::isfinite (rayTracing.timeFrame.originSeconds)
-                                       ? rayTracing.timeFrame.originSeconds
-                                       : 0.0;
-    result.timeFrame.lengthSeconds = detail::clampOrLow (rayTracing.timeFrame.lengthSeconds, IrTimeFrame::minLengthSeconds, IrTimeFrame::maxLengthSeconds);
+    result.timeFrame = clampedTimeFrame (rayTracing.timeFrame);
 
     if (! satisfiesPositionConstraints (scene))
         return result;
     result.accepted = true;
 
     const auto speedOfSound = scene.medium.speedOfSound();
-    ImageSourceSettings imageSettings;
-    imageSettings.maxOrder = rayTracing.imageSourceOrder;
-    imageSettings.maxPathLengthM = result.timeFrame.maxPathLengthM (speedOfSound);
-    const auto images = computeImageSources (scene, imageSettings);
+    auto images = impulseResponseImageSources (scene, rayTracing);
 
     const auto headphones = settings.playback == PlaybackMode::headphones;
     // The headphone playback needs the HRTF at the IR's sample rate.
@@ -95,6 +108,7 @@ ImpulseResponse generateImpulseResponse (const SimulationScene& scene, const Ray
     }
     result.late = std::move (lateReverb.channels);
     result.lateStatistics = lateReverb.statistics;
+    result.imageSources = std::move (images);
     return result;
 }
 

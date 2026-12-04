@@ -71,7 +71,19 @@ struct ImpulseResponse
     // face has silenced do not count. Empty if no such reflection arrives
     // within T_ir.
     std::optional<double> firstReflectionSeconds;
+    // The image sources the direct sound and the early reflections were made
+    // from (impulseResponseImageSources). Empty when the scene was not
+    // accepted.
+    std::vector<ImageSource> imageSources;
 };
+
+// The image sources the IR of the scene is made from: every image up to N_ism
+// and L_max of rayTracing's time frame (the length clamped like the IR
+// length, a negative or NaN origin taken as 0). generateImpulseResponse uses
+// this list; the plug-in draws the reflection paths from it
+// (docs/gui-design.md 3). Empty when the scene does not satisfy the position
+// constraints.
+[[nodiscard]] std::vector<ImageSource> impulseResponseImageSources (const SimulationScene& scene, const RayTracingSettings& rayTracing);
 
 // The IR of the scene from a finished ray tracing. rayTracing are the
 // settings the histogram was traced with, after clamping

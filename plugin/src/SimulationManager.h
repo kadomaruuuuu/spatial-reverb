@@ -9,6 +9,7 @@
 
 #include "ConvolutionEngine.h"
 #include "DisplayAnalysis.h"
+#include "DisplayPaths.h"
 #include "RayTracingPool.h"
 #include "SimulationSettings.h"
 
@@ -54,6 +55,18 @@ public:
         computing,
         ready,
         error
+    };
+
+    // What kind of request (docs/threading-model.md 3, "ドラッグ中の要求"). A
+    // drag request (Step 8: the room view while a pointer drags) does not
+    // stop a drag request that is being computed: the newer one waits until
+    // that one has been offered, so that the sound follows the drag
+    // (development-plan.md 4, risk 20). Its IR is not analysed. Any other
+    // request stops what is being computed, as before.
+    enum class RequestKind : int
+    {
+        normal,
+        drag
     };
 
     // Why the status is error (shown by the editor, docs/gui-design.md 6).
@@ -158,7 +171,7 @@ public:
 
     // The space and simulation settings. Without audio settings yet, only
     // the ray tracing runs (stage 1 of the offline wait).
-    void setSettings (const SimulationSettings& settings);
+    void setSettings (const SimulationSettings& settings, RequestKind kind = RequestKind::normal);
     // New audio settings (prepareToPlay with another sample rate, block size
     // or channel count): minValid moves past every earlier request, and the
     // IR is made again from the cached ray tracing. Also ends an
@@ -202,6 +215,8 @@ public:
         return static_cast<double> (tracedGroups.load()) / static_cast<double> (RayTracingSettings::groupCount);
     }
     [[nodiscard]] std::uint64_t latestRequestedGeneration() const noexcept { return latestRequested.load(); }
+    // True when the latest request is a drag request (RequestKind).
+    [[nodiscard]] bool latestRequestIsDrag() const noexcept { return latestIsDrag.load(); }
     [[nodiscard]] std::uint64_t completedGeneration() const noexcept { return completed.load(); }
     [[nodiscard]] std::uint64_t failedGeneration() const noexcept { return failed.load(); }
     [[nodiscard]] int existingSlotCount() const noexcept { return slotCount.load(); }
@@ -227,6 +242,15 @@ public:
     // Analyses that threw (for example out of memory). The IR still sounds.
     [[nodiscard]] int failedAnalysisCount() const noexcept { return analysesFailed.load(); }
 
+    // ---- The paths of the room view (the message thread) ----
+
+    // The paths of the last ray tracing (or of the cached one a request
+    // used), or null. Published after the ray tracing, before the IR, so
+    // also before prepareToPlay; their generation is the request's.
+    [[nodiscard]] std::shared_ptr<const DisplayPaths> latestPaths() const;
+    // Counts the paths published, for cheap polling.
+    [[nodiscard]] std::uint64_t pathsCount() const noexcept { return pathsPublished.load(); }
+
 private:
     struct Request
     {
@@ -234,6 +258,7 @@ private:
         SimulationSettings settings;
         std::optional<AudioSpec> spec;
         std::chrono::steady_clock::time_point time;
+        RequestKind kind = RequestKind::normal;
     };
 
     struct TracedResult
@@ -241,6 +266,7 @@ private:
         SimulationSettings settings;
         RayTracingSettings rayTracing;
         EnergyHistogram histogram;
+        std::vector<RayPath> samplePaths;
     };
 
     struct OfferedContent
@@ -249,8 +275,12 @@ private:
         AudioSpec spec;
         std::uint64_t generation = 0;
         // Kept while the analysis of this IR was skipped for a newer
-        // request, so that a request for the same IR can still make it.
+        // request, or not made for a drag request, so that a request for the
+        // same IR can still make it.
         std::shared_ptr<const ImpulseResponse> unanalysed;
+        // The paths of this IR's ray tracing: shown again when a request
+        // for the same IR comes after other paths were published.
+        std::shared_ptr<const DisplayPaths> paths;
     };
 
     enum class AnalysisOutcome
@@ -283,6 +313,10 @@ private:
     void heartbeat() noexcept;
     void destroy (ConvolutionSlotPtr slot) noexcept;
     void destroyReturnedSlots() noexcept;
+    // Publishes the paths of the traced result for the request; null if
+    // they could not be made (the sound does not depend on them).
+    std::shared_ptr<const DisplayPaths> publishPaths (const Request& request);
+    void publish (std::shared_ptr<const DisplayPaths> drawn);
     [[nodiscard]] bool noRequestInProgress (std::uint64_t latest) const noexcept;
 
     ConvolutionEngine& engine;
@@ -295,8 +329,15 @@ private:
     std::optional<Request> pending;
     std::optional<SimulationSettings> currentSettings;
     std::optional<AudioSpec> currentSpec;
-    // The settings the running ray tracing traces (under requestMutex).
+    RequestKind currentKind = RequestKind::normal;
+    // The settings and kind of the request being computed (under
+    // requestMutex).
     std::optional<SimulationSettings> tracingSettings;
+    RequestKind tracingKind = RequestKind::normal;
+    // True when the latest request is a drag request. Stored before
+    // latestRequested, so that a thread that sees the newer number also sees
+    // its kind.
+    std::atomic<bool> latestIsDrag { false };
 
     std::atomic<std::uint64_t> latestRequested { 0 };
     std::atomic<std::uint64_t> minValid { 0 };
@@ -327,6 +368,11 @@ private:
     // const result, swapped under a mutex; the audio thread never touches it).
     mutable std::mutex analysisMutex;
     std::shared_ptr<const DisplayAnalysis> analysis;
+
+    // The paths of the room view, the same way.
+    mutable std::mutex pathsMutex;
+    std::shared_ptr<const DisplayPaths> paths;
+    std::atomic<std::uint64_t> pathsPublished { 0 };
 
     // The management thread's own state.
     std::optional<TracedResult> traced;

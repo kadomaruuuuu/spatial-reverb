@@ -97,12 +97,97 @@ void SpatialReverbProcessor::requestWaitingEditForOfflineRender()
     spaceEditWaiting.store (false);
 }
 
+void SpatialReverbProcessor::requestDrag()
+{
+    lastDragRequest = std::chrono::steady_clock::now();
+    dragRequestWaiting = false;
+    // Under the lock, like every request of the space. The edit stays
+    // waiting: the chosen quality is requested when the drag ends (or by an
+    // offline render).
+    const std::scoped_lock lock (spaceRequestMutex);
+    simulationManager.setSettings (dragRequestSettings (space), SimulationManager::RequestKind::drag);
+}
+
+SimulationSettings SpatialReverbProcessor::dragRequestSettings (const SimulationSettings& settings)
+{
+    auto result = settings;
+    result.quality = SimulationQuality::draft;
+    result.customRayCount.reset();
+    result.customMaxReflections.reset();
+    result.irLengthSeconds = std::min (result.irLengthSeconds, dragMaxIrLengthSeconds);
+    return result;
+}
+
+void SpatialReverbProcessor::beginSpaceDrag()
+{
+    dragging = true;
+    dragRequestWaiting = false;
+    // The first move is requested at once.
+    lastDragRequest = {};
+}
+
+void SpatialReverbProcessor::dragSpaceSettings (const SimulationSettings& settings)
+{
+    if (! dragging)
+        beginSpaceDrag();
+    space = settings;
+    {
+        const std::scoped_lock lock (spaceRequestMutex);
+        waitingEdit = space;
+        spaceEditWaiting.store (true);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    lastSpaceEdit = now;
+    dragRequestWaiting = true;
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds> (now - lastDragRequest);
+    const auto rest = dragRequestIntervalMilliseconds - static_cast<int> (std::min<std::int64_t> (waited.count(), dragRequestIntervalMilliseconds));
+    if (rest <= 0)
+    {
+        requestTimer.stopTimer();
+        requestDrag();
+        return;
+    }
+    // Restarted on every move: it calls back when the interval since the
+    // last drag request has passed (also replacing a 250 ms wait of an
+    // earlier edit, which the drag's requests now carry).
+    requestTimer.startTimer (rest);
+}
+
+void SpatialReverbProcessor::endSpaceDrag()
+{
+    if (! dragging)
+        return;
+    dragging = false;
+    dragRequestWaiting = false;
+    requestTimer.stopTimer();
+    if (spaceEditWaiting.load())
+        requestSpace();
+}
+
 void SpatialReverbProcessor::RequestTimer::timerCallback()
 {
     // JUCE's timer can call back early: its thread counts down from its own
     // last wake-up, so when that thread runs late, the time before
-    // startTimer counts too. The request waits for the full delay after the
-    // last edit.
+    // startTimer counts too. Every request waits for its full delay.
+    if (owner.dragging)
+    {
+        if (! owner.dragRequestWaiting)
+        {
+            stopTimer();
+            return;
+        }
+        const auto sinceRequest = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::steady_clock::now() - owner.lastDragRequest);
+        const auto restOfInterval = dragRequestIntervalMilliseconds - static_cast<int> (std::min<std::int64_t> (sinceRequest.count(), dragRequestIntervalMilliseconds));
+        if (restOfInterval > 0)
+        {
+            startTimer (restOfInterval);
+            return;
+        }
+        stopTimer();
+        owner.requestDrag();
+        return;
+    }
+
     const auto waited = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::steady_clock::now() - owner.lastSpaceEdit);
     const auto rest = spaceRequestDelayMilliseconds - static_cast<int> (waited.count());
     if (rest > 0)

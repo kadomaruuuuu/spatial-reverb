@@ -62,7 +62,8 @@ struct AudioSpec
 
 // The ray tracing settings of the settings (as the CLI makes them:
 // cli/src/CliOptions.cpp): the quality preset's rays and reflection limit,
-// and the Wet time frame of the scene.
+// and the Wet time frame of the scene. They also record the room view's
+// sample rays (DisplayPaths.h), which changes no other result.
 [[nodiscard]] RayTracingSettings makeRayTracingSettings (const SimulationSettings& settings);
 
 // True when the two settings give the same ray tracing result: the same

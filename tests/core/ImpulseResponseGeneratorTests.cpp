@@ -209,6 +209,23 @@ TEST_CASE ("The IR is the direct sound, the image sources and the late reverbera
     render.maxOrder = spatial::ImageSourceSettings::maxOrderLimit;
     CHECK (response.early[0] == spatial::renderReflections (images, render));
 
+    // The IR keeps the image sources it was made from (for drawing), and
+    // impulseResponseImageSources gives the same list.
+    const auto listed = spatial::impulseResponseImageSources (scene, settings);
+    REQUIRE (response.imageSources.size() == images.size());
+    REQUIRE (listed.size() == images.size());
+    for (std::size_t i = 0; i < images.size(); ++i)
+    {
+        for (const auto* image : { &response.imageSources[i], &listed[i] })
+        {
+            CHECK (image->order == images[i].order);
+            CHECK (image->cell == images[i].cell);
+            CHECK (image->mirrored == images[i].mirrored);
+            CHECK (image->pathLengthM == images[i].pathLengthM);
+            CHECK (image->amplitude == images[i].amplitude);
+        }
+    }
+
     // The first reflection: the shortest first-order path.
     auto first = 1e9;
     for (const auto& image : images)
@@ -253,6 +270,8 @@ TEST_CASE ("A scene that breaks the position constraints gives no IR", "[core][i
     CHECK_FALSE (response.accepted);
     for (const auto& channel : response.late)
         CHECK (channel.empty());
+    CHECK (response.imageSources.empty());
+    CHECK (spatial::impulseResponseImageSources (scene, settings).empty());
     CHECK_FALSE (spatial::generateImpulseResponse (scene, settings, spatial::EnergyHistogram (500, 0.001), {}).accepted);
 
     // Stopped through keepGoing: not accepted either.

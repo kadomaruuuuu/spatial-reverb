@@ -11,4 +11,4 @@
 3. [docs/requirements.md](docs/requirements.md) — 要件と未決事項
 4. 担当する部分の設計書（`docs/acoustic-model.md`、`docs/dsp-design.md`、`docs/threading-model.md`、`docs/gui-design.md`）
 
-Step 6（コンボリューションリバーブ）まで承認された。Step 7（基本 GUI）はレビュー待ち。
+Step 7（基本 GUI）まで承認された。Step 8（インタラクティブ空間エディタ）はレビュー待ち。

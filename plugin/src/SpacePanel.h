@@ -80,6 +80,10 @@ public:
     // The ID of the "custom" item of the material boxes.
     static constexpr int customMaterialItemId = 100;
 
+    // Chooses an item of a face's material box (also from the room view's
+    // menu): a preset, or the custom material, whose editor then opens.
+    void chooseMaterial (Face face, int itemId);
+
 private:
     struct MaterialRow
     {
@@ -99,7 +103,6 @@ private:
     NumberRow& addRow (const juce::String& name, const juce::String& unit, const juce::String& componentId, int decimals,
                        std::function<void (SimulationSettings&, double)> apply, MovedObject moved = MovedObject::source);
     void edit (const std::function<void (SimulationSettings&)>& change, MovedObject moved);
-    void chooseMaterial (Face face, int itemId);
     void toggleCustomEditor (Face face);
     void layoutRows (bool apply, int& height) const;
 

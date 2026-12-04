@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -123,6 +124,40 @@ struct RayTracingSettings
     bool addDiffuseRain = true;
     bool addReceiverSphere = true;
     bool recordLargestDiffuseRain = false;
+
+    // For drawing (docs/gui-design.md 3, "レイの見本"): the paths of the rays
+    // 0 .. sampleRayCount - 1, each up to its sampleReflectionCount-th
+    // reflection (RayPath). Recording changes no other result. Clamped
+    // into 0..maxSampleRayCount and 0..maxSampleReflectionCount.
+    static constexpr std::uint64_t maxSampleRayCount = 1024;
+    static constexpr int maxSampleReflectionCount = 64;
+    std::uint64_t sampleRayCount = 0;
+    int sampleReflectionCount = 4;
+};
+
+// How the recorded part of a ray's path ends.
+enum class RayPathEnd
+{
+    recorded,        // the ray went on after its last recorded reflection
+    maxPath,         // L_max ended the ray on its last segment
+    energyThreshold, // the ray ended after its last reflection
+    maxReflections,  // the ray ended at its last point, before reflecting there
+    lost             // no face was found (should not happen)
+};
+
+// The path of one traced ray, as the tracer followed it (for drawing).
+struct RayPath
+{
+    std::uint64_t ray = 0;
+    // The source, then one point per segment: where the ray met a face, or,
+    // for an L_max end, where the path reached L_max.
+    std::vector<Vec3> pointsM;
+    // For each point after the source: the face it is on (none for an
+    // L_max end).
+    std::vector<std::optional<Face>> faces;
+    // For each reflection the ray left again: whether it left diffusely.
+    std::vector<bool> diffuse;
+    RayPathEnd end = RayPathEnd::recorded;
 };
 
 // Ray counts and reflection limits of the quality presets
@@ -180,6 +215,8 @@ struct RayGroupResult
     // Largest single diffuse contribution per bin (mono), only with
     // recordLargestDiffuseRain.
     std::vector<SimulationBands> largestDiffuseRain;
+    // The paths of the group's rays below sampleRayCount, in ray order.
+    std::vector<RayPath> samplePaths;
     // False when keepGoing stopped the group early.
     bool completed = false;
 };
@@ -243,6 +280,8 @@ struct RayTracingResult
     EnergyHistogram histogram;
     RayTracingStatistics statistics;
     std::vector<SimulationBands> largestDiffuseRain;
+    // The paths of the rays below sampleRayCount, in ray order.
+    std::vector<RayPath> samplePaths;
 };
 
 // Adds group results in group order whatever order they arrive in, so that

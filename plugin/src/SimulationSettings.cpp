@@ -1,5 +1,7 @@
 #include "SimulationSettings.h"
 
+#include "DisplayPaths.h"
+
 #include <spatial/AcousticMaterial.h>
 #include <spatial/IrTimeFrame.h>
 
@@ -39,6 +41,10 @@ RayTracingSettings makeRayTracingSettings (const SimulationSettings& settings)
     result.stereoSeparation = settings.stereoSeparation;
     result.seed = settings.seed;
     result.timeFrame = wetTimeFrame (settings.scene, settings.irLengthSeconds);
+    // The sample rays of the room view (DisplayPaths.h). They change no
+    // other result.
+    result.sampleRayCount = drawnRayCount;
+    result.sampleReflectionCount = drawnRayReflectionCount;
     return result;
 }
 

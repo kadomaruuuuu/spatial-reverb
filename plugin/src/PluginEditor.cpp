@@ -14,6 +14,8 @@ namespace
 constexpr int headerHeight = 46;
 constexpr int stripHeight = 146;
 constexpr int gap = 8;
+// The line below the room view (the version).
+constexpr int versionHeight = 22;
 } // namespace
 
 SpatialReverbEditor::SpatialReverbEditor (SpatialReverbProcessor& owner)
@@ -21,6 +23,7 @@ SpatialReverbEditor::SpatialReverbEditor (SpatialReverbProcessor& owner)
       reverb (owner),
       headerBar (owner),
       spacePanel (owner),
+      roomView (owner),
       analysisPanel (owner),
       strip (owner.parameterState())
 {
@@ -34,6 +37,25 @@ SpatialReverbEditor::SpatialReverbEditor (SpatialReverbProcessor& owner)
     viewport.setScrollBarsShown (true, false);
     viewport.setScrollBarThickness (8);
     addAndMakeVisible (viewport);
+
+    // The room view: a drag shows in the space panel at once, and a face's
+    // menu lists and chooses the same items as the panel's material box.
+    roomView.onSpaceChanged = [this] { spacePanel.refresh(); };
+    roomView.materialItems = [this] (Face face) {
+        std::vector<RoomViewport::MaterialItem> items;
+        if (auto* box = spacePanel.materialBox (face))
+            for (auto index = 0; index < box->getNumItems(); ++index)
+            {
+                const auto itemId = box->getItemId (index);
+                items.push_back ({ itemId, box->getItemText (index), itemId == box->getSelectedId() });
+            }
+        return items;
+    };
+    roomView.onMaterialChosen = [this] (Face face, int itemId) {
+        spacePanel.chooseMaterial (face, itemId);
+        spacePanel.refresh();
+    };
+    addAndMakeVisible (roomView);
     addAndMakeVisible (analysisPanel);
     addAndMakeVisible (strip);
 
@@ -59,6 +81,7 @@ void SpatialReverbEditor::timerCallback()
 void SpatialReverbEditor::refresh()
 {
     headerBar.update();
+    roomView.update();
     analysisPanel.update();
 
     // The Width note: the headphone playback with Width not 100 %
@@ -74,17 +97,13 @@ void SpatialReverbEditor::paint (juce::Graphics& g)
 
     drawPanel (g, spaceArea, ui ("空間設定"));
 
-    // The room view comes in Step 8 (docs/gui-design.md 3).
     drawPanel (g, roomArea, {});
+    // Below the room view: the version.
     g.setColour (theme::secondaryText);
-    g.setFont (uiFont (theme::bodyFontHeight));
-    auto text = roomArea.reduced (16);
-    g.drawFittedText (ui ("空間エディタ（Step 8 で作ります）"), text.removeFromTop (text.getHeight() / 2 + 10).removeFromBottom (20),
-                      juce::Justification::centred, 1);
     g.setFont (uiFont (theme::smallFontHeight));
     const auto versionText = juce::String ("Version ") + juce::String (SPATIAL_PLUGIN_VERSION_STRING) + "  (core "
                              + juce::String (std::string (spatial::libraryVersionString())) + ")";
-    g.drawText (versionText, roomArea.reduced (10, 8).removeFromBottom (14), juce::Justification::centredRight);
+    g.drawText (versionText, roomArea.reduced (10, 6).removeFromBottom (14), juce::Justification::centredRight);
 }
 
 void SpatialReverbEditor::resized()
@@ -100,6 +119,7 @@ void SpatialReverbEditor::resized()
     analysisPanel.setBounds (area.removeFromRight (juce::jlimit (400, 520, getWidth() * 3 / 8)));
     area.removeFromRight (gap);
     roomArea = area;
+    roomView.setBounds (roomArea.reduced (1).withTrimmedBottom (versionHeight));
 
     // The space panel scrolls inside its frame, below the frame's title.
     viewport.setBounds (spaceArea.withTrimmedTop (28).reduced (2, 2));

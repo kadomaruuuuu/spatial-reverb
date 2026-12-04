@@ -6,9 +6,9 @@
 
 ## 現在の状態
 
-**Step 6（コンボリューションリバーブ）まで承認済み。Step 7（基本 GUI）はレビュー待ち。** ビルドの仕組み、テスト、CI がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）、ヘッドホン用の HRTF とスピーカー用のパンの切り替え（Step 5b）がある。
+**Step 7（基本 GUI）まで承認済み。Step 8（インタラクティブ空間エディタ）はレビュー待ち。** ビルドの仕組み、テスト、CI がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）、ヘッドホン用の HRTF とスピーカー用のパンの切り替え（Step 5b）がある。
 
-プラグイン（VST3、Standalone）は、画面で設定した直方体の部屋の IR を計算して畳み込み、11 個の DSP パラメータ（Mix、Pre-Delay、Early と Late のレベル、Low Cut、High Cut、Stereo Width など）を持つ（Step 6、7）。画面（Step 7）では、部屋の寸法、音源と聴取者の位置、材質、空気、品質、再生の方式（既定はスピーカー）、計算の詳細を変えられ、IR の波形、減衰曲線、帯域ごとの RT60 などの分析と、計算の状態を見られる。最初の部屋は試聴用の IR の 03 スタジオのライブルーム（Normal、IR 2 秒）。空間エディタ（部屋の絵とドラッグ）は Step 8、プリセットと空間の設定の保存は Step 9 で、いまは DAW のプロジェクトを開き直すと最初の部屋に戻る。CLI では、任意の直方体の部屋の IR を WAV に書き出して聴ける。
+プラグイン（VST3、Standalone）は、画面で設定した直方体の部屋の IR を計算して畳み込み、11 個の DSP パラメータ（Mix、Pre-Delay、Early と Late のレベル、Low Cut、High Cut、Stereo Width など）を持つ（Step 6、7）。画面（Step 7）では、部屋の寸法、音源と聴取者の位置、材質、空気、品質、再生の方式（既定はスピーカー）、計算の詳細を変えられ、IR の波形、減衰曲線、帯域ごとの RT60 などの分析と、計算の状態を見られる。中央の空間エディタ（Step 8）では、部屋を疑似 3D、上面、正面、側面で表示し、計算した直接音、初期反射の経路、レイの見本を描く。音源と聴取者はドラッグで動かせ（疑似 3D では Shift で高さ）、ドラッグ中は Draft の IR で音が付いてくる。面をクリックすると材質を選べる。最初の部屋は試聴用の IR の 03 スタジオのライブルーム（Normal、IR 2 秒）。プリセットと空間の設定の保存は Step 9 で、いまは DAW のプロジェクトを開き直すと最初の部屋に戻る。CLI では、任意の直方体の部屋の IR を WAV に書き出して聴ける。
 
 ## CLI
 
@@ -28,7 +28,7 @@ build/release/cli/spatial_cli --room 20,14,8 --material wood --floor carpet --ce
 | [docs/acoustic-model.md](docs/acoustic-model.md) | 音響計算の方式、数式、単位、IR の作り方 |
 | [docs/dsp-design.md](docs/dsp-design.md) | コンボリューション、IR の切り替え、遅延、パラメータ |
 | [docs/threading-model.md](docs/threading-model.md) | スレッド、世代管理、キャンセル、ライフサイクル |
-| [docs/gui-design.md](docs/gui-design.md) | 画面の構成（Step 7 で作った画面の説明を含む） |
+| [docs/gui-design.md](docs/gui-design.md) | 画面の構成（Step 7 と Step 8 で作った画面の説明を含む） |
 | [docs/test-strategy.md](docs/test-strategy.md) | テストの方針と項目 |
 | [docs/performance.md](docs/performance.md) | 計測環境、試算、計測計画、計測結果 |
 | [docs/development-plan.md](docs/development-plan.md) | Step の一覧、Step ごとの計画、技術的リスク |

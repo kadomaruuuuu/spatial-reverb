@@ -4,14 +4,18 @@
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][convolution]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][processor]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][analysis]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][drag]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][roomview]"
 
 #include "AnalysisPanel.h"
 #include "DisplayAnalysis.h"
+#include "DisplayPaths.h"
 #include "EditorTheme.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 
 #include <spatial/AcousticMaterial.h>
+#include <spatial/ImpulseResponseGenerator.h>
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -24,10 +28,12 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <cstdlib>
 #include <memory>
 #include <numbers>
 #include <random>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -632,6 +638,231 @@ TEST_CASE ("Editor analysis and paint", "[report][analysis]")
         view.analysis().showAnalysis (longest);
         view.analysis().setView (View::waveform);
         print ("editor " + std::to_string (width) + 'x' + std::to_string (height), paintTimes (view));
+    }
+    processor.editorBeingDeleted (editor.get());
+    editor.reset();
+}
+
+namespace
+{
+
+double millisecondsBetween (Clock::time_point from, Clock::time_point to)
+{
+    return std::chrono::duration<double, std::milli> (to - from).count();
+}
+
+std::string medianAndMaximum (std::vector<double> values)
+{
+    if (values.empty())
+        return "- -";
+    std::ostringstream text;
+    text << std::fixed << std::setprecision (1) << medianOf (values) << ' ' << *std::max_element (values.begin(), values.end());
+    return text.str();
+}
+
+} // namespace
+
+// The IR during a drag (docs/performance.md 13; development-plan.md 4, risks
+// 7 and 20): a drag moves the source back and forth (1 m each way, 3 s a
+// round) and asks for its position every 30 ms
+// (SpatialReverbProcessor::dragRequestIntervalMilliseconds) for 6 s, as drag
+// requests with the drag's settings (Draft; the IR at most 2 s, or, without
+// the cap, the full length). The audio runs in real time meanwhile: the
+// bench thread processes the blocks that are due, 512 samples each, then
+// waits for the next request. Room 03 (2 s, so the cap changes nothing) and
+// the concrete hall (10 s); the speaker playback (the plug-in's default),
+// Normal quality before the drag (the drag starts when the management
+// thread is idle). Per row: the requests, the IRs offered
+// during the drag, the time from the drag's start to the first offer, the
+// interval between offers, the time from each offered IR's request to its
+// offer, and the switches the audio made (with their interval).
+TEST_CASE ("IR updates during a drag", "[report][drag]")
+{
+    std::cout << "room rate_hz ir_s cap requests offers first_ms interval_p50_ms interval_max_ms latency_p50_ms latency_max_ms switches "
+                 "switch_interval_p50_ms\n";
+    struct Row
+    {
+        const char* room;
+        double irSeconds;
+        double sampleRateHz;
+        bool cap;
+    };
+    const std::vector<Row> rows { { "room03", 2.0, 48000.0, true },  { "room03", 2.0, 96000.0, true },  { "hall", 10.0, 48000.0, true },
+                                  { "hall", 10.0, 48000.0, false }, { "hall", 10.0, 96000.0, true }, { "hall", 10.0, 96000.0, false } };
+    constexpr int blockSize = 512;
+    for (const auto& row : rows)
+    {
+        auto base = roomForLength (row.irSeconds);
+        base.playback = spatial::PlaybackMode::speakers;
+        base.quality = spatial::SimulationQuality::normal;
+        auto processor = makeReadyProcessor (base, row.sampleRateHz, blockSize);
+        REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+        auto& manager = processor->simulation();
+        const auto& engine = processor->wetProcessor().convolution();
+        // The analysis of that IR comes after the hand-over and cannot be
+        // stopped: the drag starts once it is done, as it would some time
+        // after an edit.
+        const auto idleBy = Clock::now() + std::chrono::seconds (60);
+        while (manager.stage() != SimulationManager::Stage::idle && Clock::now() < idleBy)
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        REQUIRE (manager.stage() == SimulationManager::Stage::idle);
+
+        // The offers, seen every 0.2 ms.
+        std::atomic<bool> watching { true };
+        std::vector<std::pair<std::uint64_t, Clock::time_point>> offers;
+        std::thread watcher ([&] {
+            auto last = manager.completedGeneration();
+            while (watching.load())
+            {
+                const auto now = manager.completedGeneration();
+                if (now != last)
+                    offers.emplace_back (now, Clock::now());
+                last = now;
+                std::this_thread::sleep_for (std::chrono::microseconds (200));
+            }
+        });
+
+        std::map<std::uint64_t, Clock::time_point> requested;
+        std::vector<Clock::time_point> switches;
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        juce::MidiBuffer midi;
+        auto adopted = engine.adoptedGeneration();
+        auto samples = 0.0;
+        const auto start = Clock::now();
+        const auto interval = std::chrono::milliseconds (SpatialReverbProcessor::dragRequestIntervalMilliseconds);
+        auto settings = base;
+        for (auto step = 0; Clock::now() - start < std::chrono::seconds (6); ++step)
+        {
+            const auto tick = start + step * interval;
+            std::this_thread::sleep_until (tick);
+            const auto phase = 2.0 * std::numbers::pi * millisecondsBetween (start, Clock::now()) / 3000.0;
+            auto target = base.scene.source.positionM;
+            target.x += std::sin (phase);
+            settings.scene = spatial::applyDragConstraints (settings.scene, spatial::MovedObject::source, target);
+            auto drag = SpatialReverbProcessor::dragRequestSettings (settings);
+            if (! row.cap)
+                drag.irLengthSeconds = settings.irLengthSeconds;
+            manager.setSettings (drag, SimulationManager::RequestKind::drag);
+            requested[manager.latestRequestedGeneration()] = Clock::now();
+
+            // The audio that is due.
+            while (samples < row.sampleRateHz * std::chrono::duration<double> (Clock::now() - start).count())
+            {
+                buffer.clear();
+                processor->processBlock (buffer, midi);
+                samples += blockSize;
+                if (engine.adoptedGeneration() != adopted)
+                {
+                    adopted = engine.adoptedGeneration();
+                    switches.push_back (Clock::now());
+                }
+            }
+        }
+        watching = false;
+        watcher.join();
+
+        std::vector<double> latencies;
+        std::vector<double> intervals;
+        for (std::size_t i = 0; i < offers.size(); ++i)
+        {
+            if (const auto found = requested.find (offers[i].first); found != requested.end())
+                latencies.push_back (millisecondsBetween (found->second, offers[i].second));
+            if (i > 0)
+                intervals.push_back (millisecondsBetween (offers[i - 1].second, offers[i].second));
+        }
+        std::vector<double> switchIntervals;
+        for (std::size_t i = 1; i < switches.size(); ++i)
+            switchIntervals.push_back (millisecondsBetween (switches[i - 1], switches[i]));
+        std::cout << std::fixed << std::setprecision (1) << row.room << ' ' << row.sampleRateHz << ' ' << row.irSeconds << ' '
+                  << (row.cap ? "yes" : "no") << ' ' << requested.size() << ' ' << offers.size() << ' '
+                  << (offers.empty() ? -1.0 : millisecondsBetween (start, offers.front().second)) << ' ' << medianAndMaximum (intervals) << ' '
+                  << medianAndMaximum (latencies) << ' ' << switches.size() << ' ' << (switchIntervals.empty() ? -1.0 : medianOf (switchIntervals))
+                  << std::endl;
+
+        // The pointer goes up: the chosen quality again.
+        manager.setSettings (base);
+        REQUIRE (waitForOffer (manager));
+    }
+}
+
+// The room view (docs/performance.md 13): the paths the management thread
+// makes after each ray tracing (the image sources of the IR and the 50
+// strongest reflections' paths; the median of 20), for room 03 and the
+// concrete hall; then the time to paint the room view in each view, with the
+// default layers (the direct sound and the early reflections) and with the
+// sample rays too, at the room view's size in the editor at its default and
+// smallest sizes, and the whole editor: 20 paints into an image, one thread;
+// the first, then the median and the maximum of the other 19.
+TEST_CASE ("Room view paths and paint", "[report][roomview]")
+{
+    juce::ScopedJuceInitialiser_GUI juce;
+    std::cout << "room images reflections paths_ms\n";
+    for (const auto& [name, settings] : { std::pair { "room03", room03 (2.0) }, std::pair { "hall", concreteHall (10.0) } })
+    {
+        const auto rayTracing = spatial::plugin::makeRayTracingSettings (settings);
+        const spatial::RayTracer tracer (settings.scene, rayTracing);
+        std::vector<double> times;
+        std::size_t images = 0;
+        std::size_t reflections = 0;
+        for (int run = 0; run < 20; ++run)
+        {
+            const auto start = Clock::now();
+            const auto list = spatial::impulseResponseImageSources (settings.scene, tracer.settings());
+            const auto paths = spatial::plugin::makeDisplayPaths (settings, list, {}, tracer.settings().timeFrame, 1);
+            times.push_back (millisecondsBetween (start, Clock::now()));
+            images = list.size();
+            reflections = paths.reflections.size();
+        }
+        std::cout << std::fixed << std::setprecision (3) << name << ' ' << images << ' ' << reflections << ' ' << medianOf (times) << std::endl;
+    }
+
+    SpatialReverbProcessor processor;
+    const auto end = Clock::now() + std::chrono::seconds (120);
+    while (processor.simulation().latestPaths() == nullptr && Clock::now() < end)
+        std::this_thread::sleep_for (std::chrono::milliseconds (5));
+    REQUIRE (processor.simulation().latestPaths() != nullptr);
+
+    const auto paintTimes = [] (juce::Component& component) {
+        std::vector<double> times;
+        for (int run = 0; run < 20; ++run)
+        {
+            const auto start = Clock::now();
+            const auto image = component.createComponentSnapshot (component.getLocalBounds(), true, 1.0f);
+            times.push_back (millisecondsBetween (start, Clock::now()));
+            REQUIRE (image.isValid());
+        }
+        return times;
+    };
+    const auto print = [] (const std::string& name, const std::vector<double>& times) {
+        const std::vector<double> rest (times.begin() + 1, times.end());
+        std::cout << std::fixed << std::setprecision (2) << name << ' ' << times.front() << ' ' << medianOf (rest) << ' '
+                  << *std::max_element (rest.begin(), rest.end()) << std::endl;
+    };
+
+    using spatial::plugin::RoomView;
+    using Layer = spatial::plugin::RoomViewport::Layer;
+    const std::vector<std::pair<RoomView, const char*>> views { { RoomView::perspective, "perspective" }, { RoomView::top, "top" }, { RoomView::front, "front" },
+                                                                { RoomView::side, "side" } };
+    std::cout << "painted size view layers first_ms median_ms max_ms\n";
+    std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditorAndMakeActive());
+    auto& window = dynamic_cast<spatial::plugin::SpatialReverbEditor&> (*editor);
+    auto& room = window.room();
+    for (const auto& [width, height] : { std::pair { 1200, 760 }, std::pair { 960, 620 } })
+    {
+        window.setSize (width, height);
+        room.update();
+        const auto size = std::to_string (room.getWidth()) + 'x' + std::to_string (room.getHeight());
+        for (const auto& [view, name] : views)
+        {
+            room.setView (view);
+            room.setLayerVisible (Layer::rays, false);
+            print ("room_view " + size + ' ' + name + " direct+early", paintTimes (room));
+            room.setLayerVisible (Layer::rays, true);
+            print ("room_view " + size + ' ' + name + " all", paintTimes (room));
+        }
+        room.setView (RoomView::perspective);
+        room.setLayerVisible (Layer::rays, false);
+        print ("editor " + std::to_string (width) + 'x' + std::to_string (height) + " perspective direct+early", paintTimes (window));
     }
     processor.editorBeingDeleted (editor.get());
     editor.reset();

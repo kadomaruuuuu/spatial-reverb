@@ -930,3 +930,69 @@ TEST_CASE ("Late reverberation re-analysis report", "[report][late]")
         std::cout << " | mean energy " << std::showpos << 10.0 * std::log10 (mean / earlyEnergy) << std::noshowpos << "\n";
     }
 }
+
+// Not a benchmark: what recording the room view's sample rays costs the ray
+// tracing (docs/performance.md 13, Step 8): the first 32 rays up to their
+// 4th reflection, as the plug-in records them, against no recording. Room 03
+// of the listening IRs (2 s IR), Draft, Normal and High on a pool of 16
+// threads, Draft and Normal also on one thread; the median of 7 runs of
+// each, taken in turn.
+TEST_CASE ("Sample ray recording cost report", "[report][paths]")
+{
+    const auto custom = [] (const char* id) {
+        const auto* preset = spatial::findPresetMaterial (id);
+        return spatial::makeCustomMaterial (preset->name, preset->absorption, 0.3);
+    };
+    std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
+    materials.fill (custom ("wood"));
+    materials[spatial::faceIndex (spatial::Face::left)] = custom ("absorber_panel");
+    materials[spatial::faceIndex (spatial::Face::ceiling)] = custom ("absorber_panel");
+    const auto scene = spatial::applyPositionConstraints (
+        { spatial::RoomModel ({ 7.0, 6.0, 3.2 }, materials), { { 2.0, 2.0, 1.5 }, {} }, { { 5.0, 4.2, 1.5 }, {} }, spatial::Medium (20.0, 50.0) });
+    const auto median = [] (std::vector<double> values) {
+        std::sort (values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+
+    std::cout << std::fixed << std::setprecision (2) << "quality threads without_ms with_ms difference_ms difference_%\n";
+    const std::array qualities { std::pair { "draft", spatial::SimulationQuality::draft }, std::pair { "normal", spatial::SimulationQuality::normal },
+                                 std::pair { "high", spatial::SimulationQuality::high } };
+    for (const auto& [name, quality] : qualities)
+    {
+        const auto preset = spatial::qualityPreset (quality);
+        spatial::RayTracingSettings settings;
+        settings.rayCount = preset.rayCount;
+        settings.maxReflections = preset.maxReflections;
+        settings.timeFrame = spatial::wetTimeFrame (scene, 2.0);
+        auto recording = settings;
+        recording.sampleRayCount = 32;
+        recording.sampleReflectionCount = 4;
+        const spatial::RayTracer plain (scene, settings);
+        const spatial::RayTracer recorder (scene, recording);
+
+        for (const unsigned threads : { 1u, 16u })
+        {
+            // One thread only for the shorter two.
+            if (threads == 1 && quality == spatial::SimulationQuality::high)
+                continue;
+            std::vector<double> without;
+            std::vector<double> with;
+            for (int run = 0; run < 7; ++run)
+                for (const auto* tracer : { &plain, &recorder })
+                {
+                    const auto start = std::chrono::steady_clock::now();
+                    std::vector<spatial::RayTracingResult> results;
+                    if (threads == 1)
+                        results.push_back (spatial::traceRays (scene, tracer->settings()));
+                    else
+                        traceOnPool ({ tracer }, threads, &results);
+                    const auto milliseconds = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count();
+                    REQUIRE (results.front().samplePaths.size() == (tracer == &plain ? 0u : 32u));
+                    (tracer == &plain ? without : with).push_back (milliseconds);
+                }
+            const auto a = median (without);
+            const auto b = median (with);
+            std::cout << name << ' ' << threads << ' ' << a << ' ' << b << ' ' << b - a << ' ' << 100.0 * (b - a) / a << std::endl;
+        }
+    }
+}
