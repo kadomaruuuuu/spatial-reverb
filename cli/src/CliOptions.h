@@ -61,6 +61,9 @@ struct Options
     bool mono = false;
     OutputParts parts = OutputParts::wet;
     std::filesystem::path output;
+    // Not empty: the scene, the image sources and the analysis are also
+    // written to this file as JSON (reportJson).
+    std::filesystem::path reportJson;
     bool help = false;
     bool listMaterials = false;
     bool quiet = false;

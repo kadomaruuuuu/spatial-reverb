@@ -208,6 +208,10 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
         {
             options.output = std::filesystem::path (std::string (value));
         }
+        else if (name == "--report-json")
+        {
+            options.reportJson = std::filesystem::path (std::string (value));
+        }
         else if (parseDouble (value, number))
         {
             if (name == "--yaw")
@@ -295,6 +299,8 @@ Output
   --direct                 include the direct sound (default: early + late)
   --split                  three files: FILE-direct, FILE-early, FILE-late
   --quiet                  print nothing but errors
+  --report-json FILE       also write the scene, the image sources and the
+                           analysis as JSON (scripts/compare-pyroomacoustics.py)
 )";
 }
 
