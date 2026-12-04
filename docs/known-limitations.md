@@ -222,10 +222,10 @@ pyroomacoustics 0.10.1 と、同じ入力で比べた（validation.md。合否�
 - 空間プリセットは、直方体で音響的な特徴を近似したものであり、実在の施設の再現ではない。
 - ステレオ入力は左右を別々に畳み込む並列ステレオである。左の入力が右の出力へ回り込む True Stereo ではない。
 - ヘッドホン用の方式は、RIEC HRTF データベースのデータをビルドに埋め込む。データの利用条件により、そのビルドは他人に渡せない（requirements.md 6.6 節）。データと、データから作った表はリポジトリに入れず、構成のときに取得する（references.md 3 節）。
-- Windows と macOS は、いまはビルドもテストもしていない。CI を組織の自前のランナー（Linux）だけで動かす決定（requirements.md 6.7）による。検証の方法は Step 10 までに決める（development-plan.md のリスク 11）。実機の DAW での動作確認は、確認した範囲だけを報告する。
+- Windows と macOS は、GitHub のランナーで手で起動したときだけ確かめる（requirements.md 6.7 節、`.github/workflows/cross-platform.yml`）。Step 10 のコミット ac8eadd（2026-12-04）で、Windows（Windows Server 2025、MSVC 19.52、x64）と macOS（macOS 26、Apple Clang 21、arm64）の release のビルド、ctest（359 件。Linux だけのテスト 3 件は作らない: X サーバーを確かめる自己テスト 2 件と、`/proc` でスレッドを数えるテスト 1 件）、pluginval（strictness 10。エディタを開くテストを含む）が通った。人が画面を見たこと、実機の DAW での動作、Intel の Mac と ARM の Windows は確かめていない。確認した範囲だけを報告する。
 - CI では、ウィンドウを開くテストと pluginval の GUI のテストを Xvfb（ウィンドウマネージャーのない仮想の X サーバー）の上で実行する。ウィンドウマネージャーのある実際のデスクトップでの確認は、開発機の XWayland でだけ行っている。
 - JUCE は Linux では X11 だけを使う。Wayland のデスクトップでは XWayland が要る。
-- ウィンドウのテストが X サーバーに問い合わせて表示を確かめるのは Linux だけである。Windows と macOS では JUCE の判断（`isShowing()`）しか見ない（どちらの OS でも未実行）。
+- ウィンドウのテストが X サーバーに問い合わせて表示を確かめるのは Linux だけである。Windows と macOS では JUCE の判断（`isShowing()`）しか見ない（Step 10 で、GitHub のランナーの上で通った）。
 - テストのプログラムでは、JUCE の `juce_dsp` の 1 ファイルだけ、GCC の `stringop-overflow` の警告を止めている。Release でアサーションを有効にしたときに、JUCE のコードについて出る誤検出である（理由は `tests/CMakeLists.txt`）。
 - RealtimeSanitizer（`rtsan` の構成）が確かめるのは、テストから `spatial::test::runAsAudioThread` で呼んだコードだけである。DAW に読み込んだ VST3 の中の呼び出しは確かめていない。
 - IR の切り替えで古い残響が最後まで鳴るのは、更新が単発のときだけである。部屋をドラッグしているあいだのように更新が続くと、古い残響の尾は 100 ms で消える（同時に動かすコンボルバを 2 組に制限しているため）。
@@ -242,7 +242,7 @@ pyroomacoustics 0.10.1 と、同じ入力で比べた（validation.md。合否�
 - オフラインレンダリング時のホストの呼び出し順を、REAPER 以外のホストで確かめること（REAPER 7.82 は Step 6 で確かめた。threading-model.md 5 節）
 - `processBlock` の処理時間を、開発機以外の CPU と、実際の DAW の中で測ること（Step 6 では開発機の計測のプログラムの中だけ。performance.md 11 節）
 - 実際の DAW での動作（pluginval は Step 1 で、Linux の VST3 について strictness 10 まで通った）
-- Windows と macOS でのビルドと動作
+- Windows と macOS の実機と DAW での動作、画面の見え方（GitHub のランナーでは、Step 10 でビルド、ctest、pluginval の strictness 10 が通った。4 節）
 - Vorländer の本（R2）で読んでいない部分（11.3 節の大半、第 2 版）。Schröder の学位論文と、Vorländer の本の読んだ部分は、Step 4 で照合した（references.md 1.2、1.4 節）
 - ISO 9613-1 の 8 節（オクターブ帯域で中心周波数の値を使える範囲）の原文。Rindel（R19）の説明で読んだだけ。総和法（acoustic-model.md 2.2 節）の根拠は R19 だけ
 - 空気吸収を総和法に替えた高域の残響の尾が、聞いてどう変わるか（Step 5 で試聴したファイルはこの方法で作ったが、高域の尾だけの判断はもらっていない）
