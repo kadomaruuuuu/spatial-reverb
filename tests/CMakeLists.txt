@@ -31,7 +31,8 @@ catch_discover_tests(spatial_core_tests
 
 # Tests of the command line of spatial_cli (no JUCE either).
 add_executable(spatial_cli_tests
-    cli/CliOptionsTests.cpp)
+    cli/CliOptionsTests.cpp
+    cli/ReportJsonTests.cpp)
 target_link_libraries(spatial_cli_tests PRIVATE spatial_cli_options Catch2::Catch2WithMain)
 spatial_enable_strict_warnings(spatial_cli_tests)
 catch_discover_tests(spatial_cli_tests
@@ -132,18 +133,23 @@ if(SPATIAL_BUILD_PLUGIN)
     spatial_juce_warnings_as_errors(spatial_plugin_tests)
 
     # Measurements of the plug-in's audio processing (docs/performance.md 11).
-    # Not run by ctest: run it by hand in the release preset.
-    juce_add_console_app(spatial_plugin_bench
-        PRODUCT_NAME "Spatial Plugin Bench")
-    target_sources(spatial_plugin_bench PRIVATE bench/PluginBenchmarks.cpp)
-    target_include_directories(spatial_plugin_bench PRIVATE support)
-    target_link_libraries(spatial_plugin_bench PRIVATE spatial_plugin_code Catch2::Catch2WithMain)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        set_source_files_properties("${juce_SOURCE_DIR}/modules/juce_dsp/juce_dsp.cpp"
-            TARGET_DIRECTORY spatial_plugin_bench
-            PROPERTIES COMPILE_OPTIONS "-Wno-stringop-overflow")
+    # Not run by ctest: run it by hand in the release preset. Linux only: it
+    # reads the heap with glibc's mallinfo2, the threads from /proc and the
+    # CPU time with getrusage, and the measurements are made on the
+    # development machine.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        juce_add_console_app(spatial_plugin_bench
+            PRODUCT_NAME "Spatial Plugin Bench")
+        target_sources(spatial_plugin_bench PRIVATE bench/PluginBenchmarks.cpp)
+        target_include_directories(spatial_plugin_bench PRIVATE support)
+        target_link_libraries(spatial_plugin_bench PRIVATE spatial_plugin_code Catch2::Catch2WithMain)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set_source_files_properties("${juce_SOURCE_DIR}/modules/juce_dsp/juce_dsp.cpp"
+                TARGET_DIRECTORY spatial_plugin_bench
+                PROPERTIES COMPILE_OPTIONS "-Wno-stringop-overflow")
+        endif()
+        spatial_juce_warnings_as_errors(spatial_plugin_bench)
     endif()
-    spatial_juce_warnings_as_errors(spatial_plugin_bench)
 
     # The test tagged [gui] opens a window. Without DISPLAY it calls SKIP()
     # and ctest reports it as skipped (it fails instead when

@@ -57,7 +57,9 @@ public:
     }
 
 private:
+#if defined(__linux__)
     void* display = nullptr; // ::Display*, kept opaque so that Xlib's macros stay out of the tests
+#endif
     State currentState = State::notConfigured;
     std::string displayName;
 };
