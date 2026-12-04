@@ -18,7 +18,9 @@ namespace spatial
 //   forward: X[k] = sum_n x[n] exp(-j 2 pi k n / N)
 //   inverse: x[n] = (1 / N) sum_k X[k] exp(+j 2 pi k n / N)
 //
-// The twiddle factors are computed once, with std::cos and std::sin.
+// The twiddle factors are computed once, with std::cos and std::sin. Large
+// transforms run the butterflies in an order that stays in the cache; the
+// result is the same to the bit as the plain loop over the stages.
 class Fft
 {
 public:
