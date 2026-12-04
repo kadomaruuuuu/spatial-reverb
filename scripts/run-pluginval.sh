@@ -65,13 +65,15 @@ tool="$tool_dir/$tool_name"
 
 # True when FILE has the SHA-256 HASH. The hash is computed and compared here
 # rather than with --check: recent macOS has a BSD sha256sum that does not take
-# GNU's --status, so macOS uses shasum (Perl, always there).
+# GNU's --status, so macOS uses shasum (Perl, always there). The file is read
+# from standard input: GNU sha256sum puts a backslash before the hash when the
+# file name has one (a Windows path, as SPATIAL_DOWNLOAD_CACHE is in CI).
 has_sha256() {
     local hash=$1 file=$2 line
     if [[ "$(uname -s)" != Darwin ]] && command -v sha256sum > /dev/null 2>&1; then
-        line=$(sha256sum "$file") || return 1
+        line=$(sha256sum < "$file") || return 1
     else
-        line=$(shasum -a 256 "$file") || return 1
+        line=$(shasum -a 256 < "$file") || return 1
     fi
     [[ "${line%% *}" == "$hash" ]]
 }
@@ -151,9 +153,11 @@ if [[ $system == Windows ]] && command -v cygpath > /dev/null 2>&1; then
 fi
 
 echo "pluginval v$version ($system), strictness $strictness: $plugin" >&2
+# ${array[@]+"${array[@]}"}: the bash 3.2 of macOS stops at an empty array
+# under set -u.
 exec "$tool" \
     --strictness-level "$strictness" \
     --timeout-ms 120000 \
-    "${gui_args[@]}" \
-    "${extra_args[@]}" \
+    ${gui_args[@]+"${gui_args[@]}"} \
+    ${extra_args[@]+"${extra_args[@]}"} \
     --validate "$plugin"

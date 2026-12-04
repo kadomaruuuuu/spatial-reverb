@@ -308,7 +308,7 @@ Step 10 で足したテストは 6 件（`release` の ctest は 362 件）。�
 | `tests/plugin/DragRequestTests.cpp`（1 件を足し、1 件に確かめを足した） | ドラッグの要求の IR の上限が、48 kHz 以下とオーディオの設定がないときは 2 秒、88.2 kHz で 2 × 48000 / 88200 秒、96 kHz で 1 秒、192 kHz で 0.5 秒であること。上限より短い IR は変えないこと。96 kHz で準備したプロセッサのドラッグの要求が 1 秒で、空間エディタが比べる設定（`requestedSpaceSettings`）も同じこと。指を離すと設定の長さに戻ること |
 | `tests/cli/ReportJsonTests.cpp`（新規。2 件） | `--report-json` の引数の読み方。JSON の報告が、部屋の条件、IR に入るすべての鏡像音源、分析を持つこと（validation.md） |
 
-ほかに、Windows と macOS でテストを作るための直し（環境変数の読み方、`<malloc.h>` と `<sys/resource.h>` のない OS）を入れた。テストの中身は変えていない。
+ほかに、Windows と macOS でテストを作って動かすための直しを入れた。環境変数の読み方、`<malloc.h>` と `<sys/resource.h>` のない OS、テストの名前を ASCII だけにした 5 件（Windows の ctest が ASCII でない字を「?」に替えて渡すため。中身は同じ）、空間エディタの注記が 2 行目に折り返すことの確かめ方（各チャンネル ±30 の画素を探していたのを、パネルの色から注記の色へ半分以上寄った画素を探すようにした。Windows で失敗したため。字のない行は見分けられる）。
 
 ## 6. パフォーマンステスト
 
