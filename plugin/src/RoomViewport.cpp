@@ -140,7 +140,8 @@ RoomViewport::RoomViewport (SpatialReverbProcessor& owner) : processor (owner)
         button->onClick = [this, toggled = layer] { setLayerVisible (toggled, ! isLayerVisible (toggled)); };
         addAndMakeVisible (*button);
     }
-    updateButtons();
+    // What the processor kept (a reopened editor, a loaded state).
+    showState (processor.roomViewState());
     update();
 }
 
@@ -172,12 +173,14 @@ void RoomViewport::setView (RoomView view)
     currentView = view;
     hoveredFace.reset();
     updateButtons();
+    keepState();
     repaint();
 }
 
 void RoomViewport::setCamera (const ViewCamera& camera)
 {
     currentCamera = camera.limited();
+    keepState();
     repaint();
 }
 
@@ -185,7 +188,28 @@ void RoomViewport::setLayerVisible (Layer layer, bool visible)
 {
     layers[layerIndex (layer)] = visible;
     updateButtons();
+    keepState();
     repaint();
+}
+
+RoomViewState RoomViewport::state() const
+{
+    return { currentView, layers, currentCamera };
+}
+
+void RoomViewport::showState (const RoomViewState& state)
+{
+    currentView = state.view;
+    layers = state.layers;
+    currentCamera = state.camera.limited();
+    hoveredFace.reset();
+    updateButtons();
+    repaint();
+}
+
+void RoomViewport::keepState()
+{
+    processor.setRoomViewState (state());
 }
 
 bool RoomViewport::isLayerVisible (Layer layer) const noexcept

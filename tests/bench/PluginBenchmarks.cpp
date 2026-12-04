@@ -6,6 +6,8 @@
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][analysis]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][drag]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][roomview]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][presets]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][state]"
 
 #include "AnalysisPanel.h"
 #include "DisplayAnalysis.h"
@@ -13,6 +15,8 @@
 #include "EditorTheme.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "PresetManager.h"
+#include "SpaceState.h"
 
 #include <spatial/AcousticMaterial.h>
 #include <spatial/ImpulseResponseGenerator.h>
@@ -26,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -866,4 +871,123 @@ TEST_CASE ("Room view paths and paint", "[report][roomview]")
     }
     processor.editorBeingDeleted (editor.get());
     editor.reset();
+}
+
+// The spatial presets (Step 9, docs/performance.md 14): for each factory
+// preset and quality, the time from the request until the IR is offered
+// (48 kHz, the speaker playback, the other settings at their defaults), the
+// median of 3 requests (each turns the listener by 1 degree, so that the
+// ray tracing runs again).
+TEST_CASE ("Time until the IR of a spatial preset arrives", "[report][presets]")
+{
+    std::cout << "preset quality ir_s ray_tracing_ms ir_ms convolver_ms total_ms\n";
+    using Quality = spatial::SimulationQuality;
+    const std::vector<std::pair<Quality, const char*>> qualities { { Quality::draft, "draft" }, { Quality::normal, "normal" }, { Quality::high, "high" }, { Quality::ultra, "ultra" } };
+    for (const auto& preset : spatial::plugin::PresetManager::factoryPresets())
+    {
+        auto settings = spatial::plugin::applyPreset (spatial::plugin::defaultSimulationSettings(), preset);
+        auto processor = makeReadyProcessor (settings, 48000.0, 512);
+        REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+        for (const auto& [quality, name] : qualities)
+        {
+            settings.quality = quality;
+            std::vector<SimulationManager::Timings> runs;
+            for (int run = 0; run < 3; ++run)
+            {
+                settings.scene.listener.orientation.yawDegrees += 1.0;
+                processor->simulation().setSettings (settings);
+                REQUIRE (waitForOffer (processor->simulation()));
+                runs.push_back (processor->simulation().lastTimings());
+                juce::AudioBuffer<float> buffer (2, 512);
+                juce::MidiBuffer midi;
+                buffer.clear();
+                processor->processBlock (buffer, midi);
+            }
+            const auto median = [&] (double SimulationManager::Timings::*member) {
+                std::vector<double> values;
+                for (const auto& timings : runs)
+                    values.push_back (timings.*member * 1000.0);
+                std::sort (values.begin(), values.end());
+                return values[values.size() / 2];
+            };
+            std::cout << std::fixed << std::setprecision (1) << '"' << preset.name << "\" " << name << ' ' << preset.irLengthSeconds << ' '
+                      << median (&SimulationManager::Timings::rayTracingSeconds) << ' ' << median (&SimulationManager::Timings::impulseResponseSeconds) << ' '
+                      << median (&SimulationManager::Timings::convolverPreparationSeconds) << ' ' << median (&SimulationManager::Timings::totalSeconds) << std::endl;
+        }
+    }
+}
+
+// The state and the preset files (Step 9, docs/performance.md 14): their
+// size, and the time to save and to load them (the median of 200 calls on
+// the message thread).
+TEST_CASE ("State and preset sizes and times", "[report][state]")
+{
+    using spatial::plugin::PresetManager;
+    const auto median = [] (std::vector<double> values) {
+        std::sort (values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    const auto timeMicroseconds = [] (const std::function<void()>& work) {
+        const auto start = Clock::now();
+        work();
+        return std::chrono::duration<double, std::micro> (Clock::now() - start).count();
+    };
+
+    SpatialReverbProcessor processor;
+    juce::MemoryBlock state;
+    processor.getStateInformation (state);
+    std::cout << "state bytes, new instance: " << state.getSize() << "\n";
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), static_cast<int> (state.getSize()));
+    REQUIRE (xml != nullptr);
+    std::cout << "state XML characters, new instance: " << xml->toString().length() << "\n";
+
+    // Custom materials with long names on every face, a long preset name.
+    auto settings = processor.spaceSettings();
+    std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
+    for (std::size_t face = 0; face < spatial::faceCount; ++face)
+        materials[face] = spatial::makeCustomMaterial (std::string (60, 'm'), { 0.11, 0.22, 0.33, 0.44, 0.55, 0.66, 0.77 }, 0.123456789);
+    settings.scene.room = spatial::RoomModel (settings.scene.room.dimensions(), materials);
+    settings.customRayCount = 123456;
+    settings.customMaxReflections = 999;
+    processor.setSpaceSettingsNow (settings);
+    processor.presetSaved (juce::String::repeatedString ("n", 60));
+    processor.getStateInformation (state);
+    std::cout << "state bytes, custom materials and a 60-character preset name: " << state.getSize() << "\n";
+
+    std::vector<double> saves, loads;
+    SpatialReverbProcessor other;
+    for (int run = 0; run < 200; ++run)
+    {
+        juce::MemoryBlock data;
+        saves.push_back (timeMicroseconds ([&] { processor.getStateInformation (data); }));
+        loads.push_back (timeMicroseconds ([&] { other.setStateInformation (data.getData(), static_cast<int> (data.getSize())); }));
+    }
+    std::cout << std::fixed << std::setprecision (1) << "getStateInformation median us: " << median (saves) << "\n";
+    std::cout << "setStateInformation median us (message thread, the same space again): " << median (loads) << "\n";
+
+    const auto& presets = PresetManager::factoryPresets();
+    std::size_t largest = 0;
+    for (const auto& preset : presets)
+        largest = std::max (largest, static_cast<std::size_t> (spatial::plugin::writePresetJson (preset).getNumBytesAsUTF8()));
+    std::cout << "largest factory preset JSON bytes: " << largest << "\n";
+
+    std::vector<double> writes, reads;
+    for (int run = 0; run < 200; ++run)
+    {
+        juce::String text;
+        writes.push_back (timeMicroseconds ([&] { text = spatial::plugin::writePresetJson (presets[static_cast<std::size_t> (run) % presets.size()]); }));
+        reads.push_back (timeMicroseconds ([&] { const auto read = spatial::plugin::readPresetJson (text); REQUIRE (read.preset.has_value()); }));
+    }
+    std::cout << "preset JSON write median us: " << median (writes) << ", read median us: " << median (reads) << "\n";
+
+    // The user's folder with 100 presets: the list the menu reads.
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("spatial-preset-bench", "", false);
+    PresetManager manager (folder);
+    for (int index = 0; index < 100; ++index)
+        REQUIRE (manager.save (spatial::plugin::presetOf (settings, "Preset " + juce::String (index))).isEmpty());
+    std::vector<double> lists;
+    for (int run = 0; run < 20; ++run)
+        lists.push_back (timeMicroseconds ([&] { REQUIRE (manager.userPresets().size() == 100); }));
+    std::cout << "userPresets() with 100 files median ms: " << std::setprecision (2) << median (lists) / 1000.0 << "\n";
+    folder.deleteRecursively();
 }

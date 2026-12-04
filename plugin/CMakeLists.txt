@@ -15,14 +15,34 @@ target_sources(spatial_plugin_code INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ParameterStrip.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/PluginEditor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/PluginProcessor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/PluginState.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/PresetBar.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/PresetManager.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RayTracingPool.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RoomViewGeometry.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RoomViewport.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SimulationManager.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SimulationSettings.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SpacePanel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SpaceState.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/StatusDescription.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WetProcessor.cpp")
+
+# The factory space presets (docs/architecture.md 5.3), built into the
+# plug-in. PresetManager reads them in the order of their file names.
+juce_add_binary_data(spatial_factory_presets
+    HEADER_NAME FactoryPresetData.h
+    NAMESPACE FactoryPresetData
+    SOURCES
+        "${PROJECT_SOURCE_DIR}/presets/01-vocal-booth.json"
+        "${PROJECT_SOURCE_DIR}/presets/02-living-room.json"
+        "${PROJECT_SOURCE_DIR}/presets/03-studio-live-room.json"
+        "${PROJECT_SOURCE_DIR}/presets/04-classroom.json"
+        "${PROJECT_SOURCE_DIR}/presets/05-concrete-garage.json"
+        "${PROJECT_SOURCE_DIR}/presets/06-chamber-hall.json"
+        "${PROJECT_SOURCE_DIR}/presets/07-concert-hall.json"
+        "${PROJECT_SOURCE_DIR}/presets/08-stone-church.json"
+        "${PROJECT_SOURCE_DIR}/presets/09-gymnasium.json")
 
 # The editor's texts are UTF-8 in the sources (EditorTheme.h ui()).
 if(MSVC)
@@ -47,6 +67,7 @@ target_compile_definitions(spatial_plugin_code INTERFACE
 target_link_libraries(spatial_plugin_code INTERFACE
     spatial::core
     spatial::hrtf_data
+    spatial_factory_presets
     juce::juce_audio_utils
     juce::juce_dsp
     juce::juce_recommended_config_flags

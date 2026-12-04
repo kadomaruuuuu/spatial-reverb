@@ -60,8 +60,16 @@ juce::Colour colourOf (StatusKind kind)
 } // namespace
 
 HeaderBar::HeaderBar (SpatialReverbProcessor& processorIn)
-    : processor (processorIn)
+    : processor (processorIn),
+      presetBar (processorIn)
 {
+    presetBar.onPresetLoaded = [this] {
+        if (onSettingsChanged)
+            onSettingsChanged();
+        update();
+    };
+    addAndMakeVisible (presetBar);
+
     qualityLabel.setText (ui ("品質"), juce::dontSendNotification);
     playbackLabel.setText (ui ("再生"), juce::dontSendNotification);
     for (auto* label : { &qualityLabel, &playbackLabel })
@@ -143,6 +151,8 @@ void HeaderBar::update()
     if (quality.getSelectedId() != item)
         quality.setSelectedId (item, juce::dontSendNotification);
 
+    presetBar.update();
+
     const auto useHeadphones = settings.playback == PlaybackMode::headphones;
     if (headphones.getToggleState() != useHeadphones)
         headphones.setToggleState (useHeadphones, juce::dontSendNotification);
@@ -164,9 +174,12 @@ void HeaderBar::paint (juce::Graphics& g)
     g.setColour (theme::panelBorder);
     g.drawHorizontalLine (getHeight() - 1, 0.0f, static_cast<float> (getWidth()));
 
-    g.setColour (theme::primaryText);
-    g.setFont (uiFont (17.0f, juce::Font::bold));
-    g.drawText ("Spatial Reverb", getLocalBounds().reduced (14, 0).removeFromLeft (180), juce::Justification::centredLeft);
+    if (showName)
+    {
+        g.setColour (theme::primaryText);
+        g.setFont (uiFont (17.0f, juce::Font::bold));
+        g.drawText ("Spatial Reverb", getLocalBounds().reduced (14, 0).removeFromLeft (nameWidth), juce::Justification::centredLeft);
+    }
 
     // The state: a dot in the state's colour, the name, the details and,
     // while the ray tracing runs, its progress.
@@ -200,18 +213,31 @@ void HeaderBar::paint (juce::Graphics& g)
 
 void HeaderBar::resized()
 {
+    // At the smallest width (960) the product name gives way to the presets
+    // (docs/gui-design.md 11).
+    constexpr int labelWidth = 32;
+    constexpr int qualityWidth = 98;
+    constexpr int playbackButtonWidth = 80;
+    constexpr int controlsWidth = PresetBar::preferredWidth + 12 + labelWidth + 4 + qualityWidth + 12 + labelWidth + 4 + 2 * playbackButtonWidth + 14;
     auto area = getLocalBounds().reduced (10, 8);
-    area.removeFromLeft (170);
+    showName = area.getWidth() - controlsWidth - nameWidth >= widthOfStatusWithName;
+    if (showName)
+        area.removeFromLeft (nameWidth);
+    // A wide window gives the preset's name more room (the state keeps at
+    // least widthOfStatusWithName).
+    const auto extra = juce::jlimit (0, 64, area.getWidth() - controlsWidth - widthOfStatusWithName);
 
-    qualityLabel.setBounds (area.removeFromLeft (40));
-    area.removeFromLeft (6);
-    quality.setBounds (area.removeFromLeft (110));
+    presetBar.setBounds (area.removeFromLeft (PresetBar::preferredWidth + extra));
+    area.removeFromLeft (12);
+    qualityLabel.setBounds (area.removeFromLeft (labelWidth));
+    area.removeFromLeft (4);
+    quality.setBounds (area.removeFromLeft (qualityWidth));
+    area.removeFromLeft (12);
+    playbackLabel.setBounds (area.removeFromLeft (labelWidth));
+    area.removeFromLeft (4);
+    headphones.setBounds (area.removeFromLeft (playbackButtonWidth));
+    speakers.setBounds (area.removeFromLeft (playbackButtonWidth));
     area.removeFromLeft (14);
-    playbackLabel.setBounds (area.removeFromLeft (40));
-    area.removeFromLeft (6);
-    headphones.setBounds (area.removeFromLeft (92));
-    speakers.setBounds (area.removeFromLeft (92));
-    area.removeFromLeft (18);
     statusArea = area;
 }
 

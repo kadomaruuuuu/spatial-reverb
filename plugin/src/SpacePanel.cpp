@@ -22,11 +22,6 @@ constexpr int sidePadding = 10;
 constexpr int nameWidth = 92;
 constexpr int valueBoxWidth = 76;
 
-// The largest seed the panel offers (the seed is a 64-bit number; the
-// panel's slider works in doubles, which hold whole numbers exactly only up
-// to 2^53).
-constexpr double maxSeed = 2147483647.0;
-
 constexpr std::array<const char*, materialBandCount> bandNames { "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz" };
 
 std::array<AcousticMaterial, faceCount> materialsOf (const RoomModel& room)
@@ -267,7 +262,7 @@ SpacePanel::SpacePanel (SpatialReverbProcessor& processorIn)
         s.seed = static_cast<std::uint64_t> (std::llround (v));
     });
     seed->slider.setSliderStyle (juce::Slider::IncDecButtons);
-    seed->slider.setRange (0.0, maxSeed, 1.0);
+    seed->slider.setRange (0.0, static_cast<double> (maxSeed), 1.0);
     imageSourceOrder = &addRow (ui ("ISM の次数"), {}, "ism_order", 0, [] (SimulationSettings& s, double v) {
         s.imageSourceOrder = static_cast<int> (std::lround (v));
     });
@@ -409,7 +404,7 @@ void SpacePanel::refresh()
     maxReflections->setValueQuietly (counts.maxReflections);
     receiverRadius->setValueQuietly (settings.receiverRadiusM);
     energyThreshold->setValueQuietly (settings.energyThreshold > 0.0 ? std::log10 (settings.energyThreshold) : -12.0);
-    seed->setValueQuietly (static_cast<double> (std::min<std::uint64_t> (settings.seed, static_cast<std::uint64_t> (maxSeed))));
+    seed->setValueQuietly (static_cast<double> (std::min<std::uint64_t> (settings.seed, maxSeed)));
     imageSourceOrder->setValueQuietly (settings.imageSourceOrder);
     irLength->setValueQuietly (settings.irLengthSeconds);
     separation->setValueQuietly (settings.stereoSeparation);

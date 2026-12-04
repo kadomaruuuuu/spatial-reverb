@@ -35,6 +35,15 @@ struct SimulationSettings
     double stereoSeparation = defaultStereoSeparation;
 };
 
+// Limits of the detail panel that the core does not set
+// (docs/gui-design.md 6, known-limitations.md 2.7), also applied to a loaded
+// state: the largest seed (the seed is a 64-bit number; the panel's slider
+// works in doubles, which hold whole numbers exactly only up to 2^53), and
+// the energy threshold (its slider works on log10, from -12 to 0).
+inline constexpr std::uint64_t maxSeed = 2147483647;
+inline constexpr double minEnergyThreshold = 1e-12;
+inline constexpr double maxEnergyThreshold = 1.0;
+
 // The ray count and the reflection limit the settings trace with: the
 // custom values where set, else the quality preset's.
 [[nodiscard]] QualityPreset effectiveRayCounts (const SimulationSettings& settings) noexcept;
