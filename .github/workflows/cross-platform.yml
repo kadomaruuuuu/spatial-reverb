@@ -90,7 +90,7 @@ jobs:
         shell: cmd
         run: |
           call "%VCVARS%" > nul || exit /b 1
-          cmake --preset release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DSPATIAL_WARNINGS_AS_ERRORS=OFF
+          cmake --preset release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DSPATIAL_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         shell: cmd
