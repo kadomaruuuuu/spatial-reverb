@@ -277,3 +277,43 @@ TEST_CASE ("Sabine and Eyring follow their formulas", "[core][analysis]")
     for (const auto value : anechoic)
         CHECK (value == 0.0);
 }
+
+TEST_CASE ("The analysis stops part way when asked to, and gives the same values when not", "[core][analysis]")
+{
+    const auto lengthSeconds = 1.0;
+    std::vector<float> direct (10, 0.0f);
+    direct[0] = 1.0f;
+    const auto response = responseOf (direct, decayingNoise (0.8, lengthSeconds), lengthSeconds);
+    const auto whole = spatial::analyzeImpulseResponse (response);
+
+    // Never stopped: the same values as the analysis without a stop check.
+    auto points = 0;
+    const auto kept = spatial::analyzeImpulseResponse (response, IrChannel::mono, [&points] {
+        ++points;
+        return false;
+    });
+    REQUIRE (kept.has_value());
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+    {
+        CAPTURE (band);
+        CHECK (kept->decay.bands[band].t30Seconds == whole.decay.bands[band].t30Seconds);
+        CHECK (kept->decay.bands[band].edtSeconds == whole.decay.bands[band].edtSeconds);
+        CHECK (kept->decay.edcDb[band] == whole.decay.edcDb[band]);
+        CHECK (kept->directToReverberantBandsDb[band] == whole.directToReverberantBandsDb[band]);
+    }
+    CHECK (kept->c80Db == whole.c80Db);
+    CHECK (kept->thirdOctaveLevelsDb == whole.thirdOctaveLevelsDb);
+    // The decay: after the transforms (2), after each band pair (4) and
+    // each band (8); then 2 for the band energies and 1 before the spectrum.
+    CHECK (points == 17);
+
+    // Stopped at each of those points: nothing.
+    for (auto stopAt = 1; stopAt <= points; ++stopAt)
+    {
+        auto asked = 0;
+        const auto stopped = spatial::analyzeImpulseResponse (response, IrChannel::mono, [&] { return ++asked == stopAt; });
+        CAPTURE (stopAt);
+        CHECK_FALSE (stopped.has_value());
+        CHECK (asked == stopAt);
+    }
+}

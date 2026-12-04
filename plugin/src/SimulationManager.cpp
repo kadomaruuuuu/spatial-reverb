@@ -609,7 +609,22 @@ SimulationManager::AnalysisOutcome SimulationManager::analyse (const SimulationS
 
     try
     {
-        auto result = std::make_shared<const DisplayAnalysis> (makeDisplayAnalysis (response, settings, spec.numChannels, generation));
+        // Stops part way when a newer request comes, so that the request
+        // does not wait for the whole analysis (Step 10). The IR is then
+        // kept as unanalysed, like a skipped analysis.
+        const auto shouldStop = [&] {
+            if (options.analysisStopPointHook)
+                options.analysisStopPointHook();
+            heartbeat();
+            return isStale();
+        };
+        auto made = makeDisplayAnalysis (response, settings, spec.numChannels, generation, shouldStop);
+        if (! made)
+        {
+            analysesStopped.fetch_add (1);
+            return AnalysisOutcome::skipped;
+        }
+        auto result = std::make_shared<const DisplayAnalysis> (std::move (*made));
         heartbeat();
         {
             const std::scoped_lock lock (analysisMutex);

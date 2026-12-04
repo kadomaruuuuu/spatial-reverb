@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -91,6 +92,16 @@ struct DecayAnalysis
 // before it).
 [[nodiscard]] DecayAnalysis analyzeDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds);
 
+// Asked between the parts of an analysis (after the transforms and after
+// each band); when it returns true, the analysis stops there and returns
+// nothing (docs/threading-model.md 2, Step 10). An empty function never
+// stops it.
+using AnalysisStopCheck = std::function<bool()>;
+
+// analyzeDecay that can stop part way.
+[[nodiscard]] std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds,
+                                                         const AnalysisStopCheck& shouldStop);
+
 struct AcousticAnalysis
 {
     DecayAnalysis decay;
@@ -113,6 +124,11 @@ struct AcousticAnalysis
 
 // The analysis of one channel of the IR: direct + early + late.
 [[nodiscard]] AcousticAnalysis analyzeImpulseResponse (const ImpulseResponse& response, IrChannel channel = IrChannel::mono);
+
+// analyzeImpulseResponse that can stop part way: the same values when
+// shouldStop never returns true.
+[[nodiscard]] std::optional<AcousticAnalysis> analyzeImpulseResponse (const ImpulseResponse& response, IrChannel channel,
+                                                                      const AnalysisStopCheck& shouldStop);
 
 // The 1/3-octave energy spectrum of a waveform (AcousticAnalysis).
 void thirdOctaveSpectrum (std::span<const float> waveform, double sampleRateHz, std::vector<double>& frequenciesHz, std::vector<double>& levelsDb);

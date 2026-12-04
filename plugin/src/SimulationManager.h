@@ -140,6 +140,9 @@ public:
         // docs/threading-model.md 5). Tests that cause it on purpose turn it
         // off.
         bool assertOnDesignErrors = true;
+        // Tests: called on the management thread at every point where a
+        // display analysis may stop (makeDisplayAnalysis's shouldStop).
+        std::function<void()> analysisStopPointHook;
     };
 
     // Durations of the last request that produced a slot, in seconds (0 for
@@ -240,6 +243,9 @@ public:
     [[nodiscard]] std::uint64_t analysisCount() const noexcept { return analysesPublished.load(); }
     // Analyses that threw (for example out of memory). The IR still sounds.
     [[nodiscard]] int failedAnalysisCount() const noexcept { return analysesFailed.load(); }
+    // Display analyses stopped part way because a newer request came
+    // (docs/threading-model.md 2, Step 10).
+    [[nodiscard]] int stoppedAnalysisCount() const noexcept { return analysesStopped.load(); }
 
     // ---- The paths of the room view (the message thread) ----
 
@@ -353,6 +359,7 @@ private:
     std::atomic<std::uint64_t> offeredGenerationValue { 0 };
     std::atomic<std::uint64_t> analysesPublished { 0 };
     std::atomic<int> analysesFailed { 0 };
+    std::atomic<int> analysesStopped { 0 };
     std::atomic<std::int64_t> heartbeatNanoseconds { 0 };
     std::atomic<bool> cancelRayTracing { false };
     std::atomic<bool> shuttingDown { false };
