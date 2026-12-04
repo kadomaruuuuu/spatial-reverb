@@ -63,14 +63,17 @@ archive="$cache/$archive_name"
 tool_dir="$cache/pluginval-${version}-${system}"
 tool="$tool_dir/$tool_name"
 
-# True when FILE has the SHA-256 HASH (sha256sum, or shasum on macOS).
+# True when FILE has the SHA-256 HASH. The hash is computed and compared here
+# rather than with --check: recent macOS has a BSD sha256sum that does not take
+# GNU's --status, so macOS uses shasum (Perl, always there).
 has_sha256() {
-    local hash=$1 file=$2
-    if command -v sha256sum > /dev/null 2>&1; then
-        echo "$hash  $file" | sha256sum --check --status
+    local hash=$1 file=$2 line
+    if [[ "$(uname -s)" != Darwin ]] && command -v sha256sum > /dev/null 2>&1; then
+        line=$(sha256sum "$file") || return 1
     else
-        echo "$hash  $file" | shasum -a 256 --check --status
+        line=$(shasum -a 256 "$file") || return 1
     fi
+    [[ "${line%% *}" == "$hash" ]]
 }
 
 mkdir -p "$cache"
