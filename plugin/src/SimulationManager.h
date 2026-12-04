@@ -334,10 +334,12 @@ private:
     // requestMutex).
     std::optional<SimulationSettings> tracingSettings;
     RequestKind tracingKind = RequestKind::normal;
-    // True when the latest request is a drag request. Stored before
-    // latestRequested, so that a thread that sees the newer number also sees
-    // its kind.
+    std::uint64_t tracingGeneration = 0;
+    // True when the latest request is a drag request, and the generation of
+    // the latest ordinary request (0: none). Stored before latestRequested,
+    // so that a thread that sees the newer number also sees them.
     std::atomic<bool> latestIsDrag { false };
+    std::atomic<std::uint64_t> latestNormalRequested { 0 };
 
     std::atomic<std::uint64_t> latestRequested { 0 };
     std::atomic<std::uint64_t> minValid { 0 };

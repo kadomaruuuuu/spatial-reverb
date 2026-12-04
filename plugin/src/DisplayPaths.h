@@ -82,11 +82,22 @@ struct DisplayPaths
 // The energy that ranks the reflections (DrawnReflection::energy).
 [[nodiscard]] double imageEnergy (const ImageSource& image) noexcept;
 
-// True when the paths are for the scene the settings describe: the room, its
-// materials, the source and listener, the air, N_ism and the seed. The
-// quality and the IR length do not count: a drag request's paths match the
-// position they were made for. The room view draws paths that do not match
-// faintly (docs/gui-design.md 3).
-[[nodiscard]] bool pathsMatch (const DisplayPaths& paths, const SimulationSettings& settings) noexcept;
+// How paths compare with the settings the simulation is asked for now
+// (SpatialReverbProcessor::requestedSpaceSettings: during a drag, the drag
+// request's). The room view draws paths that are not current faintly, and
+// says which of the two they are (docs/gui-design.md 10.2).
+enum class PathsState
+{
+    // Made with these settings (the playback mode does not count: it moves
+    // no path).
+    current,
+    // Made for another scene: another room, material, position, orientation
+    // or air.
+    otherScene,
+    // The same scene, other conditions: the quality (the rays), the IR length
+    // (which reflections sound) or another computation detail.
+    otherConditions
+};
+[[nodiscard]] PathsState pathsState (const DisplayPaths& paths, const SimulationSettings& requested) noexcept;
 
 } // namespace spatial::plugin

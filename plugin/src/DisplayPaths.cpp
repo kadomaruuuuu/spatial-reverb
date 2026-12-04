@@ -68,17 +68,14 @@ DisplayPaths makeDisplayPaths (const SimulationSettings& settings, std::span<con
     return result;
 }
 
-bool pathsMatch (const DisplayPaths& paths, const SimulationSettings& settings) noexcept
+PathsState pathsState (const DisplayPaths& paths, const SimulationSettings& requested) noexcept
 {
-    // What a drag request changes (PluginProcessor::dragRequestSettings) and
-    // the playback mode do not move a path.
-    auto drawnFor = paths.settings;
-    drawnFor.quality = settings.quality;
-    drawnFor.customRayCount = settings.customRayCount;
-    drawnFor.customMaxReflections = settings.customMaxReflections;
-    drawnFor.irLengthSeconds = settings.irLengthSeconds;
-    drawnFor.playback = settings.playback;
-    return sameRayTracingInputs (drawnFor, settings);
+    if (! sameScene (paths.settings.scene, requested.scene))
+        return PathsState::otherScene;
+    // The paths come from the ray tracing (the rays) and the image sources
+    // within its time frame (the reflections): the same ray tracing inputs,
+    // the same paths.
+    return sameRayTracingInputs (paths.settings, requested) ? PathsState::current : PathsState::otherConditions;
 }
 
 } // namespace spatial::plugin

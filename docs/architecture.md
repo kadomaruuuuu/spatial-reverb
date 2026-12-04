@@ -149,8 +149,8 @@ Step 8 で作ったもの、変えたもの（`plugin/src/` と `core/`。gui-de
 |---|---|
 | `RoomViewport.{h,cpp}` | 空間エディタの部品。4 つの表示、経路の表示の切り替え、描画、ドラッグ、回転と拡大、面のクリックの材質メニュー、凡例 |
 | `RoomViewGeometry.{h,cpp}` | 4 つの表示の投影、逆投影、面の描く順、面の当たり判定、ドラッグの面との交点、グリッドの間隔、座標軸の向き（JUCE を使わない。テストで座標を照合する） |
-| `DisplayPaths.{h,cpp}` | 描画用の経路（直接音、初期反射の上位 50 本、レイの見本）を作る。経路と空間の設定が同じ位置のものかを比べる（`pathsMatch`）。管理スレッドで呼ぶ |
-| `SimulationManager.{h,cpp}`（変更） | 要求の種類（`RequestKind`）、ドラッグの要求どうしでは計算中のジョブを止めないこと、ドラッグの要求の IR は分析しないこと、経路の公開（`latestPaths`） |
+| `DisplayPaths.{h,cpp}` | 描画用の経路（直接音、初期反射の上位 50 本、レイの見本）を作る。経路が、いま計算を求めている設定のものか、変更前の空間のものか、別の計算条件のものかを決める（`pathsState`）。管理スレッドで呼ぶ |
+| `SimulationManager.{h,cpp}`（変更） | 要求の種類（`RequestKind`）、ドラッグの要求どうしでは計算中のジョブを止めないこと（あいだに普通の要求があれば止める）、ドラッグの要求の IR は分析しないこと、経路の公開（`latestPaths`） |
 | `PluginProcessor.{h,cpp}`（変更） | ドラッグの受け口（`beginSpaceDrag`、`dragSpaceSettings`、`endSpaceDrag`）、30 ms ごとのドラッグの要求、ドラッグの要求の設定（`dragRequestSettings`） |
 | `PluginEditor.{h,cpp}`（変更） | 中央に空間エディタを置き、空間設定パネルと材質メニューを結ぶ。下の行は版だけ |
 | `SpacePanel.h`（変更） | 材質の選択（`chooseMaterial`）を空間エディタから呼べるようにした |

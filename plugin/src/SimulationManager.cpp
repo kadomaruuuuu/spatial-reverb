@@ -192,14 +192,18 @@ void SimulationManager::submitLocked()
     // The running ray tracing is still useful when the new request traces
     // the same: a request that only changes the audio settings or the
     // playback mode keeps it (docs/architecture.md 5.1). A drag request lets
-    // a drag request finish (RequestKind, docs/threading-model.md 3).
-    const auto lettingDragFinish = currentKind == RequestKind::drag && tracingKind == RequestKind::drag;
+    // a drag request finish, unless an ordinary request came after that one
+    // (RequestKind, docs/threading-model.md 3).
+    const auto lettingDragFinish = currentKind == RequestKind::drag && tracingKind == RequestKind::drag
+                                && latestNormalRequested.load() < tracingGeneration;
     if (tracingSettings && ! lettingDragFinish && ! sameRayTracingInputs (*tracingSettings, *currentSettings))
         cancelRayTracing.store (true);
 
     pending = Request { generation, *currentSettings, currentSpec, Clock::now(), currentKind };
-    // Before the number (latestIsDrag).
+    // Before the number (latestIsDrag, latestNormalRequested).
     latestIsDrag.store (currentKind == RequestKind::drag);
+    if (currentKind == RequestKind::normal)
+        latestNormalRequested.store (generation);
     // After the request is in place, so that a waiter that sees the new
     // number also sees the request (noRequestInProgress).
     latestRequested.store (generation);
@@ -260,7 +264,7 @@ std::shared_ptr<const DisplayPaths> SimulationManager::publishPaths (const Reque
     catch (const std::exception&)
     {
         // The room view keeps the older paths and draws them faintly
-        // (pathsMatch); the sound does not depend on them.
+        // (pathsState); the sound does not depend on them.
         return nullptr;
     }
 }
@@ -335,6 +339,7 @@ void SimulationManager::run (std::stop_token stop)
             handled.store (request->generation);
             tracingSettings = request->settings;
             tracingKind = request->kind;
+            tracingGeneration = request->generation;
             cancelRayTracing.store (false);
         }
 
@@ -364,15 +369,17 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     // A newer request exists.
     const auto superseded = [&] { return stop.stop_requested() || request.generation != latestRequested.load(); };
     // This request's result is no longer wanted: a newer request exists,
-    // unless this is a drag request and the newest is one too (RequestKind).
-    // latestRequested is read before latestIsDrag (submitLocked stores them
-    // the other way round).
+    // unless this is a drag request and every request after it is a drag
+    // request too (RequestKind). An ordinary request in between (the pointer
+    // went up, another edit) ends it for good, even when a drag request
+    // follows (drag, ordinary, drag). latestRequested is read before
+    // latestNormalRequested (submitLocked stores them the other way round).
     const auto isStale = [&] {
         if (stop.stop_requested())
             return true;
         if (request.generation == latestRequested.load())
             return false;
-        return ! (request.kind == RequestKind::drag && latestIsDrag.load());
+        return ! (request.kind == RequestKind::drag && latestNormalRequested.load() < request.generation);
     };
     const auto analysed = request.kind == RequestKind::normal;
 

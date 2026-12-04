@@ -66,9 +66,13 @@ struct AudioSpec
 // sample rays (DisplayPaths.h), which changes no other result.
 [[nodiscard]] RayTracingSettings makeRayTracingSettings (const SimulationSettings& settings);
 
+// True when the two scenes are the same: the room, the materials'
+// coefficients, the positions, the orientation and the air.
+[[nodiscard]] bool sameScene (const SimulationScene& a, const SimulationScene& b) noexcept;
+
 // True when the two settings give the same ray tracing result: the same
-// scene (room, materials' coefficients, positions, orientation, air) and the
-// same ray tracing settings. The playback mode does not count.
+// scene (sameScene) and the same ray tracing settings. The playback mode does
+// not count.
 [[nodiscard]] bool sameRayTracingInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept;
 
 // True when the two settings give the same IR at the same audio settings.

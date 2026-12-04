@@ -81,11 +81,18 @@ public:
     // Where the room is drawn (below the buttons, above the legend).
     [[nodiscard]] juce::Rectangle<int> drawingArea() const noexcept { return drawing; }
 
-    // The paths drawn, and whether they are drawn faintly: they were made
-    // for another scene (a drag request still being computed, or an edit
-    // waiting for its request).
+    // The paths drawn, and whether they are drawn faintly: they were not
+    // made with the settings the space is computed with now
+    // (SpatialReverbProcessor::requestedSpaceSettings): another scene (a drag
+    // request still being computed, an edit waiting for its request) or
+    // other conditions (the drag's Draft paths after the pointer went up,
+    // until the chosen quality's arrive).
     [[nodiscard]] std::shared_ptr<const DisplayPaths> shownPaths() const noexcept { return paths; }
+    [[nodiscard]] PathsState pathsState() const;
     [[nodiscard]] bool pathsAreOld() const;
+    // The legend's note on faint paths: which of the two they are (empty
+    // when the paths are current).
+    [[nodiscard]] juce::String oldPathsNote() const;
 
     // A path as drawn: its screen points and colour.
     struct DrawnLine

@@ -40,6 +40,7 @@ using Catch::Approx;
 using spatial::plugin::AudioSpec;
 using spatial::plugin::ConvolutionEngine;
 using spatial::plugin::DisplayPaths;
+using spatial::plugin::PathsState;
 using spatial::plugin::RayTracingPool;
 using spatial::plugin::SimulationManager;
 using spatial::plugin::SimulationSettings;
@@ -223,7 +224,7 @@ TEST_CASE ("Display paths: the direct sound and the strongest early reflections 
     const auto speedOfSound = settings.scene.medium.speedOfSound();
 
     CHECK (paths.generation == 42);
-    CHECK (spatial::plugin::pathsMatch (paths, settings));
+    CHECK (spatial::plugin::pathsState (paths, settings) == PathsState::current);
 
     // The direct sound: the straight line, at t_wet of its own arrival.
     REQUIRE (paths.direct.has_value());
@@ -297,31 +298,65 @@ TEST_CASE ("Display paths: the direct sound and the strongest early reflections 
     }
 }
 
-TEST_CASE ("Display paths: the paths match the settings of their scene, whatever the quality and length", "[plugin][paths]")
+TEST_CASE ("Display paths: paths of another scene are told from paths of other conditions", "[plugin][paths]")
 {
+    const auto state = [] (const SimulationSettings& madeWith, const SimulationSettings& requested) {
+        const auto paths = spatial::plugin::makeDisplayPaths (madeWith, {}, {}, tracedTimeFrame (madeWith), 1);
+        return spatial::plugin::pathsState (paths, requested);
+    };
     const auto settings = quickSettings();
-    const auto paths = spatial::plugin::makeDisplayPaths (settings, {}, {}, tracedTimeFrame (settings), 1);
-    CHECK (spatial::plugin::pathsMatch (paths, settings));
+    CHECK (state (settings, settings) == PathsState::current);
 
-    // What a drag request changes.
+    // The playback mode moves no path.
     auto other = settings;
-    other.quality = spatial::SimulationQuality::ultra;
-    other.customRayCount = 50'000u;
-    other.irLengthSeconds = 8.0;
     other.playback = spatial::PlaybackMode::headphones;
-    CHECK (spatial::plugin::pathsMatch (paths, other));
-    CHECK (spatial::plugin::pathsMatch (paths, SpatialReverbProcessor::dragRequestSettings (other)));
+    CHECK (state (settings, other) == PathsState::current);
 
-    // What moves a path.
-    other = settings;
-    other.scene.source.positionM.x += 0.1;
-    CHECK_FALSE (spatial::plugin::pathsMatch (paths, other));
-    other = settings;
-    other.scene.listener.positionM.z += 0.1;
-    CHECK_FALSE (spatial::plugin::pathsMatch (paths, other));
-    other = settings;
-    other.scene.room.setMaterial (spatial::Face::floor, *spatial::findPresetMaterial ("carpet"));
-    CHECK_FALSE (spatial::plugin::pathsMatch (paths, other));
+    // The same scene, other conditions: the rays (the quality, custom
+    // counts), the reflections within the IR (its length), the details.
+    for (auto change = 0; change < 5; ++change)
+    {
+        CAPTURE (change);
+        other = settings;
+        if (change == 0)
+            other.quality = spatial::SimulationQuality::ultra;
+        else if (change == 1)
+            other.customRayCount = 50'000u;
+        else if (change == 2)
+            other.irLengthSeconds = 8.0;
+        else if (change == 3)
+            other.seed += 1;
+        else
+            other.imageSourceOrder = 2;
+        CHECK (state (settings, other) == PathsState::otherConditions);
+    }
+
+    // A drag's paths are current while it drags, and not once the pointer
+    // is up and the chosen conditions are requested.
+    auto chosen = settings;
+    chosen.quality = spatial::SimulationQuality::high;
+    chosen.irLengthSeconds = 6.0;
+    const auto drag = SpatialReverbProcessor::dragRequestSettings (chosen);
+    CHECK (state (drag, drag) == PathsState::current);
+    CHECK (state (drag, chosen) == PathsState::otherConditions);
+
+    // Another scene, whatever the conditions.
+    for (auto change = 0; change < 4; ++change)
+    {
+        CAPTURE (change);
+        other = settings;
+        if (change == 0)
+            other.scene.source.positionM.x += 0.1;
+        else if (change == 1)
+            other.scene.listener.positionM.z += 0.1;
+        else if (change == 2)
+            other.scene.room.setMaterial (spatial::Face::floor, *spatial::findPresetMaterial ("carpet"));
+        else
+            other.scene.listener.orientation.yawDegrees += 10.0;
+        CHECK (state (settings, other) == PathsState::otherScene);
+        other.irLengthSeconds = 8.0;
+        CHECK (state (settings, other) == PathsState::otherScene);
+    }
 }
 
 TEST_CASE ("Simulation manager: the paths come from the ray tracing, before the audio settings too", "[plugin][simulation][paths]")
@@ -334,7 +369,7 @@ TEST_CASE ("Simulation manager: the paths come from the ray tracing, before the 
     const auto paths = manager.latestPaths();
     REQUIRE (paths != nullptr);
     CHECK (paths->generation == manager.latestRequestedGeneration());
-    CHECK (spatial::plugin::pathsMatch (*paths, settings));
+    CHECK (spatial::plugin::pathsState (*paths, settings) == PathsState::current);
 
     // The sample rays are the rays the ray tracing followed: the same as
     // tracing the first group again with the same settings.
@@ -482,6 +517,55 @@ TEST_CASE ("Simulation manager: an ordinary request stops a drag request; a drag
     CHECK (rayTracings.load() == 2);
 }
 
+TEST_CASE ("Simulation manager: an ordinary request between two drag requests ends the first for good", "[plugin][simulation][drag]")
+{
+    // Drag request A makes its IR; the pointer goes up (an ordinary request)
+    // and a new drag starts (drag request B) before A is done. A must not
+    // reach the audio: its position (or playback mode) was replaced by the
+    // ordinary request.
+    std::atomic<bool> letGo { false };
+    std::atomic<int> impulseResponses { 0 };
+    std::atomic<int> rayTracings { 0 };
+    Setup setup ([&] (Stage stage, const SimulationManager::StageContext& context) {
+        // A waits in its IR stage until it must stop (or the test lets it
+        // go); later ray tracings take 50 ms, so that the ordinary request is
+        // still tracing when B comes.
+        const auto first = (stage == Stage::impulseResponse && impulseResponses.fetch_add (1) == 0);
+        const auto later = (stage == Stage::rayTracing && rayTracings.fetch_add (1) > 0);
+        const auto end = Clock::now() + (first ? spatial::test::generousLimit : 50ms);
+        while ((first || later) && ! letGo.load() && ! context.shouldStop() && Clock::now() < end)
+        {
+            context.heartbeat();
+            std::this_thread::sleep_for (2ms);
+        }
+        return true;
+    });
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    manager.setSettings (turned (1), RequestKind::drag);
+    REQUIRE (eventually ([&] { return manager.stage() == Stage::impulseResponse; }));
+
+    // Up somewhere else, then a new drag.
+    auto released = turned (2);
+    released.playback = spatial::PlaybackMode::headphones;
+    manager.setSettings (released);
+    manager.setSettings (turned (3), RequestKind::drag);
+    CHECK (manager.latestRequestIsDrag());
+    // Long enough for A to go on if it were still wanted.
+    std::this_thread::sleep_for (300ms);
+    letGo.store (true);
+
+    REQUIRE (eventually ([&] { return manager.stage() == Stage::idle && manager.completedGeneration() == manager.latestRequestedGeneration(); }));
+    // Only B's IR was built and offered.
+    CHECK (manager.builtSlotCount() == 1);
+    CHECK (manager.offeredGeneration() == manager.latestRequestedGeneration());
+    const auto offered = manager.offeredSettings();
+    REQUIRE (offered.has_value());
+    CHECK (spatial::plugin::sameImpulseResponseInputs (*offered, turned (3)));
+    setup.processBlock();
+    CHECK (setup.engine.adoptedGeneration() == manager.latestRequestedGeneration());
+}
+
 TEST_CASE ("Simulation manager: a drag request's IR is not analysed; a request for the same IR analyses it", "[plugin][simulation][drag][analysis]")
 {
     Setup setup;
@@ -529,7 +613,7 @@ TEST_CASE ("Simulation manager: a drag's paths follow it while the audio takes n
     const auto paths = manager.latestPaths();
     REQUIRE (paths != nullptr);
     CHECK (paths->generation == manager.latestRequestedGeneration());
-    CHECK (spatial::plugin::pathsMatch (*paths, turned (requests)));
+    CHECK (spatial::plugin::pathsState (*paths, turned (requests)) == PathsState::current);
 }
 
 TEST_CASE ("Processor: a drag request is Draft, at most 2 s long, without custom counts", "[plugin][drag]")

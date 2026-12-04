@@ -31,6 +31,7 @@
 using Catch::Approx;
 using spatial::Face;
 using spatial::Vec3;
+using spatial::plugin::PathsState;
 using spatial::plugin::RoomView;
 using spatial::plugin::RoomViewGeometry;
 using spatial::plugin::RoomViewport;
@@ -487,6 +488,8 @@ TEST_CASE ("Room view: paths of another position are drawn faintly until the new
     fixture.processor.editSpaceSettings (settings);
     view.update();
     CHECK (view.pathsAreOld());
+    CHECK (view.pathsState() == PathsState::otherScene);
+    CHECK (view.oldPathsNote() == juce::String::fromUTF8 ("薄い線は変更前の空間の経路（計算中）"));
     CHECK (view.layerLines (Layer::direct).front().colour.getFloatAlpha() < 0.5f);
 
     REQUIRE (runMessageLoopUntil ([&] {
@@ -494,7 +497,55 @@ TEST_CASE ("Room view: paths of another position are drawn faintly until the new
         return ! view.pathsAreOld();
     }, 120s));
     CHECK (view.layerLines (Layer::direct).front().colour.getFloatAlpha() > 0.99f);
+    CHECK (view.oldPathsNote().isEmpty());
     CHECK (samePoint (view.shownPaths()->direct->pointsM.front(), fixture.processor.spaceSettings().scene.source.positionM));
+}
+
+TEST_CASE ("Room view: a drag's Draft paths are drawn faintly once the pointer is up, until the chosen quality's arrive", "[plugin][roomview][editor][drag]")
+{
+    ViewFixture fixture;
+    auto& view = fixture.view;
+    auto& processor = fixture.processor;
+    // The chosen conditions: Normal and a 3 s IR (a drag computes Draft,
+    // 2 s).
+    auto chosen = processor.spaceSettings();
+    chosen.quality = spatial::SimulationQuality::normal;
+    chosen.irLengthSeconds = 3.0;
+    processor.setSpaceSettingsNow (chosen);
+    REQUIRE (runMessageLoopUntil ([&] {
+        view.update();
+        return view.pathsState() == PathsState::current;
+    }, 120s));
+
+    // Hold the source somewhere else until its drag paths arrive: they are
+    // current while it drags.
+    view.setView (RoomView::top);
+    const auto from = fixture.screenOf (processor.spaceSettings().scene.source.positionM);
+    view.mouseDown (mouseEvent (view, from, from));
+    view.mouseDrag (mouseEvent (view, from + juce::Point<float> (30.0f, 0.0f), from));
+    REQUIRE (processor.isDraggingSpace());
+    REQUIRE (runMessageLoopUntil ([&] {
+        view.update();
+        return view.pathsState() == PathsState::current;
+    }, 120s));
+    CHECK (view.shownPaths()->settings.quality == spatial::SimulationQuality::draft);
+    CHECK (view.layerLines (Layer::direct).front().colour.getFloatAlpha() > 0.99f);
+
+    // Up: the same position, but Normal and 3 s are computed now. The Draft
+    // paths (and their count of reflections within 2 s) are faint, and the
+    // legend says what they are.
+    view.mouseUp (mouseEvent (view, from + juce::Point<float> (30.0f, 0.0f), from, {}));
+    CHECK (view.pathsState() == PathsState::otherConditions);
+    CHECK (view.oldPathsNote() == juce::String::fromUTF8 ("薄い線は Draft、IR 2 秒で計算した経路（いまの条件で計算中）"));
+    CHECK (view.layerLines (Layer::direct).front().colour.getFloatAlpha() < 0.5f);
+
+    REQUIRE (runMessageLoopUntil ([&] {
+        view.update();
+        return view.pathsState() == PathsState::current;
+    }, 120s));
+    CHECK (view.shownPaths()->settings.quality == spatial::SimulationQuality::normal);
+    CHECK (same (view.shownPaths()->settings.irLengthSeconds, 3.0));
+    CHECK (view.layerLines (Layer::direct).front().colour.getFloatAlpha() > 0.99f);
 }
 
 TEST_CASE ("Room view: the buttons switch the view and the layers; the perspective view turns and zooms", "[plugin][roomview][editor]")

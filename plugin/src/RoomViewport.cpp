@@ -3,6 +3,7 @@
 #include "EditorTheme.h"
 #include "PluginProcessor.h"
 #include "SpacePanel.h"
+#include "StatusDescription.h"
 
 #include <spatial/AcousticMaterial.h>
 
@@ -140,13 +141,15 @@ RoomViewport::~RoomViewport()
 void RoomViewport::update()
 {
     auto latest = processor.simulation().latestPaths();
-    const auto& space = processor.spaceSettings();
-    // The room, its materials, the positions and the orientation.
-    const auto spaceChanged = ! drawnSpace || ! sameRayTracingInputs (*drawnSpace, space);
+    // The room, its materials, the positions and the orientation, and the
+    // conditions the paths are compared with (a drag's end changes only
+    // those).
+    auto requested = processor.requestedSpaceSettings();
+    const auto spaceChanged = ! drawnSpace || ! sameRayTracingInputs (*drawnSpace, requested);
     if (latest == paths && ! spaceChanged)
         return;
     paths = std::move (latest);
-    drawnSpace = space;
+    drawnSpace = std::move (requested);
     repaint();
 }
 
@@ -222,9 +225,37 @@ RoomViewGeometry RoomViewport::geometry() const
     return RoomViewGeometry (currentView, processor.spaceSettings().scene.room.dimensions(), toArea (drawing), currentCamera);
 }
 
+PathsState RoomViewport::pathsState() const
+{
+    return paths == nullptr ? PathsState::current : plugin::pathsState (*paths, processor.requestedSpaceSettings());
+}
+
 bool RoomViewport::pathsAreOld() const
 {
-    return paths != nullptr && ! pathsMatch (*paths, processor.spaceSettings());
+    return pathsState() != PathsState::current;
+}
+
+juce::String RoomViewport::oldPathsNote() const
+{
+    switch (pathsState())
+    {
+        case PathsState::otherScene:
+            return ui ("薄い線は変更前の空間の経路（計算中）");
+        case PathsState::otherConditions:
+        {
+            // The quality and the length the paths were computed with (2,
+            // 0.3, 1.25 s).
+            auto seconds = juce::String (paths->settings.irLengthSeconds, 2);
+            while (seconds.endsWithChar ('0'))
+                seconds = seconds.dropLastCharacters (1);
+            if (seconds.endsWithChar ('.'))
+                seconds = seconds.dropLastCharacters (1);
+            return ui ("薄い線は ") + qualityName (paths->settings) + ui ("、IR ") + seconds + ui (" 秒で計算した経路（いまの条件で計算中）");
+        }
+        case PathsState::current:
+            break;
+    }
+    return {};
 }
 
 float RoomViewport::pathAlpha() const
@@ -557,10 +588,10 @@ void RoomViewport::paintLegend (juce::Graphics& g) const
     }
 
     // While the lines are faint, what they mean; else how to use the view.
-    if (pathsAreOld())
+    if (const auto note = oldPathsNote(); note.isNotEmpty())
     {
         g.setColour (theme::warning);
-        g.drawText (ui ("薄い線は前の位置の経路（計算中）"), area.removeFromTop (legendLineHeight), juce::Justification::centredLeft, true);
+        g.drawText (note, area.removeFromTop (legendLineHeight), juce::Justification::centredLeft, true);
     }
     else
     {

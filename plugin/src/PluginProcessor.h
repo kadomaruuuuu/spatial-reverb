@@ -132,6 +132,10 @@ public:
     // chosen quality (no 250 ms delay), if the drag moved anything.
     void endSpaceDrag();
     [[nodiscard]] bool isDraggingSpace() const noexcept { return dragging; }
+    // The settings the space is computed with now, or once its edit is
+    // requested: during a drag the drag request's (dragRequestSettings),
+    // else the space settings. The room view compares its paths with them.
+    [[nodiscard]] SimulationSettings requestedSpaceSettings() const { return dragging ? dragRequestSettings (space) : space; }
 
 private:
     [[nodiscard]] WetParameters readParameters() const noexcept;
