@@ -8,6 +8,7 @@
 // and the wheel zooms. Mouse events are made and sent to the component
 // directly; nothing needs a window.
 
+#include "EditorTheme.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "RoomViewGeometry.h"
@@ -546,6 +547,106 @@ TEST_CASE ("Room view: a drag's Draft paths are drawn faintly once the pointer i
     CHECK (view.shownPaths()->settings.quality == spatial::SimulationQuality::normal);
     CHECK (same (view.shownPaths()->settings.irLengthSeconds, 3.0));
     CHECK (view.layerLines (Layer::direct).front().colour.getFloatAlpha() > 0.99f);
+}
+
+namespace
+{
+
+// The text as drawFittedText draws it in the area on at most `lines` lines:
+// whole (no ellipsis) and inside the area.
+void checkDrawnWhole (const juce::String& text, juce::Rectangle<int> textArea, int lines)
+{
+    CAPTURE (text, textArea.toString(), lines);
+    juce::GlyphArrangement glyphs;
+    glyphs.addFittedText (RoomViewport::legendFont(), text, static_cast<float> (textArea.getX()), static_cast<float> (textArea.getY()),
+                          static_cast<float> (textArea.getWidth()), static_cast<float> (textArea.getHeight()), juce::Justification::topLeft, lines, 1.0f);
+    juce::String drawn;
+    for (auto i = 0; i < glyphs.getNumGlyphs(); ++i)
+        if (! glyphs.getGlyph (i).isWhitespace())
+            drawn << juce::String::charToString (glyphs.getGlyph (i).getCharacter());
+    CHECK (drawn == text.removeCharacters (" "));
+    const auto bounds = glyphs.getBoundingBox (0, -1, false);
+    CHECK (bounds.getX() >= static_cast<float> (textArea.getX()) - 0.5f);
+    CHECK (bounds.getRight() <= static_cast<float> (textArea.getRight()) + 0.5f);
+    CHECK (bounds.getY() >= static_cast<float> (textArea.getY()) - 0.5f);
+    CHECK (bounds.getBottom() <= static_cast<float> (textArea.getBottom()) + 0.5f);
+}
+
+} // namespace
+
+TEST_CASE ("Room view: the hint and the notes on faint paths wrap and are drawn whole, at the smallest size too", "[plugin][roomview][editor]")
+{
+    ViewFixture fixture;
+    auto& view = fixture.view;
+    // The room view at the editor's minimum size (960 x 620) and at its
+    // default size (1200 x 760) (docs/performance.md 13.3).
+    const auto size = GENERATE (std::pair { 246, 380 }, std::pair { 416, 520 });
+    view.setSize (size.first, size.second);
+    CAPTURE (size.first);
+
+    const auto textArea = view.legendTextArea();
+    const auto lines = view.legendTextLines();
+    CHECK (lines >= 1);
+    CHECK (lines <= RoomViewport::maxLegendTextLines);
+    CHECK (view.getLocalBounds().contains (textArea));
+    CHECK (textArea.getY() > view.drawingArea().getBottom());
+    if (size.first < 300)
+        CHECK (lines >= 2);
+
+    // The hint, the note on another scene (shown while an edit waits), the
+    // note on other conditions (a drag's paths once the pointer is up), and
+    // the longest of those for every quality.
+    checkDrawnWhole (RoomViewport::hintText(), textArea, lines);
+    auto settings = fixture.processor.spaceSettings();
+    settings.scene = spatial::applyDragConstraints (settings.scene, spatial::MovedObject::source, settings.scene.source.positionM + Vec3 { 0.5, 0.0, 0.0 });
+    fixture.processor.editSpaceSettings (settings);
+    view.update();
+    REQUIRE (view.pathsState() == PathsState::otherScene);
+    checkDrawnWhole (view.oldPathsNote(), textArea, lines);
+    checkDrawnWhole (RoomViewport::otherConditionsNote (SpatialReverbProcessor::dragRequestSettings (settings)), textArea, lines);
+    for (const auto quality : { spatial::SimulationQuality::draft, spatial::SimulationQuality::normal, spatial::SimulationQuality::high,
+                                spatial::SimulationQuality::ultra })
+    {
+        settings.quality = quality;
+        settings.irLengthSeconds = 9.99;
+        settings.customRayCount.reset();
+        checkDrawnWhole (RoomViewport::otherConditionsNote (settings), textArea, lines);
+        settings.customRayCount = 100'000u;
+        checkDrawnWhole (RoomViewport::otherConditionsNote (settings), textArea, lines);
+    }
+
+    // As painted: a longer IR waits for its request, so the paths are of
+    // other conditions; the note wraps onto the next line where one is too
+    // narrow, and nothing is drawn below the legend's text area.
+    settings = fixture.processor.spaceSettings();
+    settings.scene = view.shownPaths()->settings.scene;
+    settings.irLengthSeconds = view.shownPaths()->settings.irLengthSeconds + 1.0;
+    fixture.processor.editSpaceSettings (settings);
+    view.update();
+    REQUIRE (view.pathsState() == PathsState::otherConditions);
+    const auto note = view.oldPathsNote();
+    const auto image = view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f);
+    // Whether the note's colour is in the rows of the text area.
+    const auto warningIn = [&] (int top, int bottom) {
+        const auto& warning = spatial::plugin::theme::warning;
+        for (auto y = std::max (0, top); y < std::min (bottom, image.getHeight()); ++y)
+            for (auto x = textArea.getX(); x < textArea.getRight(); ++x)
+            {
+                const auto pixel = image.getPixelAt (x, y);
+                if (std::abs (pixel.getRed() - warning.getRed()) < 30 && std::abs (pixel.getGreen() - warning.getGreen()) < 30
+                    && std::abs (pixel.getBlue() - warning.getBlue()) < 30)
+                    return true;
+            }
+        return false;
+    };
+    const auto lineHeight = textArea.getHeight() / lines;
+    const auto oneLine = juce::GlyphArrangement::getStringWidth (RoomViewport::legendFont(), note) <= static_cast<float> (textArea.getWidth());
+    CAPTURE (note, oneLine, lineHeight);
+    CHECK (warningIn (textArea.getY(), textArea.getY() + lineHeight));
+    CHECK (warningIn (textArea.getY() + lineHeight, textArea.getY() + 2 * lineHeight) == ! oneLine);
+    CHECK_FALSE (warningIn (textArea.getBottom() + 1, view.getHeight()));
+    if (size.first < 300)
+        CHECK_FALSE (oneLine);
 }
 
 TEST_CASE ("Room view: the buttons switch the view and the layers; the perspective view turns and zooms", "[plugin][roomview][editor]")

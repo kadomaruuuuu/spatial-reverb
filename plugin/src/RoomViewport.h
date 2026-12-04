@@ -93,6 +93,19 @@ public:
     // The legend's note on faint paths: which of the two they are (empty
     // when the paths are current).
     [[nodiscard]] juce::String oldPathsNote() const;
+    // The note for paths of other conditions, made with these settings.
+    [[nodiscard]] static juce::String otherConditionsNote (const SimulationSettings& madeWith);
+    // How to use the view (the legend's last item while the paths are
+    // current).
+    [[nodiscard]] static juce::String hintText();
+
+    // The legend's last item (the hint, or the note on faint paths): its
+    // area, its font and the lines it may wrap onto (enough for the longest
+    // hint or note at the view's width, up to maxLegendTextLines).
+    [[nodiscard]] juce::Rectangle<int> legendTextArea() const noexcept;
+    [[nodiscard]] static juce::Font legendFont();
+    [[nodiscard]] int legendTextLines() const noexcept { return textLines; }
+    static constexpr int maxLegendTextLines = 3;
 
     // A path as drawn: its screen points and colour.
     struct DrawnLine
@@ -177,9 +190,8 @@ private:
 
     juce::Rectangle<int> drawing;
     juce::Rectangle<int> legendArea;
-    // Lines of the hint at the bottom of the legend (2 when the view is
-    // narrow).
-    int hintLines = 1;
+    // Lines of the hint or note at the bottom of the legend.
+    int textLines = 1;
 
     // What was drawn last (update compares).
     std::shared_ptr<const DisplayPaths> paths;

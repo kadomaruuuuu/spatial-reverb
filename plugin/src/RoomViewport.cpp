@@ -26,10 +26,24 @@ constexpr int buttonGap = 4;
 constexpr int groupGap = 14;
 constexpr int legendLineHeight = 15;
 
-// How to use the view (the last line of the legend).
-juce::String hintText()
+// The note on faint paths of another scene.
+juce::String otherSceneNote()
 {
-    return ui ("ドラッグで音源・聴取者を移動（疑似 3D では Shift で高さ）。面をクリックで材質");
+    return ui ("薄い線は変更前の空間の経路（計算中）");
+}
+
+// True when drawFittedText draws the whole text in `lines` lines of the
+// width: nothing cut off with an ellipsis (glyphs are never squeezed: the
+// minimum horizontal scale is 1).
+bool fitsInLines (const juce::Font& font, const juce::String& text, float width, int lines)
+{
+    juce::GlyphArrangement glyphs;
+    glyphs.addFittedText (font, text, 0.0f, 0.0f, width, static_cast<float> (lines * legendLineHeight), juce::Justification::topLeft, lines, 1.0f);
+    juce::String drawn;
+    for (auto i = 0; i < glyphs.getNumGlyphs(); ++i)
+        if (! glyphs.getGlyph (i).isWhitespace())
+            drawn << juce::String::charToString (glyphs.getGlyph (i).getCharacter());
+    return drawn == text.removeCharacters (" ");
 }
 
 const juce::Colour edgeColour { 0xff6a7280 };
@@ -240,22 +254,40 @@ juce::String RoomViewport::oldPathsNote() const
     switch (pathsState())
     {
         case PathsState::otherScene:
-            return ui ("薄い線は変更前の空間の経路（計算中）");
+            return otherSceneNote();
         case PathsState::otherConditions:
-        {
-            // The quality and the length the paths were computed with (2,
-            // 0.3, 1.25 s).
-            auto seconds = juce::String (paths->settings.irLengthSeconds, 2);
-            while (seconds.endsWithChar ('0'))
-                seconds = seconds.dropLastCharacters (1);
-            if (seconds.endsWithChar ('.'))
-                seconds = seconds.dropLastCharacters (1);
-            return ui ("薄い線は ") + qualityName (paths->settings) + ui ("、IR ") + seconds + ui (" 秒で計算した経路（いまの条件で計算中）");
-        }
+            return otherConditionsNote (paths->settings);
         case PathsState::current:
             break;
     }
     return {};
+}
+
+juce::String RoomViewport::otherConditionsNote (const SimulationSettings& madeWith)
+{
+    // The quality and the length the paths were computed with (2, 0.3,
+    // 1.25 s).
+    auto seconds = juce::String (madeWith.irLengthSeconds, 2);
+    while (seconds.endsWithChar ('0'))
+        seconds = seconds.dropLastCharacters (1);
+    if (seconds.endsWithChar ('.'))
+        seconds = seconds.dropLastCharacters (1);
+    return ui ("薄い線は ") + qualityName (madeWith) + ui ("、IR ") + seconds + ui (" 秒で計算した経路（いまの条件で計算中）");
+}
+
+juce::String RoomViewport::hintText()
+{
+    return ui ("ドラッグで音源・聴取者を移動（疑似 3D では Shift で高さ）。面をクリックで材質");
+}
+
+juce::Font RoomViewport::legendFont()
+{
+    return juce::Font (uiFont (theme::smallFontHeight));
+}
+
+juce::Rectangle<int> RoomViewport::legendTextArea() const noexcept
+{
+    return legendArea.withTrimmedTop (2 * legendLineHeight);
 }
 
 float RoomViewport::pathAlpha() const
@@ -588,16 +620,10 @@ void RoomViewport::paintLegend (juce::Graphics& g) const
     }
 
     // While the lines are faint, what they mean; else how to use the view.
-    if (const auto note = oldPathsNote(); note.isNotEmpty())
-    {
-        g.setColour (theme::warning);
-        g.drawText (note, area.removeFromTop (legendLineHeight), juce::Justification::centredLeft, true);
-    }
-    else
-    {
-        g.setColour (theme::secondaryText);
-        g.drawFittedText (hintText(), area, juce::Justification::topLeft, hintLines, 1.0f);
-    }
+    // Both wrap onto the lines resized reserved for them.
+    const auto note = oldPathsNote();
+    g.setColour (note.isNotEmpty() ? theme::warning : theme::secondaryText);
+    g.drawFittedText (note.isNotEmpty() ? note : hintText(), area, juce::Justification::topLeft, textLines, 1.0f);
 }
 
 void RoomViewport::resized()
@@ -642,10 +668,33 @@ void RoomViewport::resized()
     }
     area.removeFromTop (6);
 
-    // The legend: the materials, the reflections, and the hint (on two lines
-    // when one is too narrow for it).
-    hintLines = juce::GlyphArrangement::getStringWidth (juce::Font (uiFont (theme::smallFontHeight)), hintText()) <= static_cast<float> (area.getWidth()) ? 1 : 2;
-    legendArea = area.removeFromBottom (legendLineHeight * (2 + hintLines));
+    // The legend: the materials, the reflections, and the hint or the note
+    // on faint paths, on as many lines (up to 3) as the longest of them needs
+    // at this width, so that the drawing does not move when a note shows.
+    // The longest notes: every quality name (and Custom), with the longest
+    // length as written (four characters, such as 9.99 s; the most is 10 s).
+    std::vector<juce::String> texts { hintText(), otherSceneNote() };
+    auto settings = processor.spaceSettings();
+    settings.irLengthSeconds = 9.99;
+    for (const auto quality : { SimulationQuality::draft, SimulationQuality::normal, SimulationQuality::high, SimulationQuality::ultra })
+    {
+        settings.quality = quality;
+        settings.customRayCount.reset();
+        settings.customMaxReflections.reset();
+        texts.push_back (otherConditionsNote (settings));
+        settings.customRayCount = 1u;
+        texts.push_back (otherConditionsNote (settings));
+    }
+    const auto textFont = legendFont();
+    const auto width = static_cast<float> (area.getWidth());
+    textLines = maxLegendTextLines;
+    for (auto lines = 1; lines < maxLegendTextLines; ++lines)
+        if (std::all_of (texts.begin(), texts.end(), [&] (const juce::String& text) { return fitsInLines (textFont, text, width, lines); }))
+        {
+            textLines = lines;
+            break;
+        }
+    legendArea = area.removeFromBottom (legendLineHeight * (2 + textLines));
     area.removeFromBottom (4);
     drawing = area;
 }
