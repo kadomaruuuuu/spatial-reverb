@@ -2,7 +2,7 @@
 
 生成した IR を入力音声にリアルタイムで畳み込む部分の設計。
 
-状態: Step 0 で承認された設計（2026-12-02）。JUCE のタグ `9.0.6` の `modules/juce_dsp/frequency/juce_Convolution.{h,cpp}` を読んだ結果に基づく（2026-12-02 取得。同日の master と内容が同じことを確認した）。Step 6 で実装し、3.4 節の「確認が必要な点」を動かして確かめた（2026-12-03）。実装で決めた値と、設計から変えた点を各節に書き足した（「Step 6 の実装」）。Step 8 で、3.4 節にドラッグ中の IR の長さを書き足した。
+状態: Step 0 で承認された設計（2026-12-02）。JUCE のタグ `9.0.6` の `modules/juce_dsp/frequency/juce_Convolution.{h,cpp}` を読んだ結果に基づく（2026-12-02 取得。同日の master と内容が同じことを確認した）。Step 6 で実装し、3.4 節の「確認が必要な点」を動かして確かめた（2026-12-03）。実装で決めた値と、設計から変えた点を各節に書き足した（「Step 6 の実装」）。Step 8 で、3.4 節にドラッグ中の IR の長さを書き足した。Step 9 で、Mix の既定値を見直さなかったことを書き足した。
 
 ## 1. 信号の流れ
 
@@ -181,7 +181,7 @@ Step 6 の実装（`plugin/src/PluginProcessor.cpp`。`juce::ParameterID` の版
 | Bypass | `bypass` | オン／オフ | オフ | 20 ms のクロスフェード |
 | Wet Solo | `wet_solo` | オン／オフ | オフ | 20 ms |
 
-- 既定値の Mix 30 % は、設計で決めていなかった値で、Step 6 で決めた。プリセット（Step 9）で見直してよい。
+- 既定値の Mix 30 % は、設計で決めていなかった値で、Step 6 で決めた。プリセット（Step 9）で見直してよいとしていたが、Step 9 では変えなかった（空間プリセットは DSP パラメータを含まない。development-plan.md 3.10 節）。
 - Low Cut と High Cut のつまみの中心は、範囲の両端の相乗平均（Low Cut で約 141 Hz、High Cut で約 4.5 kHz）。
 - Low Cut と High Cut は JUCE の `StateVariableTPTFilter`（2 次。ハイパスとローパス、Q = 1/√2）。既定値（20 Hz と 20 kHz）でも素通しではなく、フィルタは掛かっている（20 Hz と 20 kHz で −3 dB）。
 - Stereo Width は、ヘッドホン用とスピーカー用のどちらでも効く（所有者の決定。2026-12-03）。100 % 以外にすると、ヘッドホン用では HRTF の左右の手がかり（両耳間のレベル差と時間差）も変わる（known-limitations.md 2.6 節）。

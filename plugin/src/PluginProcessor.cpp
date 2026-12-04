@@ -71,6 +71,9 @@ SpatialReverbProcessor::SpatialReverbProcessor (SimulationManager::Options simul
     // Stage 1 of the offline wait (docs/threading-model.md 5): the ray
     // tracing starts before the sample rate is known.
     requestSpace();
+    // The default room is the factory preset "Studio Live Room".
+    presetBaseline = space;
+    updateSavedState();
 }
 
 void SpatialReverbProcessor::requestSpace()
@@ -81,6 +84,7 @@ void SpatialReverbProcessor::requestSpace()
     spaceEditWaiting.store (false);
     irLengthSeconds.store (space.irLengthSeconds);
     simulationManager.setSettings (space);
+    ++spaceRequests;
 }
 
 void SpatialReverbProcessor::requestWaitingEditForOfflineRender()
@@ -93,6 +97,7 @@ void SpatialReverbProcessor::requestWaitingEditForOfflineRender()
         irLengthSeconds.store (waitingEdit->irLengthSeconds);
         simulationManager.setSettings (*waitingEdit);
         waitingEdit.reset();
+        ++spaceRequests;
     }
     spaceEditWaiting.store (false);
 }
@@ -106,6 +111,7 @@ void SpatialReverbProcessor::requestDrag()
     // offline render).
     const std::scoped_lock lock (spaceRequestMutex);
     simulationManager.setSettings (dragRequestSettings (space), SimulationManager::RequestKind::drag);
+    ++spaceRequests;
 }
 
 SimulationSettings SpatialReverbProcessor::dragRequestSettings (const SimulationSettings& settings)
@@ -136,6 +142,7 @@ void SpatialReverbProcessor::dragSpaceSettings (const SimulationSettings& settin
         waitingEdit = space;
         spaceEditWaiting.store (true);
     }
+    updateSavedState();
     const auto now = std::chrono::steady_clock::now();
     lastSpaceEdit = now;
     dragRequestWaiting = true;
@@ -210,6 +217,7 @@ void SpatialReverbProcessor::editSpaceSettings (const SimulationSettings& settin
         waitingEdit = space;
         spaceEditWaiting.store (true);
     }
+    updateSavedState();
     // Restarted by every edit: one request after the last edit.
     lastSpaceEdit = std::chrono::steady_clock::now();
     requestTimer.startTimer (spaceRequestDelayMilliseconds);
@@ -220,6 +228,124 @@ void SpatialReverbProcessor::setSpaceSettingsNow (const SimulationSettings& sett
     space = settings;
     space.scene = applyPositionConstraints (space.scene);
     requestSpace();
+    updateSavedState();
+}
+
+// ---- The presets and the state ----
+
+bool SpatialReverbProcessor::isPresetModified() const
+{
+    return currentPresetName.isNotEmpty() && (! presetBaseline || ! samePresetContents (*presetBaseline, space));
+}
+
+void SpatialReverbProcessor::loadPreset (const SpacePreset& preset, const juce::String& userFileName)
+{
+    dragging = false;
+    dragRequestWaiting = false;
+    space = applyPreset (space, preset);
+    space.scene = applyPositionConstraints (space.scene);
+    currentPresetName = preset.name;
+    currentPresetFileName = userFileName;
+    presetBaseline = space;
+    requestSpace();
+    ++loads;
+    updateSavedState();
+}
+
+void SpatialReverbProcessor::presetSaved (const juce::String& name, const juce::String& userFileName)
+{
+    currentPresetName = name;
+    currentPresetFileName = userFileName;
+    presetBaseline = space;
+    updateSavedState();
+}
+
+void SpatialReverbProcessor::setRoomViewState (const RoomViewState& state)
+{
+    roomView = state;
+    updateSavedState();
+}
+
+void SpatialReverbProcessor::updateSavedState()
+{
+    const std::scoped_lock lock (savedMutex);
+    // A state loaded on another thread stays until the message thread takes
+    // it (it replaces the space then).
+    if (loadedStateWaiting)
+        return;
+    saved.settings = space;
+    saved.presetName = currentPresetName;
+    saved.presetFileName = currentPresetFileName;
+    saved.presetModified = isPresetModified();
+    saved.roomView = roomView;
+}
+
+SavedState SpatialReverbProcessor::savedState() const
+{
+    const std::scoped_lock lock (savedMutex);
+    return saved;
+}
+
+void SpatialReverbProcessor::loadSavedState (SavedState state)
+{
+    state.settings.scene = applyPositionConstraints (state.settings.scene);
+    {
+        // The lock order: spaceRequestMutex, then savedMutex.
+        const std::scoped_lock lock (spaceRequestMutex);
+        waitingEdit.reset();
+        spaceEditWaiting.store (false);
+        irLengthSeconds.store (state.settings.irLengthSeconds);
+        // At once: an offline render right after the load uses this space
+        // (docs/threading-model.md 5).
+        simulationManager.setSettings (state.settings);
+        ++spaceRequests;
+
+        const std::scoped_lock savedLock (savedMutex);
+        saved = std::move (state);
+        loadedStateWaiting = true;
+        requestsAtLoad = spaceRequests;
+    }
+    if (juce::MessageManager::existsAndIsCurrentThread())
+    {
+        loadedStateUpdater.cancelPendingUpdate();
+        takeLoadedState();
+    }
+    else
+    {
+        loadedStateUpdater.triggerAsyncUpdate();
+    }
+}
+
+void SpatialReverbProcessor::takeLoadedState()
+{
+    std::optional<SavedState> state;
+    auto askAgain = false;
+    {
+        const std::scoped_lock lock (spaceRequestMutex);
+        const std::scoped_lock savedLock (savedMutex);
+        if (! loadedStateWaiting)
+            return;
+        loadedStateWaiting = false;
+        state = saved;
+        // The message thread requested something (an edit's timer, a drag)
+        // after the load: the loaded space is asked for again. Otherwise the
+        // load's own request stands.
+        askAgain = spaceRequests != requestsAtLoad;
+    }
+    requestTimer.stopTimer();
+    dragging = false;
+    dragRequestWaiting = false;
+    space = state->settings;
+    currentPresetName = state->presetName;
+    currentPresetFileName = state->presetFileName;
+    presetBaseline.reset();
+    if (! state->presetModified)
+        presetBaseline = space;
+    roomView = state->roomView;
+    ++loads;
+    if (askAgain)
+        requestSpace();
+    updateSavedState();
 }
 
 void SpatialReverbProcessor::flushSpaceSettings()
@@ -429,9 +555,8 @@ void SpatialReverbProcessor::changeProgramName (int index, const juce::String& n
 
 void SpatialReverbProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    // The parameter values only. The state format with the space and its
-    // version is defined in Step 9 (docs/architecture.md section 5).
-    if (const auto xml = parameters.copyState().createXml())
+    // copyState and savedState take their own locks: any thread.
+    if (const auto xml = makeStateXml (parameters.copyState(), savedState()))
         copyXmlToBinary (*xml, destData);
 }
 
@@ -440,8 +565,14 @@ void SpatialReverbProcessor::setStateInformation (const void* data, int sizeInBy
     if (data == nullptr || sizeInBytes <= 0)
         return;
     const auto xml = getXmlFromBinary (data, sizeInBytes);
-    if (xml != nullptr && xml->hasTagName (parameters.state.getType()))
-        parameters.replaceState (juce::ValueTree::fromXml (*xml));
+    if (xml == nullptr)
+        return;
+    auto loaded = readStateXml (*xml, parameters.state.getType());
+    if (! loaded)
+        return;
+    if (loaded->parameters)
+        parameters.replaceState (*loaded->parameters);
+    loadSavedState (std::move (loaded->state));
 }
 
 } // namespace spatial::plugin

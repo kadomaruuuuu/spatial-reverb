@@ -29,7 +29,11 @@ SpatialReverbEditor::SpatialReverbEditor (SpatialReverbProcessor& owner)
 {
     setLookAndFeel (&lookAndFeel);
 
-    headerBar.onSettingsChanged = [this] { spacePanel.refresh(); };
+    headerBar.onSettingsChanged = [this] {
+        spacePanel.refresh();
+        refresh();
+    };
+    shownLoads = owner.loadCount();
     spacePanel.onHeightChanged = [this] { spacePanel.setSize (spacePanel.getWidth(), spacePanel.preferredHeight()); };
     addAndMakeVisible (headerBar);
 
@@ -80,6 +84,13 @@ void SpatialReverbEditor::timerCallback()
 
 void SpatialReverbEditor::refresh()
 {
+    // A state loaded by the host, or a preset: the panels show the new space.
+    if (reverb.loadCount() != shownLoads)
+    {
+        shownLoads = reverb.loadCount();
+        spacePanel.refresh();
+        roomView.showState (reverb.roomViewState());
+    }
     headerBar.update();
     roomView.update();
     analysisPanel.update();

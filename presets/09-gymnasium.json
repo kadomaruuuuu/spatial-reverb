@@ -1,0 +1,63 @@
+{
+  "format": "spatial-reverb-space-preset",
+  "version": 1,
+  "name": "Gymnasium",
+  "room": {
+    "widthM": 40.0,
+    "depthM": 30.0,
+    "heightM": 12.0
+  },
+  "materials": {
+    "left": {
+      "id": "custom",
+      "name": "Concrete",
+      "absorption": [0.01, 0.01, 0.015, 0.02, 0.02, 0.02, 0.02],
+      "scattering": 0.3
+    },
+    "right": {
+      "id": "custom",
+      "name": "Concrete",
+      "absorption": [0.01, 0.01, 0.015, 0.02, 0.02, 0.02, 0.02],
+      "scattering": 0.3
+    },
+    "front": {
+      "id": "custom",
+      "name": "Concrete",
+      "absorption": [0.01, 0.01, 0.015, 0.02, 0.02, 0.02, 0.02],
+      "scattering": 0.3
+    },
+    "back": {
+      "id": "custom",
+      "name": "Concrete",
+      "absorption": [0.01, 0.01, 0.015, 0.02, 0.02, 0.02, 0.02],
+      "scattering": 0.3
+    },
+    "floor": {
+      "id": "custom",
+      "name": "Wood",
+      "absorption": [0.15, 0.11, 0.1, 0.07, 0.06, 0.07, 0.07],
+      "scattering": 0.3
+    },
+    "ceiling": {
+      "id": "custom",
+      "name": "Absorber panel",
+      "absorption": [0.17, 0.55, 0.8, 0.9, 0.85, 0.8, 0.8],
+      "scattering": 0.3
+    }
+  },
+  "source": {
+    "positionM": [15.0, 10.0, 1.5],
+    "yawDegrees": 0.0,
+    "pitchDegrees": 0.0
+  },
+  "listener": {
+    "positionM": [26.0, 19.0, 1.5],
+    "yawDegrees": 129.28940686250039,
+    "pitchDegrees": 0.0
+  },
+  "air": {
+    "temperatureC": 20.0,
+    "humidityPercent": 50.0
+  },
+  "irLengthSeconds": 7.0
+}

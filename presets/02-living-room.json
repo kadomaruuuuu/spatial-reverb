@@ -1,0 +1,63 @@
+{
+  "format": "spatial-reverb-space-preset",
+  "version": 1,
+  "name": "Living Room",
+  "room": {
+    "widthM": 5.0,
+    "depthM": 4.0,
+    "heightM": 2.5
+  },
+  "materials": {
+    "left": {
+      "id": "curtain",
+      "name": "Curtain",
+      "absorption": [0.07, 0.31, 0.49, 0.75, 0.7, 0.6, 0.6],
+      "scattering": 0.1
+    },
+    "right": {
+      "id": "plasterboard",
+      "name": "Plasterboard",
+      "absorption": [0.29, 0.1, 0.05, 0.04, 0.07, 0.09, 0.09],
+      "scattering": 0.05
+    },
+    "front": {
+      "id": "glass",
+      "name": "Glass",
+      "absorption": [0.18, 0.06, 0.04, 0.03, 0.02, 0.02, 0.02],
+      "scattering": 0.05
+    },
+    "back": {
+      "id": "curtain",
+      "name": "Curtain",
+      "absorption": [0.07, 0.31, 0.49, 0.75, 0.7, 0.6, 0.6],
+      "scattering": 0.1
+    },
+    "floor": {
+      "id": "carpet",
+      "name": "Carpet",
+      "absorption": [0.02, 0.06, 0.14, 0.37, 0.6, 0.65, 0.65],
+      "scattering": 0.05
+    },
+    "ceiling": {
+      "id": "plasterboard",
+      "name": "Plasterboard",
+      "absorption": [0.29, 0.1, 0.05, 0.04, 0.07, 0.09, 0.09],
+      "scattering": 0.05
+    }
+  },
+  "source": {
+    "positionM": [1.5, 1.5, 1.2],
+    "yawDegrees": 0.0,
+    "pitchDegrees": 0.0
+  },
+  "listener": {
+    "positionM": [3.6, 2.8, 1.2],
+    "yawDegrees": 121.75948008481278,
+    "pitchDegrees": 0.0
+  },
+  "air": {
+    "temperatureC": 20.0,
+    "humidityPercent": 50.0
+  },
+  "irLengthSeconds": 1.2
+}

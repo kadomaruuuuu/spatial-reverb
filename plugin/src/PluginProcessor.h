@@ -1,6 +1,9 @@
 #pragma once
 
+#include "PluginState.h"
+#include "PresetManager.h"
 #include "SimulationManager.h"
+#include "SpaceState.h"
 #include "WetProcessor.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -30,9 +33,10 @@ inline constexpr const char* bypass = "bypass";
 inline constexpr const char* wetSolo = "wet_solo";
 } // namespace parameterIds
 
-// The reverb with the 11 DSP parameters (Step 6) and the space the editor
-// edits (Step 7). The space starts as room 03 of the listening set
-// (defaultSimulationSettings); it is not saved with the state until Step 9.
+// The reverb with the 11 DSP parameters (Step 6), the space the editor
+// edits (Step 7) and the presets and the state (Step 9). The space starts as
+// room 03 of the listening set (defaultSimulationSettings, the factory
+// preset "Studio Live Room").
 //
 // Supported bus layouts (docs/dsp-design.md section 2):
 //   mono in -> mono out, mono in -> stereo out, stereo in -> stereo out.
@@ -71,9 +75,8 @@ public:
     const juce::String getProgramName (int index) override;
     void changeProgramName (int index, const juce::String& newName) override;
 
-    // The parameter values only, as the XML of the parameter tree. The full
-    // state (the space, its format version) comes in Step 9
-    // (docs/architecture.md 5).
+    // The state (PluginState.h, docs/architecture.md 5.2). Both may be
+    // called on any thread. A loaded space is requested at once.
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
@@ -137,12 +140,50 @@ public:
     // else the space settings. The room view compares its paths with them.
     [[nodiscard]] SimulationSettings requestedSpaceSettings() const { return dragging ? dragRequestSettings (space) : space; }
 
+    // ---- The presets and the state (the message thread unless noted) ----
+
+    [[nodiscard]] PresetManager& presets() noexcept { return presetManager; }
+
+    // The last preset loaded (empty: none), and whether the space differs
+    // from it since (samePresetContents).
+    [[nodiscard]] const juce::String& presetName() const noexcept { return currentPresetName; }
+    // For a user preset, the name of its file in the user's folder; empty for
+    // a factory preset (or none). A user preset may have a factory preset's
+    // name, and two files may hold presets of the same name: the menu and
+    // ◀ ▶ tell them apart by the file.
+    [[nodiscard]] const juce::String& presetFileName() const noexcept { return currentPresetFileName; }
+    [[nodiscard]] bool isPresetModified() const;
+    // Replaces the preset's part of the space (applyPreset) and requests it
+    // at once. The quality, the playback mode and the details stay.
+    // `userFileName`: the user preset's file name (empty: a factory preset).
+    void loadPreset (const SpacePreset& preset, const juce::String& userFileName = {});
+    // The space was saved as a user preset of this name, in the file of this
+    // name: it is now the one loaded.
+    void presetSaved (const juce::String& name, const juce::String& userFileName);
+
+    [[nodiscard]] const RoomViewState& roomViewState() const noexcept { return roomView; }
+    void setRoomViewState (const RoomViewState& state);
+
+    // Counts the loads of a state or a preset; the editor then reads the
+    // space and the room view state again.
+    [[nodiscard]] std::uint64_t loadCount() const noexcept { return loads; }
+
+    // What getStateInformation saves besides the parameters (any thread).
+    [[nodiscard]] SavedState savedState() const;
+
 private:
     [[nodiscard]] WetParameters readParameters() const noexcept;
     void handleWaitResult (SimulationManager::WaitResult result) noexcept;
 
     // Requests `space` (the message thread).
     void requestSpace();
+    // Copies what getStateInformation saves (the message thread, after every
+    // change of the space, the preset or the room view).
+    void updateSavedState();
+    // A loaded state: requested at once, on the calling thread; the message
+    // thread then takes it (takeLoadedState).
+    void loadSavedState (SavedState state);
+    void takeLoadedState();
     // Requests `space` as a drag request (the message thread).
     void requestDrag();
     // Requests an edit that is still waiting, from the thread of an offline
@@ -207,7 +248,40 @@ private:
     bool dragging = false;
     bool dragRequestWaiting = false;
     std::chrono::steady_clock::time_point lastDragRequest {};
+    // Counts the requests of the space (under spaceRequestMutex): a loaded
+    // state is asked for again when the message thread requested something
+    // between its request and takeLoadedState.
+    std::uint64_t spaceRequests = 0;
     RequestTimer requestTimer { *this };
+
+    // The presets and the state (message thread).
+    PresetManager presetManager;
+    juce::String currentPresetName { defaultSpacePresetName };
+    juce::String currentPresetFileName;
+    // The space when the preset was loaded or saved; empty when the state
+    // said it was modified (it then stays modified until the next preset).
+    std::optional<SimulationSettings> presetBaseline;
+    RoomViewState roomView;
+    std::uint64_t loads = 0;
+
+    // What getStateInformation saves (any thread), and a loaded state that
+    // the message thread has not taken yet.
+    mutable std::mutex savedMutex;
+    SavedState saved = defaultSavedState();
+    bool loadedStateWaiting = false;
+    std::uint64_t requestsAtLoad = 0;
+
+    class LoadedStateUpdater final : public juce::AsyncUpdater
+    {
+    public:
+        explicit LoadedStateUpdater (SpatialReverbProcessor& ownerIn) : owner (ownerIn) {}
+        ~LoadedStateUpdater() override { cancelPendingUpdate(); }
+        void handleAsyncUpdate() override { owner.takeLoadedState(); }
+
+    private:
+        SpatialReverbProcessor& owner;
+    };
+    LoadedStateUpdater loadedStateUpdater { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpatialReverbProcessor)
 };

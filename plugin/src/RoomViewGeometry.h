@@ -68,6 +68,17 @@ struct ViewCamera
     [[nodiscard]] ViewCamera limited() const noexcept;
 };
 
+// What the room view shows, kept by the processor and saved in the
+// plug-in's state (the owner's decision in Step 9; not in the presets): the
+// view, the layers (direct sound, early reflections, sample rays) and the
+// camera.
+struct RoomViewState
+{
+    RoomView view = RoomView::perspective;
+    std::array<bool, 3> layers { true, true, false };
+    ViewCamera camera;
+};
+
 // A ray from the viewer through a point of the screen, in the room's
 // coordinates. The direction has length 1.
 struct ViewRay

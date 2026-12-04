@@ -54,7 +54,10 @@ catch_discover_tests(spatial_hrtf_tests
 # preset.
 add_executable(spatial_core_bench
     bench/CoreBenchmarks.cpp)
-target_link_libraries(spatial_core_bench PRIVATE spatial::hrtf_data Catch2::Catch2WithMain)
+# spatial_cli_options and SPATIAL_SOURCE_DIR: the spatial presets are built
+# from scripts/render-listening-irs.sh as the CLI builds them ("[presets]").
+target_link_libraries(spatial_core_bench PRIVATE spatial::hrtf_data spatial_cli_options Catch2::Catch2WithMain)
+target_compile_definitions(spatial_core_bench PRIVATE SPATIAL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 spatial_enable_strict_warnings(spatial_core_bench)
 
 # Sanitizer self-tests: programs that the sanitizer must stop with its
@@ -89,19 +92,26 @@ if(SPATIAL_BUILD_PLUGIN)
         plugin/JuceConvolutionTests.cpp
         plugin/PluginProcessorTests.cpp
         plugin/PluginEditorTests.cpp
+        plugin/PresetEditorTests.cpp
+        plugin/PresetTests.cpp
         plugin/ReverbProcessorTests.cpp
         plugin/RoomViewTests.cpp
         plugin/SimulationManagerTests.cpp
+        plugin/StateTests.cpp
         plugin/WetProcessorTests.cpp
         support/DisplayConnection.cpp)
     target_include_directories(spatial_plugin_tests PRIVATE support)
-    target_link_libraries(spatial_plugin_tests PRIVATE spatial_plugin_code Catch2::Catch2)
+    # spatial_cli_options: the factory presets are compared with the
+    # listening rooms as the CLI builds them (PresetTests.cpp).
+    target_link_libraries(spatial_plugin_tests PRIVATE spatial_plugin_code spatial_cli_options Catch2::Catch2)
     # JUCE_LOG_ASSERTIONS: jassert is active in every build type and reports
     # to the logger in TestMain.cpp, which fails the program.
     # JUCE_MODAL_LOOPS_PERMITTED: the window test runs JUCE's message loop.
+    # SPATIAL_SOURCE_DIR: the tests read scripts/render-listening-irs.sh.
     target_compile_definitions(spatial_plugin_tests PRIVATE
         JUCE_LOG_ASSERTIONS=1
-        JUCE_MODAL_LOOPS_PERMITTED=1)
+        JUCE_MODAL_LOOPS_PERMITTED=1
+        SPATIAL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         # With jassert active in release builds (JUCE_LOG_ASSERTIONS), GCC 16
         # at -O3 reports stringop-overflow inside JUCE's juce_dsp module:

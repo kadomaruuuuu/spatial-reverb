@@ -20,6 +20,8 @@
 #include <spatial/RoomModel.h>
 #include <spatial/SimulationScene.h>
 
+#include "CliOptions.h"
+
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -31,6 +33,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -39,7 +42,9 @@
 #include <optional>
 #include <mutex>
 #include <span>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -995,4 +1000,93 @@ TEST_CASE ("Sample ray recording cost report", "[report][paths]")
             std::cout << name << ' ' << threads << ' ' << a << ' ' << b << ' ' << b - a << ' ' << 100.0 * (b - a) / a << std::endl;
         }
     }
+}
+
+// The spatial presets (Step 9): the time of the ray tracing and the loss by
+// the truncation (as in "Ray tracing cost and truncation report") for each
+// quality preset on the nine factory presets. The rooms are built from the
+// render lines of scripts/render-listening-irs.sh by the CLI's own code;
+// the plug-in tests check that the factory presets are those rooms
+// (tests/plugin/PresetTests.cpp), with an IR of 2 s for room 03. The seed is
+// the plug-in's (0).
+TEST_CASE ("Ray tracing cost and truncation on the spatial presets", "[report][presets]")
+{
+    std::ifstream script (SPATIAL_SOURCE_DIR "/scripts/render-listening-irs.sh");
+    REQUIRE (script.good());
+    std::vector<std::string> lines;
+    std::string line;
+    std::string joined;
+    while (std::getline (script, line))
+    {
+        if (! line.empty() && line.back() == '\\')
+        {
+            joined += line.substr (0, line.size() - 1);
+            continue;
+        }
+        lines.push_back (joined + line);
+        joined.clear();
+    }
+
+    const std::array qualities { std::pair { "Draft ", spatial::SimulationQuality::draft }, std::pair { "Normal", spatial::SimulationQuality::normal },
+                                 std::pair { "High  ", spatial::SimulationQuality::high }, std::pair { "Ultra ", spatial::SimulationQuality::ultra } };
+    constexpr unsigned poolThreads = 16;
+    constexpr std::size_t band = 3;
+    auto rooms = 0;
+    std::cout << std::fixed;
+    for (const auto& text : lines)
+    {
+        if (! text.starts_with ("render 0"))
+            continue;
+        std::istringstream words (text);
+        std::string word;
+        std::string name;
+        words >> word >> name;
+        std::vector<std::string> arguments;
+        while (words >> word)
+            arguments.push_back (word);
+        arguments.emplace_back ("--output");
+        arguments.emplace_back ("unused.wav");
+        const std::vector<std::string_view> views (arguments.begin(), arguments.end());
+        auto parsed = spatial::cli::parseArguments (views);
+        REQUIRE (parsed.error.empty());
+        if (name == "03-studio-live-room")
+            parsed.options.lengthSeconds = 2.0;
+        const auto scene = spatial::cli::makeScene (parsed.options);
+        REQUIRE (scene.scene.has_value());
+        ++rooms;
+        std::cout << name << " (IR " << std::setprecision (1) << parsed.options.lengthSeconds << " s, band " << band << ", " << poolThreads << " threads)\n";
+
+        for (const auto& [label, quality] : qualities)
+        {
+            auto options = parsed.options;
+            options.quality = quality;
+            const auto settings = spatial::cli::makeRayTracingSettings (options, *scene.scene);
+            const auto run = [&] (const spatial::RayTracingSettings& s, double& seconds) {
+                const spatial::RayTracer tracer (*scene.scene, s);
+                std::vector<spatial::RayTracingResult> results;
+                seconds = traceOnPool ({ &tracer }, poolThreads, &results).front();
+                return std::move (results.front());
+            };
+            auto productSeconds = 0.0;
+            const auto product = run (settings, productSeconds);
+            auto unlimited = settings;
+            unlimited.maxReflections = spatial::RayTracingSettings::maxMaxReflections;
+            unlimited.energyThreshold = 0.0;
+            auto unlimitedSeconds = 0.0;
+            const auto reference = run (unlimited, unlimitedSeconds);
+
+            const auto& st = product.statistics;
+            const auto reflectionsPerRay = static_cast<double> (st.reflections) / static_cast<double> (st.rays);
+            const auto loss = 100.0 * (1.0 - bandTotal (product.histogram, band) / bandTotal (reference.histogram, band));
+            const auto [cutSeconds, cutLevel] = cutPoint (product.histogram, reference.histogram, band);
+            std::cout << "  " << label << " " << std::setw (7) << settings.rayCount << " rays, max " << std::setw (4) << settings.maxReflections << ": "
+                      << std::setprecision (3) << std::setw (7) << productSeconds << " s, " << std::setprecision (0) << std::setw (5) << reflectionsPerRay
+                      << " refl/ray | ended: path " << std::setprecision (3) << std::setw (6) << st.endedAtMaxPath[band] << " threshold " << std::setw (6)
+                      << st.endedBelowThreshold[band] << " max refl " << std::setw (6) << st.endedAtMaxReflections[band] << " | energy lost "
+                      << std::setprecision (2) << std::setw (6) << loss << " % | cut "
+                      << (cutSeconds < 0.0 ? std::string ("none") : std::to_string (cutSeconds).substr (0, 5) + " s at " + std::to_string (cutLevel).substr (0, 6) + " dB")
+                      << " | unlimited " << std::setprecision (3) << unlimitedSeconds << " s\n";
+        }
+    }
+    CHECK (rooms == 9);
 }

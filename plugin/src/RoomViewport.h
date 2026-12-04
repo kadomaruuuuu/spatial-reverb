@@ -76,6 +76,12 @@ public:
     void setLayerVisible (Layer layer, bool visible);
     [[nodiscard]] bool isLayerVisible (Layer layer) const noexcept;
 
+    // The view, the layers and the camera. Every change is kept by the
+    // processor (saved in the state, Step 9); showState shows a kept one
+    // (the editor calls it after a state was loaded).
+    [[nodiscard]] RoomViewState state() const;
+    void showState (const RoomViewState& state);
+
     // The geometry of the room as drawn now.
     [[nodiscard]] RoomViewGeometry geometry() const;
     // Where the room is drawn (below the buttons, above the legend).
@@ -175,6 +181,8 @@ private:
     [[nodiscard]] float pathAlpha() const;
 
     SpatialReverbProcessor& processor;
+
+    void keepState();
 
     RoomView currentView = RoomView::perspective;
     ViewCamera currentCamera;

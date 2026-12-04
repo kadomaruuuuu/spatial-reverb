@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。
 
 ## 1. リポジトリ構成
 
@@ -29,7 +29,7 @@ spatial-reverb/
 │   ├── support/            テストの補助（オーディオスレッド扱いの呼び出し、X サーバーへの問い合わせ）
 │   └── bench/              パフォーマンス計測
 ├── scripts/                補助スクリプト（pluginval の取得と実行、手元のソースの確認、試聴用の IR の書き出し）
-├── presets/                空間プリセット（JSON）
+├── presets/                出荷時の空間プリセット（JSON。9 個。プラグインに埋め込む。Step 9）
 ├── docs/
 └── .github/workflows/
 ```
@@ -161,7 +161,20 @@ Step 8 で作ったもの、変えたもの（`plugin/src/` と `core/`。gui-de
 
 空間エディタは、管理スレッドが公開した経路の 3D の点を写すだけで、音響計算の関数を呼ばない。ドラッグの位置は、core の `applyDragConstraints` で制約に収める。
 
-`PresetManager` はまだない（Step 9）。
+Step 9 で作ったもの、変えたもの（`plugin/src/` と `presets/`。5 節、gui-design.md 11 節、threading-model.md 2 節）:
+
+| ファイル | 内容 |
+|---|---|
+| `SpaceState.{h,cpp}` | 空間プリセット（`SpacePreset`）と空間の設定の JSON の読み書き。数値は読み戻すと同じ double になる書き方（`std::to_chars`）で書き、読むときは画面で選べる範囲に収める。プリセットの部分の置き換え（`applyPreset`）と比較（`samePresetContents`） |
+| `PluginState.{h,cpp}` | プラグインの状態の XML（5.2 節）。Step 8 までの形式（パラメータだけ）と、版の番号が新しい形式も読む |
+| `PresetManager.{h,cpp}` | 出荷時のプリセット（埋め込んだ JSON）、ユーザーのプリセット（フォルダの JSON）、保存、上書き、削除、書き出し、ファイルの読み込み、ファイル名の作り方 |
+| `PresetBar.{h,cpp}` | ヘッダのプリセットの操作（プリセットのボタンとメニュー、◀ ▶、保存、読込、「（変更あり）」） |
+| `presets/*.json` | 出荷時のプリセット 9 個（試聴用の部屋 01〜09。`juce_add_binary_data` でプラグインに埋め込む） |
+| `PluginProcessor.{h,cpp}`（変更） | 状態の保存と読み込み（どのスレッドからでも）、プリセットの読み込み（`loadPreset`）、最後に読んだプリセットの名前（ユーザーのプリセットならファイル名も）と「変更あり」、空間エディタの表示の状態、読み込みの回数（エディタが読み直す合図） |
+| `HeaderBar.{h,cpp}`（変更） | プリセットの操作を置く。最小の幅では製品名を出さない |
+| `RoomViewport.{h,cpp}`（変更） | 表示、経路の表示、カメラをプロセッサに渡し（`setRoomViewState`）、開き直したときと状態を読み込んだときに戻す |
+| `PluginEditor.{h,cpp}`（変更） | 状態かプリセットが読み込まれたら、空間設定パネルと空間エディタを読み直す |
+| `RoomViewGeometry.h`（変更） | 空間エディタの表示の状態（`RoomViewState`） |
 
 ## 4. 依存の向き
 
@@ -185,9 +198,11 @@ spatial_cli ──▶ spatial_hrtf_data ──▶ spatial_core
 | DSP パラメータ | Mix、ゲイン、Pre-Delay など 11 個 | `AudioProcessorValueTreeState`（ホストに公開、オートメーション対応） |
 | 空間の状態 | `SimulationScene`（寸法、材質、位置、向き、気温、湿度、品質、IR の長さ、乱数シード、ISM の次数など）と、再生の方式（ヘッドホン用かスピーカー用か。Step 5b で足した項目。保存は Step 9） | プラグインの状態の中の `ValueTree`。ホストのパラメータにはしない（requirements.md 6.3 で決定） |
 
-空間の状態はオートメーションの対象外である（2026-12-02 に決定）。DAW で部屋や位置の動きを記録して再生することはできない。
+空間の状態はオートメーションの対象外である（2026-12-02 に決定）。DAW で部屋や位置の動きを記録して再生することはできない。ホストのプログラム（`getNumPrograms`）も 1 つのままにする。VST3 ではプログラムを 2 つ以上にするとプログラムの切り替えがオートメーションできるパラメータになり、空間の状態をオートメーションしない決定（requirements.md 6.3）と合わないため（Step 9）。
 
 Step 6 の実装: 保存と復元はパラメータ（APVTS の XML）だけで、空間の状態は持たない（Step 9）。空間はコンストラクタで設定する固定の部屋 03 で、画面（Step 7）とプリセット（Step 9）ができるまで変えられない。
+
+Step 9 の実装: 空間の状態（`SimulationSettings` のすべての項目）を、最後に読んだプリセットの名前と「変更あり」、空間エディタの表示の状態と一緒に、プラグインの状態に保存する（5.2 節）。保持の方法は、`ValueTree` ではなく JSON の文字列にした（数値を読み戻して同じ double にするため。5.2 節）。
 
 再生の方式を切り替えても、レイトレーシングはやり直さない。プラグインは最後のレイトレーシングの結果（ヒストグラム）を持っておき、切り替えのときは IR だけを作り直す（Step 6。acoustic-model.md 5.3 節）。HRTF の準備（RIEC のデータで約 0.07 秒、48 kHz 以外ではさらに変換の時間。performance.md 10 節）は、サンプルレートが決まったときに 1 回だけ行う。
 
@@ -195,23 +210,54 @@ Step 6 の実装: 上のとおり、レイトレーシングの入力が同じ�
 
 ### 5.2 保存形式
 
-`getStateInformation` は次の構造を XML にして書く。
+`getStateInformation` は次の構造を XML にして書く（Step 9 で作った形。設計の段階では `Scene` の要素 1 つだった）。
 
 ```
 SpatialReverbState  version="1"
-├── Parameters      （APVTS の状態）
-└── Scene           （SimulationScene。カスタム材質の数値も含む）
+├── Parameters      （APVTS の状態。11 個の DSP パラメータ）
+├── Space           （空間の設定のすべてを JSON の文字列で。下の表）
+├── Preset          name="…" file="…" modified="0|1"（最後に読んだプリセットの名前、ユーザーのプリセットならそのファイル名、そのあと空間を変えたか）
+└── RoomView        view、direct、early、rays、azimuthDegrees、elevationDegrees、zoom（空間エディタの表示）
 ```
 
-- `version` は状態の形式の番号。読み込み時に古い番号なら変換する。知らない新しい番号なら、読める項目だけ読んで残りは既定値にする。
-- 材質は「プリセット材質の識別子」または「カスタム材質の数値一式」で保存する。プリセット材質の数値表を将来改訂しても、識別子で保存した状態は新しい表で鳴る。この挙動でよいかは Step 9 で決める（保存時の数値も併せて持つ案がある）。
-- パラメータ ID と材質の識別子は英小文字とアンダースコアの固定文字列で、公開後は変えない。
+`Space` の JSON（`"format": "spatial-reverb-space-settings"`、`"version": 1`）の項目:
+
+| 項目 | 内容 |
+|---|---|
+| `room` | `widthM`、`depthM`、`heightM` |
+| `materials` | `left`、`right`、`front`、`back`、`floor`、`ceiling` のそれぞれに `id`、`name`、`absorption`（7 帯域）、`scattering` |
+| `source`、`listener` | `positionM`（[x, y, z]）、`yawDegrees`、`pitchDegrees` |
+| `air` | `temperatureC`、`humidityPercent` |
+| `irLengthSeconds` | IR の長さ |
+| `quality` | `draft`、`normal`、`high`、`ultra` |
+| `customRayCount`、`customMaxReflections` | 詳細設定で変えたときだけ書く |
+| `receiverRadiusM`、`energyThreshold`、`seed`、`imageSourceOrder` | 計算の詳細 |
+| `playback` | `headphones` か `speakers` |
+| `stereoSeparation` | 分離度 k |
+
+- 項目名は、パラメータ ID や材質の識別子と同じく、公開後は変えない（CLAUDE.md）。
+- 数値は、読み戻すと同じ double になる最短の文字列（`std::to_chars`）で書く。整数になる値には `.0` を付ける（`juce::JSON` は小数点のない数を整数として読み、−0.0 の符号を落とすため）。`juce::JSON` の書き出しと `XmlElement` の数値の属性は桁を落とすので使わない。そのため、保存して読み戻した空間は同じ IR と同じ出力になる（テストで、出力がビット単位で同じことを確かめた）。
+- 読むときは、すべての値を画面で選べる範囲に収める（部屋 1〜100 m（高さ 1〜50 m）、係数 0〜1、気温 −20〜50 ℃、湿度 0〜100 %、方位 ±180°、仰角 ±90°、IR 0.1〜10 秒、レイ数 1〜2^24 本、最大反射回数 0〜65,536 回、受音球 0.1〜1.0 m、閾値 10^−12〜1、シード 0〜2,147,483,647、ISM の次数 0〜6、分離度 0〜1）。位置は、編集と同じく部屋の中に収める（acoustic-model.md 1.1 節）。ない項目、数でない項目、知らない名前（品質など）は、既定の部屋（Studio Live Room、Normal、スピーカー）の値にする。Custom のレイ数と最大反射回数は、書いてあるときだけ戻す。知らない項目は読み飛ばす。
+- `version` は状態の形式の番号。版の番号が新しい状態も、読める項目だけ読む。
+- Step 8 までの状態（`Parameters` の要素だけ）は、パラメータを戻し、空間を既定の部屋（出荷時のプリセット Studio Live Room）にする。Step 8 までのプラグインはいつもその部屋を鳴らしていたため。
+- `Space` が JSON として読めない状態は、パラメータだけを戻し、空間、プリセット、空間エディタの表示を既定にする。ほかのプラグインの状態や XML でないデータは何も変えない。
+- 材質は、識別子と数値の両方を保存する（Step 9 での所有者の決定）。読むときは、識別子がプリセット材質で、数値がいまの表と同じなら、そのプリセット材質にする（出典の情報も戻る）。数値が違えば（表を改訂したあとに開いた状態）、保存した数値のカスタム材質にし、名前を「Wood（保存時の値）」のようにする。これで、表を改訂しても保存した状態は保存したときと同じ音で鳴る。カスタム材質は名前と数値で戻す。
+- 状態の読み書きはどのスレッドからでもよい（threading-model.md 2 節）。読み込んだ空間はその場で要求するので、読み込みの直後のオフラインの書き出しも読み込んだ空間を使う。
 
 ### 5.3 プリセットファイル
 
 空間プリセットは `Scene` の部分だけを JSON で持つ（DSP パラメータは含めない）。出荷時のプリセットはバイナリに埋め込み、ユーザープリセットは OS ごとのユーザーデータの場所（Linux: `~/.config/SpatialReverb/presets/`）に置く。エクスポートとインポートは同じ JSON ファイルの読み書きである。
 
 JSON の読み書きは、core 側では手書きの小さな読み書き（項目が固定で少ないため）、plugin 側では `juce::JSON` を使う。core に JSON ライブラリを足すかどうかは Step 5（CLI）で項目数を見て決める。
+
+Step 9 の実装:
+
+- プリセットの JSON（`"format": "spatial-reverb-space-preset"`、`"version": 1`）は、`name` と、5.2 節の表の `room`、`materials`、`source`、`listener`、`air`、`irLengthSeconds` を持つ。状態の `Space` と同じ読み書きの関数（`SpaceState`）を使う。品質、再生の方式、分離度、計算の詳細（受音球、閾値、シード、ISM の次数、Custom のレイ数と最大反射回数）は持たない。プリセットを読み込むと、プリセットの部分だけを置き換え、ほかの項目はいまの値のままにする（Step 9 での所有者の決定）。
+- 読み書きは plugin の中だけで行う。書き出しは自前の小さな書き出し（数値を `std::to_chars` で書くため）、読み込みは `juce::JSON::parse`（数を `strtod` で読む）。core と CLI は JSON を読み書きしない。
+- 出荷時のプリセットは `presets/` の 9 個の JSON で、`juce_add_binary_data` でプラグインに埋め込む。中身は試聴用の部屋 01〜09（`scripts/render-listening-irs.sh`）の寸法、材質、散乱係数の上書き、位置、IR の長さで、CLI と同じ作り方で部屋を作るテストで照らし合わせる（03 だけは IR を 2 秒にした。プラグインの既定の部屋と同じにするため）。JSON は、テストの中の生成の手順（`spatial_plugin_tests "[generate-presets]"`。ctest では動かさない）で作った。
+- 散乱係数を上書きした部屋（03〜09）の面は、プリセット材質の名前のカスタム材質になる（画面では「カスタム（Wood）」）。
+- ユーザーのプリセットは 1 個 1 ファイル（`<名前>.json`）。ファイル名は、名前からファイル名に使えない文字（`"#@,;:<>*^|?\/` と制御文字）を除き、先頭の `.` と空白を除き、60 文字までにしたもの。何も残らなければ `preset.json`。フォルダは最初の保存のときに作る。同じファイル名のプリセットがあれば、上書きの前に確かめる。
+- インポートは、ファイルを読んでプリセットとして確かめ、ユーザーのプリセットに写してから読み込む。読めないファイルは理由を出し、何も変えない。1 MB を超えるファイルはプリセットとして扱わない。
 
 ## 6. 将来の拡張への配慮
 

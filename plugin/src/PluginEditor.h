@@ -60,6 +60,9 @@ private:
     RoomViewport roomView;
     AnalysisPanel analysisPanel;
     ParameterStrip strip;
+    // The processor's loadCount when the panels last showed its space and
+    // its room view state (a state or a preset loaded since: refresh).
+    std::uint64_t shownLoads = 0;
     juce::Rectangle<int> spaceArea;
     juce::Rectangle<int> roomArea;
 

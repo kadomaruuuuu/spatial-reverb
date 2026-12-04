@@ -1,0 +1,63 @@
+{
+  "format": "spatial-reverb-space-preset",
+  "version": 1,
+  "name": "Chamber Hall",
+  "room": {
+    "widthM": 20.0,
+    "depthM": 14.0,
+    "heightM": 8.0
+  },
+  "materials": {
+    "left": {
+      "id": "custom",
+      "name": "Wood",
+      "absorption": [0.15, 0.11, 0.1, 0.07, 0.06, 0.07, 0.07],
+      "scattering": 0.4
+    },
+    "right": {
+      "id": "custom",
+      "name": "Wood",
+      "absorption": [0.15, 0.11, 0.1, 0.07, 0.06, 0.07, 0.07],
+      "scattering": 0.4
+    },
+    "front": {
+      "id": "custom",
+      "name": "Wood",
+      "absorption": [0.15, 0.11, 0.1, 0.07, 0.06, 0.07, 0.07],
+      "scattering": 0.4
+    },
+    "back": {
+      "id": "custom",
+      "name": "Curtain",
+      "absorption": [0.07, 0.31, 0.49, 0.75, 0.7, 0.6, 0.6],
+      "scattering": 0.4
+    },
+    "floor": {
+      "id": "custom",
+      "name": "Carpet",
+      "absorption": [0.02, 0.06, 0.14, 0.37, 0.6, 0.65, 0.65],
+      "scattering": 0.4
+    },
+    "ceiling": {
+      "id": "custom",
+      "name": "Plasterboard",
+      "absorption": [0.29, 0.1, 0.05, 0.04, 0.07, 0.09, 0.09],
+      "scattering": 0.4
+    }
+  },
+  "source": {
+    "positionM": [10.0, 3.0, 1.5],
+    "yawDegrees": 0.0,
+    "pitchDegrees": 0.0
+  },
+  "listener": {
+    "positionM": [8.0, 10.0, 1.5],
+    "yawDegrees": -164.05460409907712,
+    "pitchDegrees": 0.0
+  },
+  "air": {
+    "temperatureC": 20.0,
+    "humidityPercent": 50.0
+  },
+  "irLengthSeconds": 3.0
+}
