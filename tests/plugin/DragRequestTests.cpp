@@ -336,7 +336,7 @@ TEST_CASE ("Display paths: paths of another scene are told from paths of other c
     auto chosen = settings;
     chosen.quality = spatial::SimulationQuality::high;
     chosen.irLengthSeconds = 6.0;
-    const auto drag = SpatialReverbProcessor::dragRequestSettings (chosen);
+    const auto drag = SpatialReverbProcessor::dragRequestSettings (chosen, 48000.0);
     CHECK (state (drag, drag) == PathsState::current);
     CHECK (state (drag, chosen) == PathsState::otherConditions);
 
@@ -616,7 +616,7 @@ TEST_CASE ("Simulation manager: a drag's paths follow it while the audio takes n
     CHECK (spatial::plugin::pathsState (*paths, turned (requests)) == PathsState::current);
 }
 
-TEST_CASE ("Processor: a drag request is Draft, at most 2 s long, without custom counts", "[plugin][drag]")
+TEST_CASE ("Processor: a drag request is Draft, at most 2 s long at 48 kHz, without custom counts", "[plugin][drag]")
 {
     auto settings = quickSettings();
     settings.quality = spatial::SimulationQuality::high;
@@ -624,7 +624,7 @@ TEST_CASE ("Processor: a drag request is Draft, at most 2 s long, without custom
     settings.customMaxReflections = 300;
     settings.irLengthSeconds = 10.0;
     settings.playback = spatial::PlaybackMode::headphones;
-    const auto drag = SpatialReverbProcessor::dragRequestSettings (settings);
+    const auto drag = SpatialReverbProcessor::dragRequestSettings (settings, 48000.0);
     CHECK (drag.quality == spatial::SimulationQuality::draft);
     CHECK_FALSE (drag.customRayCount.has_value());
     CHECK_FALSE (drag.customMaxReflections.has_value());
@@ -641,7 +641,20 @@ TEST_CASE ("Processor: a drag request is Draft, at most 2 s long, without custom
 
     // A shorter IR stays as it is.
     settings.irLengthSeconds = 1.25;
-    CHECK (same (SpatialReverbProcessor::dragRequestSettings (settings).irLengthSeconds, 1.25));
+    CHECK (same (SpatialReverbProcessor::dragRequestSettings (settings, 48000.0).irLengthSeconds, 1.25));
+
+    // Above 48 kHz, as many samples as 2 s at 48 kHz (Step 10); at and below
+    // 48 kHz, and before the sample rate is known, 2 s.
+    settings.irLengthSeconds = 10.0;
+    const auto limitAt = [&] (double rate) { return SpatialReverbProcessor::dragRequestSettings (settings, rate).irLengthSeconds; };
+    CHECK (same (limitAt (96000.0), 1.0));
+    CHECK (same (limitAt (192000.0), 0.5));
+    CHECK (same (limitAt (88200.0), 2.0 * 48000.0 / 88200.0));
+    CHECK (same (limitAt (48000.0), 2.0));
+    CHECK (same (limitAt (44100.0), 2.0));
+    CHECK (same (limitAt (0.0), 2.0));
+    settings.irLengthSeconds = 0.8;
+    CHECK (same (limitAt (96000.0), 0.8));
 }
 
 namespace
@@ -669,6 +682,35 @@ SimulationSettings movedSource (const SimulationSettings& settings, int step)
 }
 
 } // namespace
+
+TEST_CASE ("Processor: at 96 kHz a drag request's IR is at most 1 s", "[plugin][drag]")
+{
+    SpatialReverbProcessor processor;
+    auto& manager = processor.simulation();
+    auto start = processor.spaceSettings();
+    start.irLengthSeconds = 6.0;
+    processor.setSpaceSettingsNow (start);
+    processor.prepareToPlay (96000.0, 256);
+    REQUIRE (same (processor.simulationSampleRateHz(), 96000.0));
+    const auto before = manager.latestRequestedGeneration();
+
+    processor.beginSpaceDrag();
+    processor.dragSpaceSettings (movedSource (start, 5));
+    REQUIRE (manager.latestRequestedGeneration() > before);
+    CHECK (manager.latestRequestIsDrag());
+    const auto requested = manager.settings();
+    REQUIRE (requested.has_value());
+    CHECK (same (requested->irLengthSeconds, 1.0));
+    // The room view compares its paths with the same settings.
+    CHECK (same (processor.requestedSpaceSettings().irLengthSeconds, 1.0));
+
+    // The pointer goes up: the chosen length.
+    processor.endSpaceDrag();
+    CHECK (same (processor.requestedSpaceSettings().irLengthSeconds, 6.0));
+    REQUIRE (eventually ([&] { return manager.settings().has_value() && ! manager.latestRequestIsDrag(); }));
+    CHECK (same (manager.settings()->irLengthSeconds, 6.0));
+    processor.releaseResources();
+}
 
 TEST_CASE ("Processor: a drag requests its position every 30 ms at most, and the chosen quality when the pointer goes up", "[plugin][drag]")
 {

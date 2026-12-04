@@ -603,7 +603,7 @@ TEST_CASE ("Room view: the hint and the notes on faint paths wrap and are drawn 
     view.update();
     REQUIRE (view.pathsState() == PathsState::otherScene);
     checkDrawnWhole (view.oldPathsNote(), textArea, lines);
-    checkDrawnWhole (RoomViewport::otherConditionsNote (SpatialReverbProcessor::dragRequestSettings (settings)), textArea, lines);
+    checkDrawnWhole (RoomViewport::otherConditionsNote (SpatialReverbProcessor::dragRequestSettings (settings, 48000.0)), textArea, lines);
     for (const auto quality : { spatial::SimulationQuality::draft, spatial::SimulationQuality::normal, spatial::SimulationQuality::high,
                                 spatial::SimulationQuality::ultra })
     {
