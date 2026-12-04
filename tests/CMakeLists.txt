@@ -160,17 +160,20 @@ if(SPATIAL_BUILD_PLUGIN)
     set_tests_properties("plugin self-test: a JUCE assertion fails the test program" PROPERTIES
         PASS_REGULAR_EXPRESSION "JUCE assertions failed during the tests: 1")
 
-    add_test(NAME "plugin self-test: the window test fails when DISPLAY cannot be reached"
-        COMMAND spatial_plugin_tests "The editor can be shown in a window")
-    set_tests_properties("plugin self-test: the window test fails when DISPLAY cannot be reached" PROPERTIES
-        ENVIRONMENT "DISPLAY=:98765"
-        PASS_REGULAR_EXPRESSION "DISPLAY=:98765 is set, but the X server cannot be reached"
-        FAIL_REGULAR_EXPRESSION "All tests passed")
+    # The window test asks the X server only on Linux (DisplayConnection.cpp).
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME "plugin self-test: the window test fails when DISPLAY cannot be reached"
+            COMMAND spatial_plugin_tests "The editor can be shown in a window")
+        set_tests_properties("plugin self-test: the window test fails when DISPLAY cannot be reached" PROPERTIES
+            ENVIRONMENT "DISPLAY=:98765"
+            PASS_REGULAR_EXPRESSION "DISPLAY=:98765 is set, but the X server cannot be reached"
+            FAIL_REGULAR_EXPRESSION "All tests passed")
 
-    add_test(NAME "plugin self-test: without DISPLAY the window test fails when a display is required"
-        COMMAND spatial_plugin_tests "The editor can be shown in a window")
-    set_tests_properties("plugin self-test: without DISPLAY the window test fails when a display is required" PROPERTIES
-        ENVIRONMENT_MODIFICATION "DISPLAY=unset:;SPATIAL_REQUIRE_DISPLAY=set:1"
-        PASS_REGULAR_EXPRESSION "SPATIAL_REQUIRE_DISPLAY=1, but DISPLAY is not set"
-        FAIL_REGULAR_EXPRESSION "All tests passed|skipped")
+        add_test(NAME "plugin self-test: without DISPLAY the window test fails when a display is required"
+            COMMAND spatial_plugin_tests "The editor can be shown in a window")
+        set_tests_properties("plugin self-test: without DISPLAY the window test fails when a display is required" PROPERTIES
+            ENVIRONMENT_MODIFICATION "DISPLAY=unset:;SPATIAL_REQUIRE_DISPLAY=set:1"
+            PASS_REGULAR_EXPRESSION "SPATIAL_REQUIRE_DISPLAY=1, but DISPLAY is not set"
+            FAIL_REGULAR_EXPRESSION "All tests passed|skipped")
+    endif()
 endif()

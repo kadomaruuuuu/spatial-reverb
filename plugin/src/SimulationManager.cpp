@@ -114,7 +114,7 @@ SimulationManager::SimulationManager (ConvolutionEngine& engineIn, Options optio
       pool (options.pool != nullptr ? options.pool : RayTracingPool::shared())
 {
     heartbeat();
-    thread = std::jthread ([this] (std::stop_token stop) { run (stop); });
+    thread = std::thread ([this] { run(); });
 }
 
 SimulationManager::~SimulationManager()
@@ -127,7 +127,12 @@ void SimulationManager::shutdown()
     shuttingDown.store (true);
     if (thread.joinable())
     {
-        thread.request_stop();
+        threadStopRequested.store (true);
+        {
+            // Taking the lock once makes sure that a thread that has just
+            // checked the flag is already waiting when it is notified.
+            const std::scoped_lock lock (requestMutex);
+        }
         requestReady.notify_all();
         thread.join();
     }
@@ -316,16 +321,17 @@ bool SimulationManager::runHook (Stage stage, const std::function<bool()>& shoul
     return options.stageHook (stage, context);
 }
 
-void SimulationManager::run (std::stop_token stop)
+void SimulationManager::run()
 {
-    while (! stop.stop_requested())
+    while (! threadStopRequested.load())
     {
         std::optional<Request> request;
         {
             std::unique_lock lock (requestMutex);
             // Wakes every 50 ms when idle to destroy the slots the audio
             // thread has returned.
-            if (! requestReady.wait_for (lock, stop, std::chrono::milliseconds (50), [this] { return pending.has_value(); }))
+            const auto woken = requestReady.wait_for (lock, std::chrono::milliseconds (50), [this] { return pending.has_value() || threadStopRequested.load(); });
+            if (! woken || ! pending.has_value())
             {
                 lock.unlock();
                 destroyReturnedSlots();
@@ -345,7 +351,7 @@ void SimulationManager::run (std::stop_token stop)
 
         try
         {
-            process (*request, stop);
+            process (*request);
         }
         catch (const std::bad_alloc&)
         {
@@ -361,13 +367,13 @@ void SimulationManager::run (std::stop_token stop)
     }
 }
 
-void SimulationManager::process (const Request& request, std::stop_token stop)
+void SimulationManager::process (const Request& request)
 {
     heartbeat();
     destroyReturnedSlots();
 
     // A newer request exists.
-    const auto superseded = [&] { return stop.stop_requested() || request.generation != latestRequested.load(); };
+    const auto superseded = [&] { return threadStopRequested.load() || request.generation != latestRequested.load(); };
     // This request's result is no longer wanted: a newer request exists,
     // unless this is a drag request and every request after it is a drag
     // request too (RequestKind). An ordinary request in between (the pointer
@@ -375,7 +381,7 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     // follows (drag, ordinary, drag). latestRequested is read before
     // latestNormalRequested (submitLocked stores them the other way round).
     const auto isStale = [&] {
-        if (stop.stop_requested())
+        if (threadStopRequested.load())
             return true;
         if (request.generation == latestRequested.load())
             return false;
@@ -417,12 +423,12 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
         traced.reset();
         const auto start = Clock::now();
         setStage (Stage::rayTracing);
-        if (! runHook (Stage::rayTracing, [&] { return stop.stop_requested() || cancelRayTracing.load(); }))
+        if (! runHook (Stage::rayTracing, [&] { return threadStopRequested.load() || cancelRayTracing.load(); }))
         {
             fail (request, ErrorReason::stageFailed);
             return;
         }
-        const auto outcome = trace (request.settings, stop);
+        const auto outcome = trace (request.settings);
         if (outcome == TraceOutcome::cancelled)
         {
             finishIdle();
@@ -622,7 +628,7 @@ SimulationManager::AnalysisOutcome SimulationManager::analyse (const SimulationS
     }
 }
 
-SimulationManager::TraceOutcome SimulationManager::trace (const SimulationSettings& settings, std::stop_token stop)
+SimulationManager::TraceOutcome SimulationManager::trace (const SimulationSettings& settings)
 {
     tracedGroups.store (0);
     auto job = std::make_shared<TraceJob> (settings.scene, makeRayTracingSettings (settings));
@@ -645,7 +651,7 @@ SimulationManager::TraceOutcome SimulationManager::trace (const SimulationSettin
         tracedGroups.store (job->finishedGroups);
         if (job->finishedGroups == RayTracingSettings::groupCount)
             break;
-        if (stop.stop_requested() || cancelRayTracing.load())
+        if (threadStopRequested.load() || cancelRayTracing.load())
         {
             // The tasks stop within 256 rays and release the job.
             job->cancelled.store (true);

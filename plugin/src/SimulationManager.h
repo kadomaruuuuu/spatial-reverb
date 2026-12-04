@@ -23,7 +23,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <thread>
 #include <utility>
 
@@ -301,9 +300,9 @@ private:
     };
 
     void submitLocked();
-    void run (std::stop_token stop);
-    void process (const Request& request, std::stop_token stop);
-    TraceOutcome trace (const SimulationSettings& settings, std::stop_token stop);
+    void run();
+    void process (const Request& request);
+    TraceOutcome trace (const SimulationSettings& settings);
     bool runHook (Stage stage, const std::function<bool()>& shouldStop);
     void fail (const Request& request, ErrorReason reason);
     AnalysisOutcome analyse (const SimulationSettings& settings, std::uint64_t generation, const ImpulseResponse& response, const AudioSpec& spec,
@@ -382,8 +381,13 @@ private:
     double hrtfSampleRateHz = 0.0;
     std::shared_ptr<const BinauralHrtf> hrtf;
 
+    // Set by shutdown(): the manager thread finishes. A plain flag instead of
+    // std::jthread's stop_token, which Apple's libc++ before LLVM 20 offers
+    // only with -fexperimental-library.
+    std::atomic<bool> threadStopRequested { false };
+
     // Last: started when everything above exists.
-    std::jthread thread;
+    std::thread thread;
 };
 
 } // namespace spatial::plugin

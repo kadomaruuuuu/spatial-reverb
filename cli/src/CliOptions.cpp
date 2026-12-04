@@ -5,8 +5,11 @@
 #include <spatial/Medium.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <numbers>
 #include <sstream>
 
@@ -23,8 +26,25 @@ bool parseDouble (std::string_view text, double& value)
     const auto* last = text.data() + text.size();
     if (*first == '+')
         ++first;
+#if defined(__cpp_lib_to_chars)
     const auto [end, error] = std::from_chars (first, last, value);
     return error == std::errc {} && end == last && std::isfinite (value);
+#else
+    // Apple's libc++ before LLVM 20 has no std::from_chars for double. strtod
+    // reads the same decimal and exponent forms; the forms that from_chars
+    // refuses and strtod would take (leading space, a second sign after the
+    // '+', hexadecimal) are refused first. The program never changes the C
+    // locale, so the decimal point is '.'.
+    if (first == last || *first == '+' || std::isspace (static_cast<unsigned char> (*first)) != 0)
+        return false;
+    const std::string copy (first, last);
+    if (copy.find_first_of ("xX") != std::string::npos)
+        return false;
+    errno = 0;
+    char* end = nullptr;
+    value = std::strtod (copy.c_str(), &end);
+    return errno == 0 && end == copy.c_str() + copy.size() && std::isfinite (value);
+#endif
 }
 
 template <typename Integer>

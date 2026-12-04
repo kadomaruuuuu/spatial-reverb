@@ -1,0 +1,145 @@
+# Windows and macOS on GitHub-hosted runners, started by hand only.
+#
+# The owner decided (Step 10, 2026-12-04) to check Windows and macOS on the
+# runners GitHub provides, but only when someone asks for it: they use the
+# organisation's free minutes, and Windows uses them twice and macOS ten
+# times as fast as Linux. Start a run with "Run workflow" (workflow_dispatch,
+# once this file is on main) or by adding the label "windows-macos" to a
+# pull request (remove and add it again to run once more).
+#
+# Each job builds the release preset, runs ctest and pluginval at strictness
+# 10. The HRTF data set (RIEC subject 080) is downloaded from RIEC on the
+# runner on every run and built into the plug-in there. Nothing is uploaded
+# and nothing is cached: the builds contain the data, which must not be given
+# to others (docs/requirements.md 6.6). The tools that are downloaded (Ninja
+# and HDF5's h5dump on Windows, pluginval) are pinned by SHA-256; on macOS,
+# Ninja and h5dump come from Homebrew, and the HRTF datasets that h5dump
+# writes are checked against their SHA-256 at configure time anyway.
+#
+# Only the build and the automatic tests run here; no DAW is tried on these
+# systems (docs/known-limitations.md 4).
+
+name: Windows and macOS
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (release, MSVC)
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'windows-macos'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Ninja and h5dump
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/tools"
+          mkdir -p "$tools"
+          fetch() {
+              curl --fail --location --silent --show-error --retry 3 --output "$2" "$1"
+              echo "$3  $2" | sha256sum --check
+          }
+          fetch https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip \
+              "$tools/ninja-win.zip" 07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65
+          unzip -q "$tools/ninja-win.zip" -d "$tools/ninja"
+          # The release archive holds another zip with the binaries; h5dump.exe
+          # comes with the HDF5 and MSVC runtime DLLs it needs.
+          fetch https://github.com/HDFGroup/hdf5/releases/download/2.3.0/hdf5-2.3.0-win-vs2026_cl.zip \
+              "$tools/hdf5.zip" d1eb13787811283d7cbb268e10d79590c1d8be0425f5d7d2e98e38887e57f163
+          unzip -q "$tools/hdf5.zip" -d "$tools/hdf5-release"
+          echo "afc2e72eb0127081cb0ed56b986250980daf7c91f8437f6b1dccf07d770d5945  $tools/hdf5-release/hdf5/HDF5-2.3.0-win64.zip" | sha256sum --check
+          unzip -q "$tools/hdf5-release/hdf5/HDF5-2.3.0-win64.zip" -d "$tools/hdf5"
+          cygpath -w "$tools/ninja" >> "$GITHUB_PATH"
+          cygpath -w "$tools/hdf5/HDF5-2.3.0-win64/bin" >> "$GITHUB_PATH"
+          echo "SPATIAL_DOWNLOAD_CACHE=$(cygpath -w "$RUNNER_TEMP/downloads")" >> "$GITHUB_ENV"
+
+      - name: Find the MSVC build tools
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio with the C++ tools" }
+          "VCVARS=$vs\VC\Auxiliary\Build\vcvars64.bat" >> $env:GITHUB_ENV
+
+      - name: Show tool versions
+        shell: cmd
+        run: |
+          call "%VCVARS%" > nul || exit /b 1
+          cmake --version || exit /b 1
+          ninja --version || exit /b 1
+          cl 2>&1 | findstr /i "version"
+          h5dump --version || exit /b 1
+
+      - name: Configure
+        shell: cmd
+        run: |
+          call "%VCVARS%" > nul || exit /b 1
+          cmake --preset release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DSPATIAL_WARNINGS_AS_ERRORS=OFF
+
+      - name: Build
+        shell: cmd
+        run: |
+          call "%VCVARS%" > nul || exit /b 1
+          cmake --build --preset release -- -k 0
+
+      - name: Test
+        run: ctest --preset release --timeout 600
+
+      - name: pluginval (strictness 10)
+        run: scripts/run-pluginval.sh "build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3" 10
+
+  macos:
+    name: macOS (release, Apple Clang)
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'windows-macos'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Ninja and h5dump
+        run: |
+          brew install ninja hdf5
+          echo "SPATIAL_DOWNLOAD_CACHE=$RUNNER_TEMP/downloads" >> "$GITHUB_ENV"
+
+      - name: Show tool versions
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          c++ --version | head -n 1
+          h5dump --version
+
+      - name: Configure
+        run: cmake --preset release -DSPATIAL_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build --preset release -- -k 0
+
+      - name: Test
+        run: ctest --preset release --timeout 600
+
+      - name: pluginval (strictness 10)
+        run: scripts/run-pluginval.sh "build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3" 10
