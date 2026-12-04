@@ -23,6 +23,10 @@ struct StatusInputs
     bool hasAudioSettings = false;
     // An edit of the space waits for its request (250 ms after the last edit).
     bool editPending = false;
+    // A drag in the room view is moving the source or the listener: its
+    // positions are requested as drag requests (Draft), so the state is the
+    // simulation's, marked as during the drag.
+    bool dragging = false;
     // A slot waits in the hand-over, or the engine switches (ConvolutionEngine::isSwitching).
     bool offerPending = false;
     bool switching = false;

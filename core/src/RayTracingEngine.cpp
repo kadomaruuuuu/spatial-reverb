@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <numbers>
+#include <utility>
 
 namespace spatial
 {
@@ -103,6 +105,8 @@ RayTracingSettings clampSettings (RayTracingSettings settings) noexcept
     settings.timeFrame.lengthSeconds = detail::clampOrLow (settings.timeFrame.lengthSeconds, IrTimeFrame::minLengthSeconds, IrTimeFrame::maxLengthSeconds);
     if (! (settings.timeFrame.originSeconds >= 0.0))
         settings.timeFrame.originSeconds = 0.0;
+    settings.sampleRayCount = std::min (settings.sampleRayCount, RayTracingSettings::maxSampleRayCount);
+    settings.sampleReflectionCount = std::clamp (settings.sampleReflectionCount, 0, RayTracingSettings::maxSampleReflectionCount);
     return settings;
 }
 
@@ -191,6 +195,19 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
     // source (0) while mirrorOnly, otherwise the last diffuse reflection.
     auto virtualSourcePathM = 0.0;
 
+    // The path for drawing (RayPath): written from the same values the
+    // tracing uses, and never read by it. The pointer stays valid: nothing
+    // else is added to samplePaths during this ray.
+    RayPath* path = nullptr;
+    if (ray < config.sampleRayCount)
+    {
+        auto& added = result.samplePaths.emplace_back();
+        added.ray = ray;
+        added.pointsM.push_back (segment.origin);
+        if (config.sampleReflectionCount > 0)
+            path = &added;
+    }
+
     for (;;)
     {
         const auto hit = scene.room.intersect (segment);
@@ -199,6 +216,8 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
             ++statistics.raysLost;
             for (std::size_t band = 0; band < simulationBandCount; ++band)
                 statistics.lost[band] += weight[band];
+            if (path != nullptr)
+                path->end = RayPathEnd::lost;
             return;
         }
 
@@ -210,18 +229,35 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
         {
             for (std::size_t band = 0; band < simulationBandCount; ++band)
                 statistics.endedAtMaxPath[band] += weight[band];
+            if (path != nullptr)
+            {
+                path->pointsM.push_back (segment.origin + std::max (0.0, maxPathM - pathM) * segment.direction);
+                path->faces.emplace_back();
+                path->end = RayPathEnd::maxPath;
+            }
             return;
         }
         if (reflections == config.maxReflections)
         {
             for (std::size_t band = 0; band < simulationBandCount; ++band)
                 statistics.endedAtMaxReflections[band] += weight[band];
+            if (path != nullptr)
+            {
+                path->pointsM.push_back (hit->pointM);
+                path->faces.emplace_back (hit->face);
+                path->end = RayPathEnd::maxReflections;
+            }
             return;
         }
 
         pathM += hit->distanceM;
         ++reflections;
         ++statistics.reflections;
+        if (path != nullptr)
+        {
+            path->pointsM.push_back (hit->pointM);
+            path->faces.emplace_back (hit->face);
+        }
 
         const auto face = faceIndex (hit->face);
         const auto& factors = faceEnergyFactors[face];
@@ -241,6 +277,8 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
         {
             for (std::size_t band = 0; band < simulationBandCount; ++band)
                 statistics.endedBelowThreshold[band] += weight[band];
+            if (path != nullptr)
+                path->end = RayPathEnd::energyThreshold;
             return;
         }
 
@@ -258,6 +296,14 @@ void RayTracer::traceRay (std::uint64_t ray, RayGroupResult& result) const
         {
             segment.direction = reflectDirection (segment.direction, hit->normal);
             afterDiffuse = false;
+        }
+
+        if (path != nullptr)
+        {
+            path->diffuse.push_back (afterDiffuse);
+            // Enough reflections recorded: the ray goes on unrecorded.
+            if (std::cmp_greater_equal (path->diffuse.size(), config.sampleReflectionCount))
+                path = nullptr;
         }
     }
 }
@@ -397,6 +443,9 @@ void RayGroupAccumulator::fold (RayGroupResult& result)
     for (std::size_t bin = 0; bin < sum.largestDiffuseRain.size() && bin < result.largestDiffuseRain.size(); ++bin)
         for (std::size_t band = 0; band < simulationBandCount; ++band)
             sum.largestDiffuseRain[bin][band] = std::max (sum.largestDiffuseRain[bin][band], result.largestDiffuseRain[bin][band]);
+    // In group order, so in ray order.
+    sum.samplePaths.insert (sum.samplePaths.end(), std::make_move_iterator (result.samplePaths.begin()),
+                            std::make_move_iterator (result.samplePaths.end()));
 }
 
 RayTracingResult RayGroupAccumulator::take()

@@ -1,5 +1,7 @@
 #include "SimulationSettings.h"
 
+#include "DisplayPaths.h"
+
 #include <spatial/AcousticMaterial.h>
 #include <spatial/IrTimeFrame.h>
 
@@ -39,6 +41,10 @@ RayTracingSettings makeRayTracingSettings (const SimulationSettings& settings)
     result.stereoSeparation = settings.stereoSeparation;
     result.seed = settings.seed;
     result.timeFrame = wetTimeFrame (settings.scene, settings.irLengthSeconds);
+    // The sample rays of the room view (DisplayPaths.h). They change no
+    // other result.
+    result.sampleRayCount = drawnRayCount;
+    result.sampleReflectionCount = drawnRayReflectionCount;
     return result;
 }
 
@@ -66,11 +72,8 @@ bool samePoint (const Vec3& a, const Vec3& b) noexcept
 }
 } // namespace
 
-bool sameRayTracingInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept
+bool sameScene (const SimulationScene& sceneA, const SimulationScene& sceneB) noexcept
 {
-    const auto& sceneA = a.scene;
-    const auto& sceneB = b.scene;
-
     const auto dimensionsA = sceneA.room.dimensions();
     const auto dimensionsB = sceneB.room.dimensions();
     if (! sameValue (dimensionsA.widthM, dimensionsB.widthM) || ! sameValue (dimensionsA.depthM, dimensionsB.depthM)
@@ -85,7 +88,12 @@ bool sameRayTracingInputs (const SimulationSettings& a, const SimulationSettings
         && sameValue (sceneA.listener.orientation.yawDegrees, sceneB.listener.orientation.yawDegrees)
         && sameValue (sceneA.listener.orientation.pitchDegrees, sceneB.listener.orientation.pitchDegrees)
         && sameValue (sceneA.medium.temperatureC(), sceneB.medium.temperatureC())
-        && sameValue (sceneA.medium.relativeHumidityPercent(), sceneB.medium.relativeHumidityPercent())
+        && sameValue (sceneA.medium.relativeHumidityPercent(), sceneB.medium.relativeHumidityPercent());
+}
+
+bool sameRayTracingInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept
+{
+    return sameScene (a.scene, b.scene)
         && effectiveRayCounts (a).rayCount == effectiveRayCounts (b).rayCount
         && effectiveRayCounts (a).maxReflections == effectiveRayCounts (b).maxReflections
         && sameValue (a.receiverRadiusM, b.receiverRadiusM)

@@ -135,11 +135,12 @@ void SimulationManager::shutdown()
     destroy (engine.withdrawOffer());
 }
 
-void SimulationManager::setSettings (const SimulationSettings& settings)
+void SimulationManager::setSettings (const SimulationSettings& settings, RequestKind kind)
 {
     {
         const std::scoped_lock lock (requestMutex);
         currentSettings = settings;
+        currentKind = kind;
         submitLocked();
     }
     requestReady.notify_one();
@@ -190,11 +191,19 @@ void SimulationManager::submitLocked()
 
     // The running ray tracing is still useful when the new request traces
     // the same: a request that only changes the audio settings or the
-    // playback mode keeps it (docs/architecture.md 5.1).
-    if (tracingSettings && ! sameRayTracingInputs (*tracingSettings, *currentSettings))
+    // playback mode keeps it (docs/architecture.md 5.1). A drag request lets
+    // a drag request finish, unless an ordinary request came after that one
+    // (RequestKind, docs/threading-model.md 3).
+    const auto lettingDragFinish = currentKind == RequestKind::drag && tracingKind == RequestKind::drag
+                                && latestNormalRequested.load() < tracingGeneration;
+    if (tracingSettings && ! lettingDragFinish && ! sameRayTracingInputs (*tracingSettings, *currentSettings))
         cancelRayTracing.store (true);
 
-    pending = Request { generation, *currentSettings, currentSpec, Clock::now() };
+    pending = Request { generation, *currentSettings, currentSpec, Clock::now(), currentKind };
+    // Before the number (latestIsDrag, latestNormalRequested).
+    latestIsDrag.store (currentKind == RequestKind::drag);
+    if (currentKind == RequestKind::normal)
+        latestNormalRequested.store (generation);
     // After the request is in place, so that a waiter that sees the new
     // number also sees the request (noRequestInProgress).
     latestRequested.store (generation);
@@ -221,6 +230,43 @@ std::shared_ptr<const DisplayAnalysis> SimulationManager::latestAnalysis() const
 {
     const std::scoped_lock lock (analysisMutex);
     return analysis;
+}
+
+std::shared_ptr<const DisplayPaths> SimulationManager::latestPaths() const
+{
+    const std::scoped_lock lock (pathsMutex);
+    return paths;
+}
+
+void SimulationManager::publish (std::shared_ptr<const DisplayPaths> drawn)
+{
+    if (drawn == nullptr)
+        return;
+    {
+        const std::scoped_lock lock (pathsMutex);
+        paths = std::move (drawn);
+    }
+    pathsPublished.fetch_add (1);
+}
+
+std::shared_ptr<const DisplayPaths> SimulationManager::publishPaths (const Request& request)
+{
+    try
+    {
+        // The image sources the IR is made from (the same function), and the
+        // rays the ray tracing followed.
+        const auto images = impulseResponseImageSources (request.settings.scene, traced->rayTracing);
+        auto drawn = std::make_shared<const DisplayPaths> (
+            makeDisplayPaths (request.settings, images, traced->samplePaths, traced->rayTracing.timeFrame, request.generation));
+        publish (drawn);
+        return drawn;
+    }
+    catch (const std::exception&)
+    {
+        // The room view keeps the older paths and draws them faintly
+        // (pathsState); the sound does not depend on them.
+        return nullptr;
+    }
 }
 
 void SimulationManager::heartbeat() noexcept
@@ -292,6 +338,8 @@ void SimulationManager::run (std::stop_token stop)
             currentStage.store (Stage::starting);
             handled.store (request->generation);
             tracingSettings = request->settings;
+            tracingKind = request->kind;
+            tracingGeneration = request->generation;
             cancelRayTracing.store (false);
         }
 
@@ -318,7 +366,22 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     heartbeat();
     destroyReturnedSlots();
 
-    const auto isStale = [&] { return stop.stop_requested() || request.generation != latestRequested.load(); };
+    // A newer request exists.
+    const auto superseded = [&] { return stop.stop_requested() || request.generation != latestRequested.load(); };
+    // This request's result is no longer wanted: a newer request exists,
+    // unless this is a drag request and every request after it is a drag
+    // request too (RequestKind). An ordinary request in between (the pointer
+    // went up, another edit) ends it for good, even when a drag request
+    // follows (drag, ordinary, drag). latestRequested is read before
+    // latestNormalRequested (submitLocked stores them the other way round).
+    const auto isStale = [&] {
+        if (stop.stop_requested())
+            return true;
+        if (request.generation == latestRequested.load())
+            return false;
+        return ! (request.kind == RequestKind::drag && latestNormalRequested.load() < request.generation);
+    };
+    const auto analysed = request.kind == RequestKind::normal;
 
     // The same IR as the one offered last: no slot, no switch
     // (docs/dsp-design.md 3.4).
@@ -328,10 +391,14 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
         currentErrorReason.store (ErrorReason::none);
         completed.store (request.generation);
         currentStatus.store (Status::ready);
-        // The analysis of that IR was skipped for this request: it is made
-        // now (under the offered IR's generation).
-        if (lastOffered->unanalysed
-            && analyse (lastOffered->settings, lastOffered->generation, *lastOffered->unanalysed, lastOffered->spec, isStale)
+        // Paths of another ray tracing may have been shown since (a drag
+        // request that was stopped): show this IR's again.
+        if (lastOffered->paths != nullptr && latestPaths() != lastOffered->paths)
+            publish (lastOffered->paths);
+        // The analysis of that IR was skipped for an earlier request: it is
+        // made now (under the offered IR's generation).
+        if (analysed && lastOffered->unanalysed
+            && analyse (lastOffered->settings, lastOffered->generation, *lastOffered->unanalysed, lastOffered->spec, superseded)
                    != AnalysisOutcome::skipped)
             lastOffered->unanalysed.reset();
         finishIdle();
@@ -373,6 +440,10 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
         }
         times.rayTracingSeconds = secondsBetween (start, Clock::now());
     }
+
+    // The paths of the room view: before the IR, so that they also show
+    // before prepareToPlay and while the IR is made.
+    const auto drawn = publishPaths (request);
 
     // Without audio settings the IR waits for prepareToPlay.
     if (! request.spec || isStale())
@@ -453,7 +524,10 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
         destroyReturnedSlots();
         if (slotCount.load() < maxExistingSlots)
             break;
-        if (isStale())
+        // Any newer request ends this wait, a drag request too: the newer
+        // position is computed while the audio frees a slot
+        // (docs/threading-model.md 3).
+        if (superseded())
         {
             finishIdle();
             return;
@@ -494,7 +568,7 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     }
 
     destroy (engine.offer (std::move (slot)));
-    lastOffered = OfferedContent { request.settings, spec, request.generation, {} };
+    lastOffered = OfferedContent { request.settings, spec, request.generation, {}, drawn };
     offeredGenerationValue.store (request.generation);
     times.totalSeconds = secondsBetween (request.time, Clock::now());
     {
@@ -507,9 +581,10 @@ void SimulationManager::process (const Request& request, std::stop_token stop)
     currentStatus.store (Status::ready);
 
     // The display analysis comes after the hand-over, so it never delays the
-    // sound; skipped when a newer request waits (docs/threading-model.md 2).
-    // The IR is kept then, in case that request asks for the same IR.
-    if (analyse (request.settings, request.generation, *response, spec, isStale) == AnalysisOutcome::skipped)
+    // sound; skipped when a newer request waits, and never made for a drag
+    // request (docs/threading-model.md 2). The IR is kept then, in case a
+    // request asks for the same IR.
+    if (! analysed || analyse (request.settings, request.generation, *response, spec, superseded) == AnalysisOutcome::skipped)
         lastOffered->unanalysed = response;
     finishIdle();
 }
@@ -582,8 +657,8 @@ SimulationManager::TraceOutcome SimulationManager::trace (const SimulationSettin
         heartbeatNanoseconds.store (std::max (heartbeatNanoseconds.load(), toNanoseconds (pool->lastBeat())));
     }
 
-    const auto result = job->accumulator.take();
-    traced = TracedResult { settings, job->tracer.settings(), result.histogram };
+    auto result = job->accumulator.take();
+    traced = TracedResult { settings, job->tracer.settings(), std::move (result.histogram), std::move (result.samplePaths) };
     return TraceOutcome::done;
 }
 

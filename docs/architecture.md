@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。
 
 ## 1. リポジトリ構成
 
@@ -142,6 +142,26 @@ Step 7 で作ったもの、変えたもの（`plugin/src/`。gui-design.md 9 �
 | `SimulationSettings.{h,cpp}`（変更） | 詳細設定のレイ数と最大反射回数（Custom）、受音球の半径、エネルギー閾値。再生の方式の既定をスピーカーに |
 
 GUI のコードは、core の分析の関数を呼ばない（`DisplayAnalysis` は管理スレッドから呼ぶ）。空間の設定の編集には、core の位置の制約の関数（`applyPositionConstraints`）と材質の表（`presetMaterials`、`makeCustomMaterial`）を使う。
+
+Step 8 で作ったもの、変えたもの（`plugin/src/` と `core/`。gui-design.md 10 節、threading-model.md 2、3 節）:
+
+| ファイル | 内容 |
+|---|---|
+| `RoomViewport.{h,cpp}` | 空間エディタの部品。4 つの表示、経路の表示の切り替え、描画、ドラッグ、回転と拡大、面のクリックの材質メニュー、凡例 |
+| `RoomViewGeometry.{h,cpp}` | 4 つの表示の投影、逆投影、面の描く順、面の当たり判定、ドラッグの面との交点、グリッドの間隔、座標軸の向き（JUCE を使わない。テストで座標を照合する） |
+| `DisplayPaths.{h,cpp}` | 描画用の経路（直接音、初期反射の上位 50 本、レイの見本）を作る。経路が、いま計算を求めている設定のものか、変更前の空間のものか、別の計算条件のものかを決める（`pathsState`）。管理スレッドで呼ぶ |
+| `SimulationManager.{h,cpp}`（変更） | 要求の種類（`RequestKind`）、ドラッグの要求どうしでは計算中のジョブを止めないこと（あいだに普通の要求があれば止める）、ドラッグの要求の IR は分析しないこと、経路の公開（`latestPaths`） |
+| `PluginProcessor.{h,cpp}`（変更） | ドラッグの受け口（`beginSpaceDrag`、`dragSpaceSettings`、`endSpaceDrag`）、30 ms ごとのドラッグの要求、ドラッグの要求の設定（`dragRequestSettings`） |
+| `PluginEditor.{h,cpp}`（変更） | 中央に空間エディタを置き、空間設定パネルと材質メニューを結ぶ。下の行は版だけ |
+| `SpacePanel.h`（変更） | 材質の選択（`chooseMaterial`）を空間エディタから呼べるようにした |
+| `StatusDescription.{h,cpp}`（変更） | ドラッグ中の状態の詳細 |
+| `SimulationSettings.{h,cpp}`（変更） | レイの見本を 32 本、4 回の反射まで記録する設定 |
+| core `RayTracingEngine`（変更） | レイの見本の記録（`sampleRayCount`、`sampleReflectionCount`、`RayPath`。acoustic-model.md 4.3 節） |
+| core `ImpulseResponseGenerator`（変更） | IR を作るのに使う鏡像音源の一覧を返す関数（`impulseResponseImageSources`）。IR 生成も同じ関数を使う |
+
+空間エディタは、管理スレッドが公開した経路の 3D の点を写すだけで、音響計算の関数を呼ばない。ドラッグの位置は、core の `applyDragConstraints` で制約に収める。
+
+`PresetManager` はまだない（Step 9）。
 
 ## 4. 依存の向き
 

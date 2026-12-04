@@ -84,11 +84,13 @@ if(SPATIAL_BUILD_PLUGIN)
         plugin/TestMain.cpp
         plugin/AnalysisDisplayTests.cpp
         plugin/ConvolutionEngineTests.cpp
+        plugin/DragRequestTests.cpp
         plugin/EditorBehaviourTests.cpp
         plugin/JuceConvolutionTests.cpp
         plugin/PluginProcessorTests.cpp
         plugin/PluginEditorTests.cpp
         plugin/ReverbProcessorTests.cpp
+        plugin/RoomViewTests.cpp
         plugin/SimulationManagerTests.cpp
         plugin/WetProcessorTests.cpp
         support/DisplayConnection.cpp)

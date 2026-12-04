@@ -105,8 +105,37 @@ public:
     void setSpaceSettingsNow (const SimulationSettings& settings);
     // Requests a waiting edit now.
     void flushSpaceSettings();
-    // True while an edit waits for its request (any thread).
+    // True while an edit waits for its request (any thread). Also true
+    // during a drag: its last position still waits for the chosen quality.
     [[nodiscard]] bool hasPendingSpaceRequest() const noexcept { return spaceEditWaiting.load(); }
+
+    // ---- A drag in the room view (the message thread, docs/threading-model.md 2) ----
+
+    // While a drag moves the source or the listener, the position is
+    // requested as a drag request at most every this many milliseconds.
+    static constexpr int dragRequestIntervalMilliseconds = 30;
+    // A drag request's IR is at most this long (the owner's decision in
+    // Step 8, 2026-12-04; development-plan.md 4, risks 7 and 15).
+    static constexpr double dragMaxIrLengthSeconds = 2.0;
+    // What a drag request computes: Draft quality with its own rays and
+    // reflections (custom counts do not apply), the IR at most
+    // dragMaxIrLengthSeconds long. Everything else as in the settings.
+    [[nodiscard]] static SimulationSettings dragRequestSettings (const SimulationSettings& settings);
+
+    void beginSpaceDrag();
+    // A position moved by the drag, already inside the constraints
+    // (applyDragConstraints): kept at once, and requested as a drag request
+    // (SimulationManager::RequestKind::drag) now or when
+    // dragRequestIntervalMilliseconds have passed since the last one.
+    void dragSpaceSettings (const SimulationSettings& settings);
+    // The pointer went up: the last position is requested at once with the
+    // chosen quality (no 250 ms delay), if the drag moved anything.
+    void endSpaceDrag();
+    [[nodiscard]] bool isDraggingSpace() const noexcept { return dragging; }
+    // The settings the space is computed with now, or once its edit is
+    // requested: during a drag the drag request's (dragRequestSettings),
+    // else the space settings. The room view compares its paths with them.
+    [[nodiscard]] SimulationSettings requestedSpaceSettings() const { return dragging ? dragRequestSettings (space) : space; }
 
 private:
     [[nodiscard]] WetParameters readParameters() const noexcept;
@@ -114,6 +143,8 @@ private:
 
     // Requests `space` (the message thread).
     void requestSpace();
+    // Requests `space` as a drag request (the message thread).
+    void requestDrag();
     // Requests an edit that is still waiting, from the thread of an offline
     // render (prepareToPlay or processBlock), so the render uses the
     // settings the editor shows (docs/threading-model.md 5). Takes a lock and
@@ -172,6 +203,10 @@ private:
     std::mutex spaceRequestMutex;
     std::optional<SimulationSettings> waitingEdit;
     std::atomic<bool> spaceEditWaiting { false };
+    // The drag (message thread).
+    bool dragging = false;
+    bool dragRequestWaiting = false;
+    std::chrono::steady_clock::time_point lastDragRequest {};
     RequestTimer requestTimer { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpatialReverbProcessor)

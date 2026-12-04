@@ -5,6 +5,7 @@
 #include <spatial/RandomStream.h>
 #include <spatial/RayTracingEngine.h>
 #include <spatial/Reflection.h>
+#include <spatial/RoomModel.h>
 #include <spatial/SimulationScene.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -19,8 +20,10 @@
 #include <limits>
 #include <mutex>
 #include <numbers>
+#include <optional>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -1327,5 +1330,232 @@ TEST_CASE ("In a fully diffuse room the decay is close to Eyring's formula", "[c
         const auto t30 = -60.0 / slope;
         CAPTURE (t30, eyring);
         CHECK (std::abs (t30 / eyring - 1.0) < 0.15);
+    }
+}
+
+namespace
+{
+// The coordinate of a face's plane and the axis it is across (RoomModel.h).
+std::pair<double, double> facePlane (const RoomDimensions& size, spatial::Face face, const Vec3& point)
+{
+    switch (face)
+    {
+        case spatial::Face::left: return { point.x, 0.0 };
+        case spatial::Face::right: return { point.x, size.widthM };
+        case spatial::Face::front: return { point.y, 0.0 };
+        case spatial::Face::back: return { point.y, size.depthM };
+        case spatial::Face::floor: return { point.z, 0.0 };
+        case spatial::Face::ceiling: return { point.z, size.heightM };
+    }
+    return { 0.0, 1.0 };
+}
+
+bool insideRoom (const RoomDimensions& size, const Vec3& point, double tolerance)
+{
+    return point.x >= -tolerance && point.x <= size.widthM + tolerance && point.y >= -tolerance && point.y <= size.depthM + tolerance
+        && point.z >= -tolerance && point.z <= size.heightM + tolerance;
+}
+
+void requireSamePaths (const std::vector<spatial::RayPath>& a, const std::vector<spatial::RayPath>& b)
+{
+    REQUIRE (a.size() == b.size());
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        REQUIRE (a[i].ray == b[i].ray);
+        REQUIRE (a[i].end == b[i].end);
+        REQUIRE (a[i].faces == b[i].faces);
+        REQUIRE (a[i].diffuse == b[i].diffuse);
+        REQUIRE (a[i].pointsM.size() == b[i].pointsM.size());
+        for (std::size_t p = 0; p < a[i].pointsM.size(); ++p)
+        {
+            REQUIRE (a[i].pointsM[p].x == b[i].pointsM[p].x);
+            REQUIRE (a[i].pointsM[p].y == b[i].pointsM[p].y);
+            REQUIRE (a[i].pointsM[p].z == b[i].pointsM[p].z);
+        }
+    }
+}
+} // namespace
+
+TEST_CASE ("Recording sample ray paths changes no other result", "[core][raytracing][paths]")
+{
+    const auto scene = makeScene (mediumRoom, mixedMaterials(), mediumSource, mediumListener);
+    auto settings = makeSettings (scene, 4096, 0.2);
+    settings.seed = 77;
+    const auto reference = trace (scene, settings);
+    CHECK (reference.samplePaths.empty());
+
+    settings.sampleRayCount = 32;
+    settings.sampleReflectionCount = 4;
+    const auto recorded = trace (scene, settings);
+    requireSameResult (recorded, reference);
+    REQUIRE (recorded.samplePaths.size() == 32);
+    for (std::size_t i = 0; i < recorded.samplePaths.size(); ++i)
+        CHECK (recorded.samplePaths[i].ray == i);
+
+    // The same paths on 1, 4 and 16 threads, and with the groups added in
+    // reverse order.
+    const RayTracer tracer (scene, settings);
+    for (const unsigned threads : { 1U, 4U, 16U })
+    {
+        CAPTURE (threads);
+        const auto result = traceOnThreads (tracer, threads);
+        requireSameResult (result, reference);
+        requireSamePaths (result.samplePaths, recorded.samplePaths);
+    }
+    spatial::RayGroupAccumulator reversed (tracer);
+    for (std::size_t group = RayTracingSettings::groupCount; group-- > 0;)
+        reversed.add (group, tracer.traceGroup (group));
+    requireSamePaths (reversed.take().samplePaths, recorded.samplePaths);
+
+    // Rays from several groups (4096 rays: 128 per group).
+    settings.sampleRayCount = 300;
+    const auto many = trace (scene, settings);
+    requireSameResult (many, reference);
+    REQUIRE (many.samplePaths.size() == 300);
+    CHECK (many.samplePaths.back().ray == 299);
+}
+
+TEST_CASE ("Sample ray paths follow the traced rays", "[core][raytracing][paths]")
+{
+    // Scattering 0.5: both specular and diffuse reflections.
+    const auto scene = makeScene (mediumRoom, uniformMaterials (0.1, 0.5), mediumSource, mediumListener);
+    auto settings = makeSettings (scene, 4096, 0.5);
+    settings.seed = 5;
+    settings.sampleRayCount = 64;
+    settings.sampleReflectionCount = 6;
+    const auto result = trace (scene, settings);
+    REQUIRE (result.samplePaths.size() == 64);
+
+    std::size_t specular = 0;
+    std::size_t diffuse = 0;
+    for (const auto& path : result.samplePaths)
+    {
+        CAPTURE (path.ray);
+        // At 0.5 s and 10 % absorption, every sample ray reflects 6 times.
+        REQUIRE (path.end == spatial::RayPathEnd::recorded);
+        REQUIRE (path.pointsM.size() == 7);
+        REQUIRE (path.faces.size() == 6);
+        REQUIRE (path.diffuse.size() == 6);
+        CHECK (path.pointsM.front().x == mediumSource.x);
+        CHECK (path.pointsM.front().y == mediumSource.y);
+        CHECK (path.pointsM.front().z == mediumSource.z);
+
+        // The first direction is the ray's own (RandomStream of seed, ray).
+        spatial::RandomStream random (settings.seed, path.ray);
+        const auto u1 = random.nextDouble();
+        const auto u2 = random.nextDouble();
+        const auto start = spatial::uniformSphereDirection (u1, u2);
+        const auto first = spatial::normalized (path.pointsM[1] - path.pointsM[0]);
+        CHECK_THAT (spatial::dot (first, start), WithinAbs (1.0, 1e-12));
+
+        for (std::size_t i = 1; i < path.pointsM.size(); ++i)
+        {
+            REQUIRE (path.faces[i - 1].has_value());
+            const auto face = *path.faces[i - 1];
+            const auto [coordinate, plane] = facePlane (mediumRoom, face, path.pointsM[i]);
+            CHECK_THAT (coordinate, WithinAbs (plane, 1e-9));
+            CHECK (insideRoom (mediumRoom, path.pointsM[i], 1e-9));
+            if (i + 1 < path.pointsM.size())
+            {
+                // The next segment leaves the face into the room; a specular
+                // reflection keeps the mirror direction.
+                const auto incoming = spatial::normalized (path.pointsM[i] - path.pointsM[i - 1]);
+                const auto outgoing = spatial::normalized (path.pointsM[i + 1] - path.pointsM[i]);
+                const auto normal = spatial::inwardNormal (face);
+                CHECK (spatial::dot (outgoing, normal) > 0.0);
+                if (! path.diffuse[i - 1])
+                {
+                    ++specular;
+                    const auto mirror = spatial::reflectDirection (incoming, normal);
+                    CHECK_THAT (spatial::dot (outgoing, mirror), WithinAbs (1.0, 1e-9));
+                }
+                else
+                {
+                    ++diffuse;
+                }
+            }
+        }
+    }
+    CHECK (specular > 50);
+    CHECK (diffuse > 50);
+}
+
+TEST_CASE ("Sample ray paths end where the ray ends", "[core][raytracing][paths]")
+{
+    const auto scene = makeScene (mediumRoom, uniformMaterials (0.1, 0.3), mediumSource, mediumListener);
+
+    SECTION ("reflection limit")
+    {
+        auto settings = makeSettings (scene, 256, 0.5);
+        settings.maxReflections = 0;
+        settings.sampleRayCount = 8;
+        for (const auto& path : trace (scene, settings).samplePaths)
+        {
+            CHECK (path.end == spatial::RayPathEnd::maxReflections);
+            REQUIRE (path.pointsM.size() == 2);
+            REQUIRE (path.faces.size() == 1);
+            CHECK (path.faces[0].has_value());
+            CHECK (path.diffuse.empty());
+        }
+    }
+
+    SECTION ("energy threshold")
+    {
+        auto settings = makeSettings (scene, 256, 0.5);
+        settings.energyThreshold = 1.0; // the first reflection ends every ray
+        settings.sampleRayCount = 8;
+        for (const auto& path : trace (scene, settings).samplePaths)
+        {
+            CHECK (path.end == spatial::RayPathEnd::energyThreshold);
+            CHECK (path.pointsM.size() == 2);
+            CHECK (path.diffuse.empty());
+        }
+    }
+
+    SECTION ("maximum path length")
+    {
+        // T_ir 1 ms after the direct sound: every ray ends on its first or
+        // second segment.
+        auto settings = makeSettings (scene, 256, 0.001);
+        settings.sampleRayCount = 32;
+        // Every reflection recorded, so that the record ends with the ray.
+        settings.sampleReflectionCount = RayTracingSettings::maxSampleReflectionCount;
+        const RayTracer tracer (scene, settings);
+        for (const auto& path : trace (scene, settings).samplePaths)
+        {
+            REQUIRE (path.end == spatial::RayPathEnd::maxPath);
+            REQUIRE (path.faces.back() == std::nullopt);
+            auto lengthM = 0.0;
+            for (std::size_t i = 1; i < path.pointsM.size(); ++i)
+                lengthM += spatial::distance (path.pointsM[i], path.pointsM[i - 1]);
+            CHECK_THAT (lengthM, WithinRel (tracer.maxPathLengthM(), 1e-12));
+            CHECK (insideRoom (mediumRoom, path.pointsM.back(), 1e-9));
+        }
+    }
+
+    SECTION ("no reflections recorded")
+    {
+        auto settings = makeSettings (scene, 256, 0.5);
+        settings.sampleRayCount = 4;
+        settings.sampleReflectionCount = 0;
+        for (const auto& path : trace (scene, settings).samplePaths)
+        {
+            CHECK (path.pointsM.size() == 1);
+            CHECK (path.end == spatial::RayPathEnd::recorded);
+        }
+    }
+
+    SECTION ("limits")
+    {
+        auto settings = makeSettings (scene, 64, 0.1);
+        settings.sampleRayCount = std::uint64_t { 1 } << 40;
+        settings.sampleReflectionCount = -3;
+        const RayTracer low (scene, settings);
+        CHECK (low.settings().sampleRayCount == RayTracingSettings::maxSampleRayCount);
+        CHECK (low.settings().sampleReflectionCount == 0);
+        settings.sampleReflectionCount = 1000;
+        CHECK (RayTracer (scene, settings).settings().sampleReflectionCount == RayTracingSettings::maxSampleReflectionCount);
+        // No more paths than rays.
+        CHECK (trace (scene, settings).samplePaths.size() == 64);
     }
 }

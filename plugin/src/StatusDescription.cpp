@@ -98,13 +98,16 @@ bool waitFailed (const std::optional<SimulationManager::WaitResult>& result) noe
 }
 } // namespace
 
-StatusView describeStatus (const StatusInputs& inputs)
+// The state without the drag's mark.
+static StatusView describeSimulation (const StatusInputs& inputs)
 {
     using Status = SimulationManager::Status;
     using Stage = SimulationManager::Stage;
     StatusView view;
 
-    if (inputs.editPending)
+    // During a drag the edit waiting for the chosen quality is the drag's
+    // last position; the simulation computes the drag requests.
+    if (inputs.editPending && ! inputs.dragging)
     {
         view.kind = StatusKind::computing;
         view.title = ui ("計算中");
@@ -163,6 +166,14 @@ StatusView describeStatus (const StatusInputs& inputs)
     return view;
 }
 
+StatusView describeStatus (const StatusInputs& inputs)
+{
+    auto view = describeSimulation (inputs);
+    if (inputs.dragging && view.kind != StatusKind::error && view.kind != StatusKind::waitingForAudio)
+        view.detail = view.detail.isEmpty() ? ui ("ドラッグ中（Draft で計算）") : ui ("ドラッグ中（Draft で計算）: ") + view.detail;
+    return view;
+}
+
 StatusInputs readStatus (SpatialReverbProcessor& processor)
 {
     auto& simulation = processor.simulation();
@@ -176,6 +187,7 @@ StatusInputs readStatus (SpatialReverbProcessor& processor)
     inputs.rayTracingProgress = simulation.rayTracingProgress();
     inputs.hasAudioSettings = simulation.audioSpec().has_value();
     inputs.editPending = processor.hasPendingSpaceRequest();
+    inputs.dragging = processor.isDraggingSpace();
     inputs.offerPending = engine.hasOffer();
     inputs.switching = engine.isSwitching();
     inputs.wetMutedAfterFailedWait = processor.isWetMutedAfterFailedWait();
