@@ -68,6 +68,7 @@ scripts/run-pluginval.sh "build/debug/plugin/SpatialReverb_artefacts/Debug/VST3/
 - `build/release/cli/spatial_cli` は、引数で指定した直方体の部屋の IR を 32 bit float の WAV に書き、分析の表を出す（`--help`、README）。試聴用の IR は `scripts/render-listening-irs.sh` で作る（既定の書き出し先 `listening/step-5/` は Git の管理の外）。`--sound FILE` を付けると、その音源を各部屋に通した WAV を作る（ffmpeg が必要。development-plan.md 3.5 節）。`--playback headphones|speakers` で再生の方式を選ぶ（既定はヘッドホン。プラグインの既定は Step 7 からスピーカー）。
 - 別の実装（pyroomacoustics）との比較は `scripts/compare-pyroomacoustics.py` で行う（CI では動かさない。専用の Python の仮想環境に `scripts/validation-requirements.txt` の版を入れる。手順と結果は `docs/validation.md`）。`spatial_cli --report-json FILE` が、部屋の条件、鏡像音源、分析を JSON に書き、スクリプトはそれを pyroomacoustics に渡す。
 - テストの実行中に JUCE のアサーション（`jassert`）が 1 回でも出たら、テストのプログラムは失敗で終わる（`tests/plugin/TestMain.cpp`）。
+- テストの名前（`TEST_CASE` の 1 つ目の引数）は ASCII の字だけで書く。Windows の ctest は、名前の ASCII でない字を「?」に替えてテストのプログラムに渡すので、テストが見つからずに失敗する（Step 10）。
 - オーディオスレッドで呼ばれるコードをテストするときは、呼び出しを `spatial::test::runAsAudioThread` で包む。`rtsan` の構成では、その中でメモリの確保やブロックするロックが起きるとテストが止まる。
 - CI（`.github/workflows/ci.yml`）は組織の自前のランナー（ラベル `fast`）で、Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）を動かす。テストと pluginval は Xvfb の仮想の画面の上で、GUI のテストも含めて動かす。
 - Windows と macOS は、GitHub のランナーで手で起動したときだけ確かめる（`.github/workflows/cross-platform.yml`。release のビルド、ctest、pluginval の strictness 10）。Pull Request にラベル `windows-macos` を付けると動く（もう一度動かすには、外して付け直す）。main に入ったあとは「Run workflow」でも動かせる。成果物はアップロードせず、キャッシュも使わない（HRTF のデータが入るため）。
