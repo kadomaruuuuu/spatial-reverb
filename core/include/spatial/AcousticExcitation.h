@@ -30,20 +30,27 @@ struct LowPassPulseShape
     static constexpr double halfWidthPeriods = 4.0;
     // Kaiser window parameter (side lobes about -90 dB).
     static constexpr double kaiserBeta = 9.0;
+    // Longest half length accepted, in samples (2^20; the pulse then has at
+    // most 2^21 + 1 samples, 16 MiB). It is reached only when the cutoff is
+    // a tiny fraction of the sample rate (fs / fc above 2^18), far from any
+    // useful request: at 10 points per wavelength fs / fc is about 15.
+    static constexpr std::size_t maxHalfWidthSamples = std::size_t { 1 } << 20;
 };
 
 // A Kaiser-windowed sinc low-pass pulse with unit sum (gain 1 at 0 Hz):
 //   g[n] = (2 fc / fs) sinc(2 fc / fs (n - m)) kaiser[n] / sum,  n = 0 .. 2m,
 // with m = ceil(halfWidthPeriods fs / fc). Its centre is sample m. Empty when
-// a value is not finite or not positive, or when cutoffHz >= fs / 2.
+// a value is not finite or not positive, when cutoffHz >= fs / 2, or when m
+// would exceed maxHalfWidthSamples (checked before any conversion to an
+// integer, so any finite inputs are safe).
 [[nodiscard]] std::vector<double> lowPassPulse (double sampleRateHz, double cutoffHz);
 
 // The second difference of lowPassPulse, kept at full length (2m + 3
 // samples): d[n] = g[n] - 2 g[n-1] + g[n-2]. Its sum and the sum of its
 // running sums are 0, so it puts no net volume into a closed room and leaves
 // no constant pressure (fdtd-numerical-scheme.md 6.4). Its centre is sample
-// m + 1. This is the provisional excitation of LF-Step 1; the final
-// band-limited excitation is decided in LF-Step 3.
+// m + 1. Empty when lowPassPulse is. This is the provisional excitation of
+// LF-Step 1; the final band-limited excitation is decided in LF-Step 3.
 [[nodiscard]] std::vector<double> differencedLowPassPulse (double sampleRateHz, double cutoffHz);
 
 // A point source on a grid: its position, its eight cells and its signal.

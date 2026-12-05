@@ -147,10 +147,15 @@ TEST_CASE ("FDTD grid: invalid inputs give no grid", "[fdtd]")
     CHECK_FALSE (spatial::FdtdGrid::create (room, soundSpeed, { 200.0, nan }).has_value());
     // More than 2^28 cells (about 9.3e8 here).
     CHECK_FALSE (spatial::FdtdGrid::create ({ 100.0, 100.0, 50.0 }, soundSpeed, { 2000.0, 10.0 }).has_value());
+    // A positive room so small that 1 / d^2 overflows: the time step would
+    // be 0 and the sample rate infinite.
+    CHECK_FALSE (spatial::FdtdGrid::create ({ 1e-200, 1e-200, 1e-200 }, soundSpeed, { 200.0, 10.0 }).has_value());
 
     CHECK_FALSE (spatial::FdtdGrid::withTimeStep (room, { 0, 4, 3 }, soundSpeed, 1e-4).has_value());
     CHECK_FALSE (spatial::FdtdGrid::withTimeStep (room, { 5, 4, 3 }, soundSpeed, 0.0).has_value());
     CHECK_FALSE (spatial::FdtdGrid::withTimeStep (room, { 5, 4, 3 }, soundSpeed, nan).has_value());
+    // A positive time step whose sample rate 1 / dt is infinite.
+    CHECK_FALSE (spatial::FdtdGrid::withTimeStep (room, { 5, 4, 3 }, soundSpeed, 1e-310).has_value());
     CHECK_FALSE (spatial::FdtdGrid::withTimeStep (room, { std::size_t { 1 } << 20, std::size_t { 1 } << 20, 1 }, soundSpeed, 1e-9).has_value());
 }
 

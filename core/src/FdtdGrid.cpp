@@ -24,6 +24,12 @@ bool validRoom (const RoomDimensions& room) noexcept
     return isPositiveFinite (room.widthM) && isPositiveFinite (room.depthM) && isPositiveFinite (room.heightM);
 }
 
+// A time step whose sample rate 1 / dt is also positive and finite.
+bool validTimeStep (double timeStepSeconds) noexcept
+{
+    return isPositiveFinite (timeStepSeconds) && isPositiveFinite (1.0 / timeStepSeconds);
+}
+
 bool withinCellLimit (const std::array<std::size_t, fdtdAxisCount>& counts) noexcept
 {
     const auto limit = FdtdGridSettings::maxCellCount;
@@ -108,14 +114,18 @@ std::optional<FdtdGrid> FdtdGrid::create (const RoomDimensions& room, double spe
     if (! withinCellLimit (counts))
         return std::nullopt;
 
+    // A room of extremely small (positive) size makes 1 / d^2 overflow and
+    // the time step 0; it gets no grid.
     const auto timeStep = FdtdGridSettings::courantSafetyFactor / (speedOfSoundMetresPerSecond * std::sqrt (inverseSpacingSum));
+    if (! validTimeStep (timeStep))
+        return std::nullopt;
     return FdtdGrid (room, counts, speedOfSoundMetresPerSecond, timeStep);
 }
 
 std::optional<FdtdGrid> FdtdGrid::withTimeStep (const RoomDimensions& room, std::array<std::size_t, fdtdAxisCount> cellCounts,
                                                 double speedOfSoundMetresPerSecond, double timeStepSeconds)
 {
-    if (! validRoom (room) || ! isPositiveFinite (speedOfSoundMetresPerSecond) || ! isPositiveFinite (timeStepSeconds)
+    if (! validRoom (room) || ! isPositiveFinite (speedOfSoundMetresPerSecond) || ! validTimeStep (timeStepSeconds)
         || ! withinCellLimit (cellCounts))
         return std::nullopt;
 

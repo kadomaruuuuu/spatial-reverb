@@ -32,6 +32,18 @@ spatial::WaveFieldRequest makeRequest()
     request.durationSeconds = 0.25;
     return request;
 }
+
+// The length of the run (WaveFieldRequest::durationSeconds,
+// docs/wave-acoustics-design.md 6.1): the whole excitation, the direct path
+// to the farthest receiver, then the requested duration.
+std::size_t expectedSamples (const spatial::WaveFieldRequest& request, double sampleRateHz, std::size_t excitationSamples)
+{
+    double farthestM = 0.0;
+    for (const auto& position : request.receiverPositionsM)
+        farthestM = std::max (farthestM, spatial::distance (position, request.sourcePositionM));
+    const auto afterExcitation = std::ceil ((request.durationSeconds + farthestM / request.speedOfSoundMetresPerSecond) * sampleRateHz);
+    return excitationSamples + static_cast<std::size_t> (afterExcitation);
+}
 } // namespace
 
 TEST_CASE ("Wave field entry: the result describes the grid, the excitation and the time frame", "[fdtd]")
@@ -59,10 +71,46 @@ TEST_CASE ("Wave field entry: the result describes the grid, the excitation and 
         sum += value;
     CHECK_THAT (sum, WithinAbs (0.0, 1e-15));
 
-    const auto samples = static_cast<std::size_t> (std::ceil (request.durationSeconds * grid->sampleRateHz()));
+    const auto samples = expectedSamples (request, grid->sampleRateHz(), result->excitation.size());
     REQUIRE (result->receiverSignals.size() == request.receiverPositionsM.size());
     for (const auto& signal : result->receiverSignals)
         CHECK (signal.size() == samples);
+}
+
+TEST_CASE ("Wave field entry: a duration shorter than the excitation still runs the whole excitation", "[fdtd]")
+{
+    // Review of LF-Step 1 (P1): 1 ms is far shorter than the excitation
+    // (131 samples, about 46 ms here). The run must still take in the whole
+    // excitation and its direct path, so that the receiver signals and the
+    // returned excitation describe the same input.
+    auto shortRequest = makeRequest();
+    shortRequest.durationSeconds = 0.001;
+    const auto shortResult = spatial::simulateWaveField (shortRequest);
+    REQUIRE (shortResult.has_value());
+    CHECK (shortResult->completed);
+
+    const auto fs = shortResult->sampleRateHz;
+    const auto excitationSamples = shortResult->excitation.size();
+    REQUIRE (excitationSamples > static_cast<std::size_t> (std::ceil (shortRequest.durationSeconds * fs)));
+    const auto samples = expectedSamples (shortRequest, fs, excitationSamples);
+    // At least the excitation plus the travel time to the farther receiver
+    // (3.03 m, about 25 samples).
+    CHECK (samples >= excitationSamples + 25);
+    for (const auto& signal : shortResult->receiverSignals)
+        CHECK (signal.size() == samples);
+
+    // The short run is the start of a longer one, to the bit: nothing in it
+    // depends on where the run ends.
+    const auto longResult = spatial::simulateWaveField (makeRequest());
+    REQUIRE (longResult.has_value());
+    CHECK (longResult->excitation == shortResult->excitation);
+    for (std::size_t r = 0; r < shortResult->receiverSignals.size(); ++r)
+    {
+        const auto& shortSignal = shortResult->receiverSignals[r];
+        const auto& longSignal = longResult->receiverSignals[r];
+        REQUIRE (longSignal.size() > shortSignal.size());
+        CHECK (std::memcmp (shortSignal.data(), longSignal.data(), shortSignal.size() * sizeof (double)) == 0);
+    }
 }
 
 TEST_CASE ("Wave field entry: the receiver signals are those of the solver, to the bit", "[fdtd]")
@@ -150,6 +198,32 @@ TEST_CASE ("Wave field entry: invalid requests give no result", "[fdtd]")
 
     request = makeRequest();
     request.speedOfSoundMetresPerSecond = nan;
+    CHECK (refused (request));
+
+    // Review of LF-Step 1 (P2): a tiny positive maximum frequency. The grid
+    // keeps its 8 cells per axis, so fs / fc is about 10^303 and the length
+    // of the excitation cannot be an integer; with 10^-4 Hz it is about
+    // 6.7 * 10^7 samples, above the limit of the pulse.
+    request = makeRequest();
+    request.maximumFrequencyHz = 1e-300;
+    CHECK (refused (request));
+    request.maximumFrequencyHz = 1e-4;
+    CHECK (refused (request));
+
+    // A room of 1 mm has a sample rate of about 5 MHz: 60 s would be
+    // 3 * 10^8 samples, above maxSampleCount.
+    request = makeRequest();
+    request.room = { 1e-3, 1e-3, 1e-3 };
+    request.sourcePositionM = { 0.2e-3, 0.3e-3, 0.4e-3 };
+    request.receiverPositionsM = { { 0.7e-3, 0.6e-3, 0.5e-3 } };
+    request.durationSeconds = spatial::WaveFieldRequest::maxDurationSeconds;
+    CHECK (refused (request));
+
+    // A room so small that 1 / d^2 overflows has no grid.
+    request = makeRequest();
+    request.room = { 1e-200, 1e-200, 1e-200 };
+    request.sourcePositionM = { 0.0, 0.0, 0.0 };
+    request.receiverPositionsM = { { 0.0, 0.0, 0.0 } };
     CHECK (refused (request));
 
     // Points on the walls are inside the room.

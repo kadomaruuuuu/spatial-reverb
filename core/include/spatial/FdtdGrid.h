@@ -64,15 +64,17 @@ public:
     //   h = c / (f_max N_lambda), N_a = max(ceil(L_a / h), minCellsPerAxis),
     //   d_a = L_a / N_a, dt = 0.95 / (c sqrt(1/dx^2 + 1/dy^2 + 1/dz^2)).
     // Empty when a value is not finite or not positive, when the points per
-    // wavelength are below the minimum, or when the grid has more than
-    // maxCellCount cells.
+    // wavelength are below the minimum, when the grid has more than
+    // maxCellCount cells, or when the time step or the sample rate 1 / dt is
+    // not positive and finite (a room so small that 1 / d^2 overflows).
     [[nodiscard]] static std::optional<FdtdGrid> create (const RoomDimensions& room, double speedOfSoundMetresPerSecond,
                                                          const FdtdGridSettings& settings);
 
     // A grid with the cell counts and the time step given directly, for
     // tests (for example a Courant number of 1 in a tube of one cell's cross
-    // section). Empty when a value is not finite or not positive, when a
-    // cell count is 0, when the grid has more than maxCellCount cells, or
+    // section). Empty when a value (or the sample rate 1 / dt) is not finite
+    // or not positive, when a cell count is 0, when the grid has more than
+    // maxCellCount cells, or
     // when the time step breaks the stability condition
     //   c^2 dt^2 sum(1 / d_a^2) <= 1 (+ stabilityTolerance),
     // where the sum runs over the axes with at least two cells: an axis of

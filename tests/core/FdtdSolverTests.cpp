@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -312,6 +313,38 @@ TEST_CASE ("FDTD solver: an excitation without DC does not raise the mean pressu
     double peakWithDc = 0.0;
     run (spatial::lowPassPulse (grid->sampleRateHz(), 180.0), meanWithDc, peakWithDc);
     CHECK (meanWithDc > 1e-3 * peakWithDc);
+}
+
+TEST_CASE ("FDTD excitation: a pulse that cannot be made is empty for any finite inputs", "[fdtd]")
+{
+    // Review of LF-Step 1 (P2): the half length ceil(4 fs / fc) is checked
+    // as a double before it becomes an integer.
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto largest = std::numeric_limits<double>::max();
+    const auto limit = static_cast<double> (spatial::LowPassPulseShape::maxHalfWidthSamples);
+
+    // fs / fc of about 10^303, and a ratio that overflows to infinity.
+    CHECK (spatial::lowPassPulse (1000.0, 1e-300).empty());
+    CHECK (spatial::differencedLowPassPulse (1000.0, 1e-300).empty());
+    CHECK (spatial::lowPassPulse (largest, 1.0).empty());
+    CHECK (spatial::differencedLowPassPulse (largest, 1.0).empty());
+
+    // Just above the limit of the half length.
+    const auto fs = 1000.0;
+    const auto overLimit = spatial::LowPassPulseShape::halfWidthPeriods * fs / (limit + 0.5);
+    CHECK (spatial::lowPassPulse (fs, overLimit).empty());
+
+    // Not finite, not positive, or not below the Nyquist frequency.
+    CHECK (spatial::lowPassPulse (nan, 100.0).empty());
+    CHECK (spatial::lowPassPulse (1000.0, nan).empty());
+    CHECK (spatial::lowPassPulse (1000.0, 0.0).empty());
+    CHECK (spatial::lowPassPulse (-1000.0, 100.0).empty());
+    CHECK (spatial::lowPassPulse (1000.0, 500.0).empty());
+
+    // A pulse within the limit has 2 ceil(4 fs / fc) + 1 samples, and the
+    // differenced one 2 more.
+    CHECK (spatial::lowPassPulse (1000.0, 4.0).size() == 2001);
+    CHECK (spatial::differencedLowPassPulse (1000.0, 4.0).size() == 2003);
 }
 
 TEST_CASE ("FDTD solver: a run stops at the next step when asked and reports its progress", "[fdtd]")

@@ -26,6 +26,13 @@ struct WaveFieldRequest
     static constexpr double defaultPointsPerWavelength = 10.0;
     // Longest duration accepted (the longest IR is 10 s).
     static constexpr double maxDurationSeconds = 60.0;
+    // Longest run accepted, in samples of the simulation's own rate (2^24,
+    // 128 MiB per receiver signal). A guard against requests whose grid has
+    // a very high sample rate (a room of millimetres) or whose excitation is
+    // very long (a maximum frequency far below the room's lowest mode); a
+    // 10 s IR at 1 kHz and 10 points per wavelength needs about 2 * 10^5.
+    // The real budget is set in LF-Step 5.
+    static constexpr std::size_t maxSampleCount = std::size_t { 1 } << 24;
 
     RoomDimensions room;
     double speedOfSoundMetresPerSecond = 0.0;
@@ -35,6 +42,11 @@ struct WaveFieldRequest
     double maximumFrequencyHz = 200.0;
     // Grid points per wavelength at maximumFrequencyHz.
     double pointsPerWavelength = defaultPointsPerWavelength;
+    // Length of the response wanted after the excitation and the direct path
+    // (T). The run lasts the whole excitation (L samples), the travel time to
+    // the farthest receiver and then T: L + ceil((T + d_max / c) fs) samples
+    // (docs/wave-acoustics-design.md 6.1). The excitation is never cut off,
+    // however short T is.
     double durationSeconds = 1.0;
 };
 
@@ -51,7 +63,8 @@ struct WaveFieldResult
 {
     // receiverSignals[r][n]: the pressure (Pa) at receiver r at time
     // timeOriginSeconds + n / sampleRateHz, in response to `excitation`.
-    // Shorter than requested when the run was stopped.
+    // Each has the length of the run (see WaveFieldRequest::durationSeconds);
+    // shorter when the run was stopped.
     std::vector<std::vector<double>> receiverSignals;
     // The simulation's own sample rate (not the host's).
     double sampleRateHz = 0.0;
@@ -74,8 +87,10 @@ struct WaveFieldResult
 // then has completed = false); progress, if given, receives the fraction
 // done. Empty when the request is not valid: a grid cannot be made for it
 // (see FdtdGrid::create), there is no receiver, a position is outside the
-// room or not finite, or the duration is not positive or above
-// maxDurationSeconds.
+// room or not finite, the duration is not positive or above
+// maxDurationSeconds, the excitation cannot be made for the grid's sample
+// rate (see lowPassPulse), or the run would be longer than maxSampleCount
+// samples. These checks come before any large allocation.
 [[nodiscard]] std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& request, const std::function<bool()>& keepGoing = {},
                                                                 const std::function<void (double)>& progress = {});
 

@@ -582,8 +582,10 @@ LF-Step 0 は 2026-12-05 にマージされた（Pull Request #13）。
 行ったこと:
 
 - `core/` に `FdtdGrid`、`FdtdSolver`、`AcousticExcitation`、`AcousticReceiver`、`ModalAnalyzer`、`WaveField` を足した（式は acoustic-model.md 8 節）。JUCE には依存しない。依存も足していない。
-- テスト 41 件（`tests/core/Fdtd*Tests.cpp`、`ModalAnalyzerTests.cpp`、`WaveFieldTests.cpp`。タグ `[fdtd]`）。テスト用の 2 つの別の計算（スタガード格子、離散系のモードの和）を `tests/core/FdtdReferences.h` に置いた（製品のコードには入れない）。許容差、方法、結果は wave-acoustics-validation.md 2.1、3.1 節。
+- テスト 43 件（`tests/core/Fdtd*Tests.cpp`、`ModalAnalyzerTests.cpp`、`WaveFieldTests.cpp`。タグ `[fdtd]`）。テスト用の 2 つの別の計算（スタガード格子、離散系のモードの和）を `tests/core/FdtdReferences.h` に置いた（製品のコードには入れない）。許容差、方法、結果は wave-acoustics-validation.md 2.1、3.1 節。
 - 計測（ctest の外）: `spatial_core_bench` の `"[!benchmark]"` に 3 つの大きさの格子の更新の速さを、`"[report][fdtd]"` に更新の速さ、格子の収束、補間の幅を足した。結果は wave-acoustics-benchmark.md 7 節、fdtd-numerical-scheme.md 14 節。
 - 1 波長あたりの点数: 報告を動かす前に決めた基準（上限周波数までのすべてのモードが連続系の 2 % 以内）では 8 点になった。初期値を 10 点から 8 点に下げるかは、所有者の判断を待つ（コードの既定値は 10 点のまま。fdtd-numerical-scheme.md 5.4 節）。
+
+- PR #14 のレビュー（2026-12-05）で 2 件を直した。P1: 入口が要求の長さだけを計算していたので、要求が励振より短いと励振が途中で切れたまま `completed` が真になった。計算の長さを、励振の長さ、いちばん遠い受音点までの直接音、要求の長さの和にした（wave-acoustics-design.md 6.1 節の式）。P2: 励振の長さを、正の有限の入力でも範囲を確かめずに整数に変えていた（上限周波数がきわめて小さいと未定義の動作）。整数に変える前に確かめ、上限（窓の半分の幅 `2²⁰`、計算の長さ `2²⁴` サンプル）を超える要求を受け付けないようにした。同じ確認で、時間刻みが 0 になるきわめて小さい部屋も格子を作らないようにした。テストを 2 件足した（wave-acoustics-validation.md 2.1 節）。
 
 手を付けていないもの: 吸音境界、帯域制限の励振の正式な形とその除去、直接音の分離、合成、`spatial_cli`、プラグイン、画面、並列化、単精度。

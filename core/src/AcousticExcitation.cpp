@@ -48,7 +48,12 @@ std::vector<double> lowPassPulse (double sampleRateHz, double cutoffHz)
         || cutoffHz >= 0.5 * sampleRateHz)
         return {};
 
-    const auto half = static_cast<std::size_t> (std::ceil (LowPassPulseShape::halfWidthPeriods * sampleRateHz / cutoffHz));
+    // Check the half length as a double before it becomes an integer: the
+    // ratio of two finite values can exceed any integer (or be infinite).
+    const auto halfSamples = std::ceil (LowPassPulseShape::halfWidthPeriods * sampleRateHz / cutoffHz);
+    if (! (halfSamples <= static_cast<double> (LowPassPulseShape::maxHalfWidthSamples)))
+        return {};
+    const auto half = static_cast<std::size_t> (halfSamples);
     const auto length = 2 * half + 1;
     const auto normalisedCutoff = 2.0 * cutoffHz / sampleRateHz;
     const auto windowScale = 1.0 / besselI0 (LowPassPulseShape::kaiserBeta);

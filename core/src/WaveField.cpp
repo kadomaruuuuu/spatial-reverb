@@ -5,6 +5,7 @@
 #include "spatial/FdtdGrid.h"
 #include "spatial/FdtdSolver.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -47,13 +48,25 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
     if (pulse.empty())
         return std::nullopt;
 
+    // The length of the run (docs/wave-acoustics-design.md 6.1): the whole
+    // excitation, the direct path to the farthest receiver, then the
+    // requested duration. Checked as a double before it becomes an integer.
+    double farthestM = 0.0;
+    for (const auto& position : request.receiverPositionsM)
+        farthestM = std::max (farthestM, distance (position, request.sourcePositionM));
+    const auto afterExcitationSamples =
+        std::ceil ((request.durationSeconds + farthestM / request.speedOfSoundMetresPerSecond) * grid->sampleRateHz());
+    const auto samplesLeft = static_cast<double> (WaveFieldRequest::maxSampleCount) - static_cast<double> (pulse.size());
+    if (! (afterExcitationSamples <= samplesLeft))
+        return std::nullopt;
+    const auto sampleCount = pulse.size() + static_cast<std::size_t> (afterExcitationSamples);
+
     const AcousticExcitation source (*grid, request.sourcePositionM, std::move (pulse));
     std::vector<AcousticReceiver> receivers;
     receivers.reserve (request.receiverPositionsM.size());
     for (const auto& position : request.receiverPositionsM)
         receivers.emplace_back (*grid, position);
 
-    const auto sampleCount = static_cast<std::size_t> (std::ceil (request.durationSeconds * grid->sampleRateHz()));
     auto run = runFdtd (*grid, source, receivers, sampleCount, keepGoing, progress);
 
     WaveFieldResult result;
