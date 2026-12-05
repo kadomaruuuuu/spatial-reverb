@@ -10,5 +10,6 @@
 2. [docs/development-plan.md](docs/development-plan.md) — いまどの Step か、次に何をするか
 3. [docs/requirements.md](docs/requirements.md) — 要件と未決事項
 4. 担当する部分の設計書（`docs/acoustic-model.md`、`docs/dsp-design.md`、`docs/threading-model.md`、`docs/gui-design.md`）
+5. 低域の波動音響シミュレーション（LF-Step）を担当するときは、[docs/wave-acoustics-design.md](docs/wave-acoustics-design.md) と、そこから指す 5 つの文書
 
-Step 9（プリセットと状態管理）まで承認された。Step 10（品質改善とリリース準備）を実装中。
+Step 10（品質改善とリリース準備）まで承認された（版 1.0.0）。低域の波動音響シミュレーション（FDTD）を足す計画の LF-Step 0（現状調査と基本設計）がレビュー待ち。LF-Step の製品のコードはまだない。
