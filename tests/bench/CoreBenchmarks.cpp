@@ -3,8 +3,12 @@
 //   build/release/tests/spatial_core_bench --benchmark-samples 50
 
 #include <spatial/AcousticAnalyzer.h>
+#include <spatial/AcousticExcitation.h>
 #include <spatial/AcousticMaterial.h>
+#include <spatial/AcousticReceiver.h>
 #include <spatial/BandSplit.h>
+#include <spatial/FdtdGrid.h>
+#include <spatial/FdtdSolver.h>
 #include <spatial/Fft.h>
 #include <spatial/Hrtf.h>
 #include <spatial/ImageSourceEngine.h>
@@ -12,6 +16,7 @@
 #include <spatial/IrTimeFrame.h>
 #include <spatial/LateReverb.h>
 #include <spatial/Medium.h>
+#include <spatial/ModalAnalyzer.h>
 #include <spatial/RandomStream.h>
 #include <spatial/RayTracingEngine.h>
 #include <spatial/Reflection.h>
@@ -1089,4 +1094,416 @@ TEST_CASE ("Ray tracing cost and truncation on the spatial presets", "[report][p
         }
     }
     CHECK (rooms == 9);
+}
+
+// ---------------------------------------------------------------------------
+// Low-frequency wave simulation, LF-Step 1 (docs/wave-acoustics-benchmark.md
+// 7, docs/wave-acoustics-validation.md 2, items 7 and 11).
+
+namespace
+{
+constexpr double fdtdSoundSpeed = 343.21; // 20 degC, as wave-acoustics-benchmark.md 3
+
+struct FdtdBenchGrid
+{
+    const char* name;
+    spatial::RoomDimensions room;
+    double maximumFrequencyHz;
+};
+
+// Three sizes: fits in the L2 cache, in the L3 cache, and neither
+// (wave-acoustics-benchmark.md 3).
+const std::array fdtdBenchGrids { FdtdBenchGrid { "Living Room 5 x 4 x 3 m, 200 Hz", { 5.0, 4.0, 3.0 }, 200.0 },
+                                  FdtdBenchGrid { "Living Room 5 x 4 x 3 m, 800 Hz", { 5.0, 4.0, 3.0 }, 800.0 },
+                                  FdtdBenchGrid { "Large Hall 20 x 15 x 8 m, 400 Hz", { 20.0, 15.0, 8.0 }, 400.0 } };
+
+spatial::FdtdGrid makeBenchGrid (const FdtdBenchGrid& entry, double pointsPerWavelength = 10.0)
+{
+    const auto grid = spatial::FdtdGrid::create (entry.room, fdtdSoundSpeed, { entry.maximumFrequencyHz, pointsPerWavelength });
+    REQUIRE (grid.has_value());
+    return *grid;
+}
+
+std::string gridText (const spatial::FdtdGrid& grid)
+{
+    return std::to_string (grid.cellCount (0)) + " x " + std::to_string (grid.cellCount (1)) + " x " + std::to_string (grid.cellCount (2));
+}
+
+std::complex<double> fdtdDtft (std::span<const double> signal, double sampleRateHz, double frequencyHz, std::size_t end)
+{
+    std::complex<double> sum {};
+    end = std::min (end, signal.size());
+    for (std::size_t n = 0; n < end; ++n)
+        sum += signal[n] * std::polar (1.0, -2.0 * std::numbers::pi * frequencyHz * static_cast<double> (n) / sampleRateHz);
+    return sum;
+}
+
+// One free-field measurement of A(f) = (R(f) / S(f)) / E(f): R the received
+// signal up to the first unwanted reflection, S the excitation, E the
+// expected response (sum over the given sources of exp(-j k r) / r: the
+// source itself, and its mirror images where a wall is wanted).
+struct FreeFieldPoint
+{
+    std::vector<spatial::Vec3> sources; // the source and the wanted image sources
+    spatial::Vec3 receiver;
+};
+
+struct FreeFieldMeasurement
+{
+    std::vector<std::complex<double>> response; // per frequency
+    bool windowLongEnough = false;
+};
+
+// Distance from p to the first image of q in the walls not listed as wanted.
+double firstUnwantedImageDistance (const spatial::RoomDimensions& room, const spatial::Vec3& source, const spatial::Vec3& receiver,
+                                   const std::vector<spatial::Face>& wanted)
+{
+    const std::array<spatial::Vec3, spatial::faceCount> images { spatial::Vec3 { -source.x, source.y, source.z },
+                                                                  spatial::Vec3 { 2.0 * room.widthM - source.x, source.y, source.z },
+                                                                  spatial::Vec3 { source.x, -source.y, source.z },
+                                                                  spatial::Vec3 { source.x, 2.0 * room.depthM - source.y, source.z },
+                                                                  spatial::Vec3 { source.x, source.y, -source.z },
+                                                                  spatial::Vec3 { source.x, source.y, 2.0 * room.heightM - source.z } };
+    double nearest = std::numeric_limits<double>::infinity();
+    for (std::size_t face = 0; face < spatial::faceCount; ++face)
+    {
+        if (std::find (wanted.begin(), wanted.end(), static_cast<spatial::Face> (face)) != wanted.end())
+            continue;
+        nearest = std::min (nearest, spatial::distance (images[face], receiver));
+    }
+    // Second-order images over a wanted wall and an unwanted one are farther
+    // than the first-order image over the unwanted wall alone.
+    return nearest;
+}
+
+// The excitation is the unit-sum low-pass pulse with its cutoff at 1.2 f_max
+// (as the free-field tests).
+std::vector<FreeFieldMeasurement> measureFreeField (const spatial::FdtdGrid& grid, double maximumFrequencyHz, const spatial::Vec3& source,
+                                                    const std::vector<FreeFieldPoint>& points, const std::vector<spatial::Face>& wantedWalls,
+                                                    const std::vector<double>& frequencies)
+{
+    const auto fs = grid.sampleRateHz();
+    const auto pulse = spatial::lowPassPulse (fs, 1.2 * maximumFrequencyHz);
+    REQUIRE_FALSE (pulse.empty());
+    std::vector<spatial::AcousticReceiver> receivers;
+    std::vector<std::size_t> windows;
+    std::size_t longest = 0;
+    for (const auto& point : points)
+    {
+        receivers.emplace_back (grid, point.receiver);
+        const auto unwanted = firstUnwantedImageDistance (grid.dimensions(), source, point.receiver, wantedWalls);
+        const auto window = static_cast<std::size_t> (std::floor (unwanted / grid.speedOfSound() * fs)) - 1;
+        windows.push_back (window);
+        longest = std::max (longest, window);
+    }
+    const spatial::AcousticExcitation excitation (grid, source, pulse);
+    const auto run = spatial::runFdtd (grid, excitation, receivers, longest);
+    REQUIRE (run.completed);
+
+    std::vector<FreeFieldMeasurement> result;
+    for (std::size_t r = 0; r < points.size(); ++r)
+    {
+        double lastArrival = 0.0;
+        for (const auto& s : points[r].sources)
+            lastArrival = std::max (lastArrival, spatial::distance (s, points[r].receiver));
+        FreeFieldMeasurement m;
+        m.windowLongEnough = static_cast<std::size_t> (std::ceil (lastArrival / grid.speedOfSound() * fs)) + pulse.size() + 10 <= windows[r];
+        for (const auto f : frequencies)
+        {
+            const auto k = 2.0 * std::numbers::pi * f / grid.speedOfSound();
+            std::complex<double> expected {};
+            for (const auto& s : points[r].sources)
+            {
+                const auto d = spatial::distance (s, points[r].receiver);
+                expected += std::polar (1.0 / d, -k * d);
+            }
+            const auto received = fdtdDtft (run.receiverSignals[r], fs, f, windows[r]) / fdtdDtft (pulse, fs, f, pulse.size());
+            m.response.push_back (received / expected);
+        }
+        result.push_back (std::move (m));
+    }
+    return result;
+}
+
+double toDb (std::complex<double> value)
+{
+    return 20.0 * std::log10 (std::abs (value));
+}
+} // namespace
+
+TEST_CASE ("FDTD benchmarks", "[!benchmark]")
+{
+    for (const auto& entry : fdtdBenchGrids)
+    {
+        const auto grid = makeBenchGrid (entry);
+        spatial::FdtdSolver solver (grid);
+        // A pulse in the field, so that the update works on real numbers.
+        const spatial::AcousticExcitation source (grid, { 0.31 * entry.room.widthM, 0.37 * entry.room.depthM, 0.41 * entry.room.heightM },
+                                                  spatial::lowPassPulse (grid.sampleRateHz(), 1.2 * entry.maximumFrequencyHz));
+        for (std::size_t n = 0; n < source.signal().size(); ++n)
+            solver.advance (source.weights(), source.gain() * source.value (n));
+
+        BENCHMARK ("FdtdSolver::advance, " + std::string (entry.name) + " (" + gridText (grid) + ", " + std::to_string (grid.cellCount()) + " cells)")
+        {
+            solver.advance();
+            return solver.current()[0];
+        };
+    }
+}
+
+// The speed of the single-threaded reference solver (wave-acoustics-
+// benchmark.md 7): FdtdSolver::advance alone, and runFdtd with the source and
+// two receivers. Each run does about 2e8 cell updates; median of 5 runs.
+TEST_CASE ("FDTD update speed report", "[report][fdtd]")
+{
+    const auto median = [] (std::vector<double> values) {
+        std::sort (values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    std::cout << std::fixed << "FDTD update speed, 1 thread, double, 10 points per wavelength, c = " << fdtdSoundSpeed << " m/s\n";
+    for (const auto& entry : fdtdBenchGrids)
+    {
+        const auto grid = makeBenchGrid (entry);
+        const auto steps = std::max<std::size_t> (20, static_cast<std::size_t> (2e8 / static_cast<double> (grid.cellCount())));
+        const auto updates = static_cast<double> (steps) * static_cast<double> (grid.cellCount());
+        const spatial::AcousticExcitation source (grid, { 0.31 * entry.room.widthM, 0.37 * entry.room.depthM, 0.41 * entry.room.heightM },
+                                                  spatial::differencedLowPassPulse (grid.sampleRateHz(), 1.2 * entry.maximumFrequencyHz));
+        const std::vector<spatial::AcousticReceiver> receivers { spatial::AcousticReceiver (grid, { 0.7 * entry.room.widthM, 0.6 * entry.room.depthM, 0.4 * entry.room.heightM }),
+                                                                 spatial::AcousticReceiver (grid, { 0.72 * entry.room.widthM, 0.6 * entry.room.depthM, 0.4 * entry.room.heightM }) };
+
+        std::vector<double> solverRates;
+        std::vector<double> runRates;
+        for (int run = 0; run < 5; ++run)
+        {
+            spatial::FdtdSolver solver (grid);
+            auto start = std::chrono::steady_clock::now();
+            for (std::size_t n = 0; n < steps; ++n)
+                solver.advance (source.weights(), source.gain() * source.value (n));
+            solverRates.push_back (updates / std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count());
+            REQUIRE (std::isfinite (solver.current()[0]));
+
+            start = std::chrono::steady_clock::now();
+            const auto result = spatial::runFdtd (grid, source, receivers, steps + 1);
+            runRates.push_back (updates / std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count());
+            REQUIRE (result.completed);
+        }
+        std::cout << "  " << entry.name << ": " << gridText (grid) << " = " << grid.cellCount() << " cells, " << std::setprecision (1)
+                  << static_cast<double> (grid.pressureMemoryBytes()) / 1048576.0 << " MiB, fs " << grid.sampleRateHz() << " Hz, " << steps << " steps\n"
+                  << "    advance: " << std::setprecision (2) << median (solverRates) / 1e9 << " x 1e9 updates/s (" << std::setprecision (3)
+                  << 1e9 / median (solverRates) << " ns each), runFdtd with 2 receivers: " << std::setprecision (2) << median (runRates) / 1e9
+                  << " x 1e9 updates/s (" << std::setprecision (3) << 1e9 / median (runRates) << " ns each)\n";
+    }
+}
+
+// Validation 2, item 11 (grid convergence) and the choice of the default
+// points per wavelength. The criterion, written before running: the default
+// is the smallest of 6, 8, 10, 12 and 16 points for which every mode up to
+// f_max (not only up to the crossover f_max / 2) is within 2 % of the
+// continuous frequency, in every room below. The free-field numbers are
+// reported next to it; the decision is the owner's.
+//
+// The discrete mode frequencies come from the formula (fdtd-numerical-
+// scheme.md 5.3); the tests of validation 3 check that the simulation's
+// peaks sit there. The free field is simulated (as validation 2, item 5).
+TEST_CASE ("FDTD grid convergence report", "[report][fdtd]")
+{
+    const std::array<double, 5> densities { 6.0, 8.0, 10.0, 12.0, 16.0 };
+    const std::array rooms { std::pair { "Small Room 3 x 3 x 2.5 m", spatial::RoomDimensions { 3.0, 3.0, 2.5 } },
+                             std::pair { "Living Room 5 x 4 x 3 m", spatial::RoomDimensions { 5.0, 4.0, 3.0 } },
+                             std::pair { "6 x 4 x 3 m", spatial::RoomDimensions { 6.0, 4.0, 3.0 } },
+                             std::pair { "Studio 8 x 6 x 3.5 m", spatial::RoomDimensions { 8.0, 6.0, 3.5 } },
+                             std::pair { "12.3 x 7.9 x 4.1 m", spatial::RoomDimensions { 12.3, 7.9, 4.1 } },
+                             std::pair { "Large Hall 20 x 15 x 8 m", spatial::RoomDimensions { 20.0, 15.0, 8.0 } } };
+
+    std::cout << std::fixed << "Largest |f_discrete / f_continuous - 1| [%] of the modes up to f_max (up to f_max / 2 in brackets), c = " << fdtdSoundSpeed << " m/s\n";
+    std::array<double, densities.size()> worstUpToMaximum {};
+    for (const auto maximum : { 200.0, 400.0, 800.0 })
+    {
+        for (const auto& [name, room] : rooms)
+        {
+            if (maximum == 800.0 && room.widthM > 10.0)
+                continue; // 2.6e8 modes of the hall are not needed for the trend
+            std::cout << "  " << std::setw (26) << std::left << name << std::right << std::setw (4) << static_cast<int> (maximum) << " Hz:";
+            for (std::size_t d = 0; d < densities.size(); ++d)
+            {
+                const auto grid = spatial::FdtdGrid::create (room, fdtdSoundSpeed, { maximum, densities[d] });
+                REQUIRE (grid.has_value());
+                double upToMaximum = 0.0;
+                double upToCrossover = 0.0;
+                for (const auto& mode : spatial::rigidRoomModes (*grid, maximum))
+                {
+                    const auto error = std::abs (mode.discreteFrequencyHz / mode.continuousFrequencyHz - 1.0);
+                    upToMaximum = std::max (upToMaximum, error);
+                    if (mode.continuousFrequencyHz <= 0.5 * maximum)
+                        upToCrossover = std::max (upToCrossover, error);
+                }
+                worstUpToMaximum[d] = std::max (worstUpToMaximum[d], upToMaximum);
+                std::cout << "  " << static_cast<int> (densities[d]) << " pt " << std::setprecision (3) << 100.0 * upToMaximum << " (" << 100.0 * upToCrossover << ")";
+            }
+            std::cout << "\n";
+        }
+    }
+    std::cout << "  worst over the rooms, up to f_max:";
+    for (std::size_t d = 0; d < densities.size(); ++d)
+        std::cout << "  " << static_cast<int> (densities[d]) << " pt " << std::setprecision (3) << 100.0 * worstUpToMaximum[d] << " % (x N^2: "
+                  << std::setprecision (1) << 100.0 * worstUpToMaximum[d] * densities[d] * densities[d] << ")";
+    std::cout << "\n";
+
+    // Cost of each density for the rooms of wave-acoustics-benchmark.md 3 at
+    // 400 Hz and 2 s (the cells and updates follow from the grid; no time is measured).
+    std::cout << "Cells and updates for 2 s at 400 Hz:\n";
+    for (const auto& [name, room] : rooms)
+    {
+        std::cout << "  " << std::setw (26) << std::left << name << std::right;
+        for (const auto density : densities)
+        {
+            const auto grid = spatial::FdtdGrid::create (room, fdtdSoundSpeed, { 400.0, density });
+            REQUIRE (grid.has_value());
+            const auto updates = std::ceil (2.0 * grid->sampleRateHz()) * static_cast<double> (grid->cellCount());
+            std::cout << "  " << static_cast<int> (density) << " pt " << std::setw (9) << grid->cellCount() << " cells " << std::setprecision (1)
+                      << std::scientific << updates << std::fixed;
+        }
+        std::cout << "\n";
+    }
+
+    // The free field: room 10.4 m cube at 400 Hz (larger than in the tests,
+    // so that the window holds the longer margin of the 6-point grid). The
+    // source and the receivers sit on the cell centres nearest to the points
+    // below, so that the interpolation (item 7, the next report) does not mix
+    // in; E uses the actual distances. The phase of A is compared with
+    // -(k_num - k) r from the dispersion relation (in brackets).
+    const spatial::RoomDimensions freeRoom { 10.4, 10.4, 10.4 };
+    const std::array<spatial::Vec3, 5> nominal { spatial::Vec3 { 4.2, 4.9, 4.9 }, spatial::Vec3 { 5.2, 4.9, 4.9 }, spatial::Vec3 { 6.2, 4.9, 4.9 },
+                                                 spatial::Vec3 { 4.78, 5.48, 5.48 }, spatial::Vec3 { 5.36, 6.06, 6.06 } };
+    const std::array<const char*, 4> pointNames { "axial 1 m", "axial 2 m", "diagonal 1 m", "diagonal 2 m" };
+    const std::vector<double> frequencies { 50.0, 100.0, 200.0, 400.0 };
+    std::cout << "Free field, 10.4 m cube, f_max 400 Hz, on cell centres: A = (R / S) / E in dB and degrees (predicted phase) at 50, 100, 200, 400 Hz\n";
+    for (const auto density : densities)
+    {
+        const auto grid = spatial::FdtdGrid::create (freeRoom, fdtdSoundSpeed, { 400.0, density });
+        REQUIRE (grid.has_value());
+        const auto snap = [&] (const spatial::Vec3& p) {
+            return grid->cellCentreM (static_cast<std::size_t> (p.x / grid->spacingM (0)), static_cast<std::size_t> (p.y / grid->spacingM (1)),
+                                      static_cast<std::size_t> (p.z / grid->spacingM (2)));
+        };
+        const auto source = snap (nominal[0]);
+        std::vector<FreeFieldPoint> points;
+        for (std::size_t r = 1; r < nominal.size(); ++r)
+            points.push_back ({ { source }, snap (nominal[r]) });
+        const auto start = std::chrono::steady_clock::now();
+        const auto measured = measureFreeField (*grid, 400.0, source, points, {}, frequencies);
+        const auto seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+        std::cout << "  " << static_cast<int> (density) << " points (" << gridText (*grid) << ", " << std::setprecision (2) << seconds << " s); phase velocity at 200 / 400 Hz: axial "
+                  << std::setprecision (3) << 100.0 * (grid->phaseVelocity (200.0, { 1.0, 0.0, 0.0 }) / fdtdSoundSpeed - 1.0) << " / "
+                  << 100.0 * (grid->phaseVelocity (400.0, { 1.0, 0.0, 0.0 }) / fdtdSoundSpeed - 1.0) << " %, diagonal "
+                  << 100.0 * (grid->phaseVelocity (200.0, { 1.0, 1.0, 1.0 }) / fdtdSoundSpeed - 1.0) << " / "
+                  << 100.0 * (grid->phaseVelocity (400.0, { 1.0, 1.0, 1.0 }) / fdtdSoundSpeed - 1.0) << " %\n";
+        for (std::size_t r = 0; r < points.size(); ++r)
+        {
+            REQUIRE (measured[r].windowLongEnough);
+            std::cout << "    " << std::setw (13) << std::left << pointNames[r] << std::right;
+            const auto direction = points[r].receiver - source;
+            const auto distanceM = spatial::length (direction);
+            for (std::size_t f = 0; f < frequencies.size(); ++f)
+            {
+                const auto omega = 2.0 * std::numbers::pi * frequencies[f];
+                const auto predicted = -(omega / grid->phaseVelocity (frequencies[f], direction) - omega / fdtdSoundSpeed) * distanceM;
+                std::cout << "  " << std::setprecision (3) << std::showpos << toDb (measured[r].response[f]) << " dB " << std::setprecision (2)
+                          << std::arg (measured[r].response[f]) * 180.0 / std::numbers::pi << " (" << predicted * 180.0 / std::numbers::pi << ") deg" << std::noshowpos;
+            }
+            std::cout << "\n";
+        }
+    }
+}
+
+// Validation 2, item 7: how much the amplitude and the arrival time change
+// with the position of the receiver (and of the source) inside a cell, on
+// coarse grids, in the free field and 0.1 m from a wall. The arrival time is
+// taken from the phase of A: -arg(A) / (2 pi f) is how much later than
+// expected the component at f arrives.
+TEST_CASE ("FDTD interpolation spread report", "[report][fdtd]")
+{
+    constexpr double maximum = 400.0;
+    const std::vector<double> frequencies { 50.0, 100.0, 200.0, 400.0 };
+    const auto report = [&] (const char* label, const std::vector<FreeFieldMeasurement>& measured, double fs)
+    {
+        std::cout << "    " << label << " (" << measured.size() << " positions):";
+        for (std::size_t f = 0; f < frequencies.size(); ++f)
+        {
+            double lowDb = 1e9, highDb = -1e9, lowDelay = 1e9, highDelay = -1e9;
+            for (const auto& m : measured)
+            {
+                REQUIRE (m.windowLongEnough);
+                const auto db = toDb (m.response[f]);
+                const auto delay = -std::arg (m.response[f]) / (2.0 * std::numbers::pi * frequencies[f]);
+                lowDb = std::min (lowDb, db);
+                highDb = std::max (highDb, db);
+                lowDelay = std::min (lowDelay, delay);
+                highDelay = std::max (highDelay, delay);
+            }
+            std::cout << "  " << static_cast<int> (frequencies[f]) << " Hz: " << std::setprecision (3) << std::showpos << lowDb << ".." << highDb << std::noshowpos
+                      << " dB, delay " << std::setprecision (1) << 1e6 * lowDelay << ".." << 1e6 * highDelay << " us (" << std::setprecision (3)
+                      << (highDelay - lowDelay) * fs << " dt)";
+        }
+        std::cout << "\n";
+    };
+
+    std::cout << std::fixed << "Interpolation spread, f_max " << maximum << " Hz: min..max of A in dB and of the extra delay\n";
+    for (const auto density : { 6.0, 8.0, 10.0 })
+    {
+        // Free field: receivers on a 4 x 4 x 4 lattice of positions inside
+        // one cell, about 1.5 m from the source.
+        const spatial::RoomDimensions freeRoom { 10.4, 10.4, 10.4 };
+        const auto grid = spatial::FdtdGrid::create (freeRoom, fdtdSoundSpeed, { maximum, density });
+        REQUIRE (grid.has_value());
+        const spatial::Vec3 source { 4.2, 4.9, 4.9 };
+        const auto base = grid->cellCentreM (static_cast<std::size_t> (5.45 / grid->spacingM (0)), static_cast<std::size_t> (5.5 / grid->spacingM (1)),
+                                             static_cast<std::size_t> (5.5 / grid->spacingM (2)));
+        std::vector<FreeFieldPoint> points;
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b)
+                for (int c = 0; c < 4; ++c)
+                    points.push_back ({ { source }, { base.x + 0.25 * a * grid->spacingM (0), base.y + 0.25 * b * grid->spacingM (1), base.z + 0.25 * c * grid->spacingM (2) } });
+        std::cout << "  " << static_cast<int> (density) << " points, h = " << std::setprecision (4) << grid->spacingM (0) << " m:\n";
+        report ("receiver in a cell, free field", measureFreeField (*grid, 400.0, source, points, {}, frequencies), grid->sampleRateHz());
+
+        // The source moved inside a cell (8 corners of a half-cell cube),
+        // receiver fixed.
+        std::vector<FreeFieldMeasurement> moved;
+        const auto sourceBase = grid->cellCentreM (static_cast<std::size_t> (4.2 / grid->spacingM (0)), static_cast<std::size_t> (4.9 / grid->spacingM (1)),
+                                                   static_cast<std::size_t> (4.9 / grid->spacingM (2)));
+        for (int corner = 0; corner < 8; ++corner)
+        {
+            const spatial::Vec3 s { sourceBase.x + 0.5 * (corner & 1) * grid->spacingM (0), sourceBase.y + 0.5 * ((corner >> 1) & 1) * grid->spacingM (1),
+                                    sourceBase.z + 0.5 * ((corner >> 2) & 1) * grid->spacingM (2) };
+            auto m = measureFreeField (*grid, maximum, s, { { { s }, { 5.48, 5.62, 5.31 } } }, {}, frequencies);
+            moved.push_back (std::move (m.front()));
+        }
+        report ("source in a cell, free field", moved, grid->sampleRateHz());
+
+        // 0.1 m (and 0.1 m + h/4, + h/2) from the wall x = 0, with the
+        // mirror image as part of the expected response.
+        const spatial::RoomDimensions wallRoom { 4.9, 9.2, 9.2 };
+        const auto wallGrid = spatial::FdtdGrid::create (wallRoom, fdtdSoundSpeed, { maximum, density });
+        REQUIRE (wallGrid.has_value());
+        const spatial::Vec3 wallSource { 0.8, 4.6, 4.6 };
+        const spatial::Vec3 image { -0.8, 4.6, 4.6 };
+        std::vector<FreeFieldPoint> nearWall;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                for (int c = 0; c < 3; ++c)
+                    nearWall.push_back ({ { wallSource, image }, { 0.1 + 0.25 * a * wallGrid->spacingM (0), 5.4 + b * wallGrid->spacingM (1) / 3.0, 4.6 + c * wallGrid->spacingM (2) / 3.0 } });
+        report ("receiver 0.1 m from a wall", measureFreeField (*wallGrid, maximum, wallSource, nearWall, { spatial::Face::left }, frequencies), wallGrid->sampleRateHz());
+
+        // The source 0.1 m from the wall, receiver 1 m away.
+        std::vector<FreeFieldMeasurement> sourceNearWall;
+        for (int b = 0; b < 3; ++b)
+            for (int c = 0; c < 3; ++c)
+            {
+                const spatial::Vec3 s { 0.1, 4.6 + b * wallGrid->spacingM (1) / 3.0, 4.6 + c * wallGrid->spacingM (2) / 3.0 };
+                auto m = measureFreeField (*wallGrid, maximum, s, { { { s, spatial::Vec3 { -s.x, s.y, s.z } }, { 0.9, 5.2, 4.9 } } }, { spatial::Face::left }, frequencies);
+                sourceNearWall.push_back (std::move (m.front()));
+            }
+        report ("source 0.1 m from a wall", sourceNearWall, wallGrid->sampleRateHz());
+    }
 }

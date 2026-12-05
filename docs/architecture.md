@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。LF-Step 1 で、低域の波動音響シミュレーションの剛壁の FDTD（3.1 節の表の下の 6 つ）と、4 つ目の拡張の口（6 節）を足した。
 
 ## 1. リポジトリ構成
 
@@ -79,6 +79,12 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `AcousticAnalyzer` | EDC、RT60（T30、T20）、EDT、C80、直接音と残響音の比、1/3 オクターブのスペクトル、Sabine 式と Eyring 式（Step 5） | IR → 指標（測れない値は空） |
 | `SimulationScene` | 上記の入力をまとめた値型（部屋、音源、聴取者、媒質、設定）。位置の制約を守る関数。JSON との変換 | Step 2 では部屋、音源、聴取者、媒質と位置の制約まで。設定と JSON は後の Step（Step 5 の CLI はコマンドの引数でシーンを受け取り、JSON は使わない） |
 | `WavWriter` | 32 bit float の WAV 書き出し（Step 5。CLI 用。数十行で書けるので外部ライブラリは使わない） | チャンネルの波形、サンプルレート → WAV のバイト列、ファイル |
+| `FdtdGrid` | 低域の FDTD の格子（LF-Step 1。acoustic-model.md 8.1 節）: 軸ごとの格子数と間隔、時間刻み、安定条件、セルの中心、点を囲む 8 セルの重み（壁の外は鏡像）、分散関係からの位相速度 | 部屋の寸法、音速、上限周波数、1 波長あたりの点数（または格子数と時間刻み）→ 格子（作れなければ空） |
+| `FdtdSolver` | 剛壁の 7 点の更新（LF-Step 1。倍精度、1 スレッド）、離散のエネルギー、`runFdtd`（音源を入れて受音点を記録する。中断と進捗は `RayTracingEngine` と同じ形） | 格子、音源、受音点、ステップ数 → 受音点ごとの時系列 |
+| `AcousticExcitation` | 点音源の係数 `4πc²Δt²/V`、8 セルへの配分、仮の励振（直流のない帯域制限パルス） | 格子、位置、`s^n` の列 |
+| `AcousticReceiver` | 受音点の線形補間の重みと読み出し | 格子、位置、音圧の場 → 音圧 |
+| `ModalAnalyzer` | 剛壁の直方体の連続系と離散系のモードの周波数、モードの一覧、スペクトルのピークの検出 | 格子（部屋）、モードの番号 → 周波数。時系列 → ピークの周波数 |
+| `WaveField` | 低域の波動音響の入口（6 節の 4。LF-Step 1） | `WaveFieldRequest` → `WaveFieldResult`（作れない要求では空） |
 
 `RoomModel` の交差判定は「レイ → 最も近い衝突（点、面の番号、法線、材質）」という関数 1 つにまとめる。ISM だけは直方体専用の列挙を使う。
 
@@ -273,12 +279,13 @@ Step 9 の実装:
 
 ## 6. 将来の拡張への配慮
 
-過剰な抽象化を避けるため、初期バージョンで入れる「拡張の口」は次の 3 つだけにする。
+過剰な抽象化を避けるため、「拡張の口」は次の 4 つだけにする（初期バージョンで 3 つ、LF-Step 1 で 4 つ目を足した）。
 
 1. **任意形状**: レイトレーシングは `RoomModel` の交差判定関数だけを使う。三角形メッシュ＋BVH の部屋は、この関数の別実装として足せる。遮蔽判定（衝突点から聴取点が見えるか）の呼び出し口も関数にしておく（直方体では常に真）。ISM は形状ごとの実装になる。
 2. **True Stereo と直接音モード**: IR 生成の出力を「音源 × チャンネルの IR の組」とし、時刻の原点を引数にする。`ConvolutionEngine` は IR の行列を受け取る。
 3. **コンボルバの差し替え**: `ConvolutionEngine` の公開インターフェースに JUCE の型を出さない。
+4. **低域の波動音響の入口**（LF-Step 1）: `core/include/spatial/WaveField.h` の `WaveFieldRequest`（部屋の寸法、音速、音源、受音点の列、上限周波数、1 波長あたりの点数、励振と直接音のあとに要る応答の長さ。計算の長さは入口が決める）、`WaveFieldResult`（受音点ごとの時系列、内部サンプルレート、有効帯域の上端、時刻の原点、入れた励振、格子の要約、最後まで計算したか）、関数 `simulateWaveField`。型に数値解法の名前（FDTD、格子のクラス）を出さない。`WaveField.h` は `Fdtd*.h` を読み込まない。仮想関数やインターフェースのクラスは作らない。別の数値解法（FEM、GPU の FDTD など）は、同じ型を受け取って返す別の関数として足す。LF-Step 1 では 6 面とも剛壁で、材質は LF-Step 2 で入力に足す。
 
 GPU 計算、HRTF、指向性のための仕組みは今は入れない。
 
-低域の波動音響シミュレーションの計画（wave-acoustics-design.md）は、波動音響の計算の入口（入力と出力の型）を数値解法から切り離すことを求めている。所有者は、これを 4 つ目の拡張の口として足すと決めた（2026-12-05。同 11 節の 1、12 節の 1）。上の一覧は、入口を実装する LF-Step 1 で書き足す。それまでは実装がないので、3 つのままにしてある。計画しているモジュールは同 4 節にある（どれも未実装）。
+4 つ目の口は、低域の波動音響シミュレーションの計画（wave-acoustics-design.md）が、波動音響の計算の入口（入力と出力の型）を数値解法から切り離すことを求めたので足した。所有者が 2026-12-05 に決め（同 11 節の 1、12 節の 1）、LF-Step 1 で実装した。計画しているほかのモジュールは同 4 節にある。LF-Step 1 で実装したのは `FdtdGrid`、`FdtdSolver`、`AcousticExcitation`、`AcousticReceiver`、`ModalAnalyzer`、`WaveField`（3.1 節）。

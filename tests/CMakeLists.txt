@@ -5,6 +5,9 @@ add_executable(spatial_core_tests
     core/AcousticAnalyzerTests.cpp
     core/AcousticMaterialTests.cpp
     core/BandSplitTests.cpp
+    core/FdtdFreeFieldTests.cpp
+    core/FdtdGridTests.cpp
+    core/FdtdSolverTests.cpp
     core/FftTests.cpp
     core/GeometryTests.cpp
     core/HrtfTests.cpp
@@ -12,6 +15,7 @@ add_executable(spatial_core_tests
     core/ImpulseResponseGeneratorTests.cpp
     core/LateReverbTests.cpp
     core/MediumTests.cpp
+    core/ModalAnalyzerTests.cpp
     core/OrientationTests.cpp
     core/PropagationTests.cpp
     core/RandomStreamTests.cpp
@@ -21,6 +25,7 @@ add_executable(spatial_core_tests
     core/RoomModelTests.cpp
     core/SimulationSceneTests.cpp
     core/VersionTests.cpp
+    core/WaveFieldTests.cpp
     core/WavWriterTests.cpp)
 target_link_libraries(spatial_core_tests PRIVATE spatial::core Catch2::Catch2WithMain)
 spatial_enable_strict_warnings(spatial_core_tests)
