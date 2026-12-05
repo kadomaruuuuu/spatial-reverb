@@ -94,7 +94,22 @@ if [[ \$# -ge 2 ]]; then
 fi
 exec "$real_mv" "\$@"
 EOF
-chmod +x "$wrappers/mv" "$work/cp-fails/cp" "$work/watch/mv"
+# A wrapper whose help is cut off by a reader that stops early: it writes
+# mv's help (with --exchange), waits, and writes it again, which ends it with
+# SIGPIPE when the reader has already stopped (as grep -q does at the first
+# match). Other calls go to the watching wrapper.
+mkdir -p "$work/cut-help"
+cat > "$work/cut-help/mv" << EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == --help ]]; then
+    "$real_mv" --help
+    sleep 0.2
+    "$real_mv" --help
+    exit
+fi
+exec "$work/watch/mv" "\$@"
+EOF
+chmod +x "$wrappers/mv" "$work/cp-fails/cp" "$work/watch/mv" "$work/cut-help/mv"
 
 old_build="$work/old-build"
 new_build="$work/new-build"
@@ -158,7 +173,7 @@ grep -q "installed Spatial Reverb new" "$case_dir/output.txt" || fail "fresh ins
 # system has it, and without it. With --exchange, the real name is never
 # missing: the watching wrapper finds it in place when the new copy takes it.
 system_can_exchange=false
-if mv --help 2> /dev/null | grep -q -- --exchange; then
+if [[ "$(mv --help 2> /dev/null)" == *--exchange* ]]; then
     system_can_exchange=true
 else
     echo "note: this system's mv has no --exchange; the one-step replacement was not tested" >&2
@@ -184,6 +199,21 @@ for path_kind in system no-exchange; do
         fi
     done
 done
+
+# 2b. mv's help is cut off by SIGPIPE after --exchange: the script still
+# replaces in one step. (It used to read the help through grep -q under
+# pipefail, and then took this mv for one without --exchange.)
+if $system_can_exchange; then
+    case_dir="$work/replace-cut-help"
+    prepare_case "$case_dir" folder
+    gap_log="$case_dir/gaps.txt"
+    : > "$gap_log"
+    run_install "$case_dir" "$new_build" PATH="$work/cut-help:$PATH" GAP_LOG="$gap_log" || fail "help cut off: the script failed"
+    check_installed "$case_dir" new "help cut off"
+    if [[ -s "$gap_log" ]]; then
+        fail "help cut off: the real name was missing while the new copy was put in place: $(tr '\n' ' ' < "$gap_log")"
+    fi
+fi
 
 # 3. Without --exchange, the second rename fails: the old installation stays.
 case_dir="$work/second-move-fails"

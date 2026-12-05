@@ -9,6 +9,7 @@
 #include "EditorTheme.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "TestTemporaryFolder.h"
 #include "TestTimeLimits.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -40,10 +41,10 @@ bool sameBits (double a, double b)
     return std::bit_cast<std::uint64_t> (a) == std::bit_cast<std::uint64_t> (b);
 }
 
-struct TemporaryFolder
+// A folder that is removed again (not made yet).
+struct TemporaryFolder : spatial::test::TemporaryFolder
 {
-    juce::File folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("spatial-preset-editor-test", "", false);
-    ~TemporaryFolder() { folder.deleteRecursively(); }
+    TemporaryFolder() : spatial::test::TemporaryFolder ("spatial-preset-editor-test") {}
 };
 
 // The first descendant of `root` with this component ID and type.
