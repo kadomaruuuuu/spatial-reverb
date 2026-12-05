@@ -3,6 +3,7 @@
 
 #include "PresetManager.h"
 #include "SpaceState.h"
+#include "TestTemporaryFolder.h"
 
 #include "CliOptions.h"
 
@@ -171,11 +172,10 @@ SimulationSettings unusualSettings()
     return settings;
 }
 
-// A folder for the user's presets that is removed again.
-struct TemporaryFolder
+// A folder for the user's presets that is removed again (not made yet).
+struct TemporaryFolder : spatial::test::TemporaryFolder
 {
-    juce::File folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("spatial-preset-test", "", false);
-    ~TemporaryFolder() { folder.deleteRecursively(); }
+    TemporaryFolder() : spatial::test::TemporaryFolder ("spatial-preset-test") {}
 };
 
 } // namespace
