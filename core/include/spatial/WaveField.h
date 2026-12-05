@@ -23,14 +23,16 @@ namespace spatial
 
 struct WaveFieldRequest
 {
-    static constexpr double defaultPointsPerWavelength = 10.0;
+    // The same as the grid's default (8; docs/fdtd-numerical-scheme.md 5.4).
+    static constexpr double defaultPointsPerWavelength = 8.0;
     // Longest duration accepted (the longest IR is 10 s).
     static constexpr double maxDurationSeconds = 60.0;
     // Longest run accepted, in samples of the simulation's own rate (2^24,
     // 128 MiB per receiver signal). A guard against requests whose grid has
     // a very high sample rate (a room of millimetres) or whose excitation is
     // very long (a maximum frequency far below the room's lowest mode); a
-    // 10 s IR at 1 kHz and 10 points per wavelength needs about 2 * 10^5.
+    // 10 s IR at 1 kHz and the default 8 points per wavelength needs about
+    // 1.5 * 10^5.
     // The real budget is set in LF-Step 5.
     static constexpr std::size_t maxSampleCount = std::size_t { 1 } << 24;
 

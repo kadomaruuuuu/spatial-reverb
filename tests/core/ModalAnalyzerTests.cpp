@@ -16,6 +16,7 @@
 #include <spatial/FdtdGrid.h>
 #include <spatial/FdtdSolver.h>
 #include <spatial/ModalAnalyzer.h>
+#include <spatial/WaveField.h>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -176,6 +177,37 @@ TEST_CASE ("Room modes: the discrete modes stay within 2 percent of the continuo
             for (const auto& mode : spatial::rigidRoomModes (*grid, 0.5 * maximum))
                 CHECK (std::abs (mode.discreteFrequencyHz / mode.continuousFrequencyHz - 1.0) <= 0.02);
         }
+}
+
+TEST_CASE ("Room modes: the default grid keeps every mode up to the maximum frequency within 2 percent", "[fdtd]")
+{
+    // The criterion that set the default points per wavelength (owner's
+    // decision 2026-12-05, fdtd-numerical-scheme.md 5.4): every mode up to
+    // the maximum frequency within 2 % of the continuous one, on the rooms
+    // and maximum frequencies of the convergence report (14.2).
+    CHECK (spatial::FdtdGridSettings {}.pointsPerWavelength == 8.0);
+    CHECK (spatial::WaveFieldRequest {}.pointsPerWavelength == 8.0);
+
+    const spatial::RoomDimensions rooms[] = { { 3.0, 3.0, 2.5 }, { 5.0, 4.0, 3.0 }, { 6.0, 4.0, 3.0 },
+                                              { 8.0, 6.0, 3.5 }, { 12.3, 7.9, 4.1 }, { 20.0, 15.0, 8.0 } };
+    double largest = 0.0;
+    for (const auto& room : rooms)
+        for (const auto maximum : { 200.0, 400.0, 800.0 })
+        {
+            if (room.widthM == 20.0 && maximum == 800.0)
+                continue; // left out of the report as well
+            CAPTURE (room.widthM, room.depthM, room.heightM, maximum);
+            spatial::FdtdGridSettings settings;
+            settings.maximumFrequencyHz = maximum;
+            const auto grid = spatial::FdtdGrid::create (room, soundSpeed, settings);
+            REQUIRE (grid.has_value());
+            for (const auto& mode : spatial::rigidRoomModes (*grid, maximum))
+                largest = std::max (largest, std::abs (mode.discreteFrequencyHz / mode.continuousFrequencyHz - 1.0));
+        }
+    CHECK (largest <= 0.02);
+    // The 8-point column of the report: 1.77 % with c = 343.21 m/s; 1.79 %
+    // here with 343 m/s, which gives very slightly different grids.
+    CHECK (largest > 0.017);
 }
 
 TEST_CASE ("Room modes: the peak finder locates synthetic modes to 0.001 Hz", "[fdtd]")

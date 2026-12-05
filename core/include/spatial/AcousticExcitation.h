@@ -33,7 +33,8 @@ struct LowPassPulseShape
     // Longest half length accepted, in samples (2^20; the pulse then has at
     // most 2^21 + 1 samples, 16 MiB). It is reached only when the cutoff is
     // a tiny fraction of the sample rate (fs / fc above 2^18), far from any
-    // useful request: at 10 points per wavelength fs / fc is about 15.
+    // useful request: at the default 8 points per wavelength fs / fc is
+    // about 12.
     static constexpr std::size_t maxHalfWidthSamples = std::size_t { 1 } << 20;
 };
 

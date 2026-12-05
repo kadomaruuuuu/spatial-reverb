@@ -23,8 +23,12 @@ inline constexpr std::size_t fdtdAxisCount = 3;
 
 struct FdtdGridSettings
 {
-    // Grid points per wavelength at maximumFrequencyHz (N_lambda).
-    static constexpr double defaultPointsPerWavelength = 10.0;
+    // Grid points per wavelength at maximumFrequencyHz (N_lambda). The
+    // owner chose 8 (2026-12-05) from the LF-Step 1 convergence check: the
+    // smallest of 6, 8, 10, 12 and 16 that keeps every mode up to the
+    // maximum frequency within 2 % of the continuous one
+    // (fdtd-numerical-scheme.md 5.4, 14.2).
+    static constexpr double defaultPointsPerWavelength = 8.0;
     // Below 2 points per wavelength the grid cannot hold the frequency at all.
     static constexpr double minPointsPerWavelength = 2.0;
     // Fraction of the stability limit used for the time step (fdtd-numerical-scheme.md 4.3).
