@@ -603,7 +603,7 @@ TEST_CASE ("Room view: the hint and the notes on faint paths wrap and are drawn 
     view.update();
     REQUIRE (view.pathsState() == PathsState::otherScene);
     checkDrawnWhole (view.oldPathsNote(), textArea, lines);
-    checkDrawnWhole (RoomViewport::otherConditionsNote (SpatialReverbProcessor::dragRequestSettings (settings)), textArea, lines);
+    checkDrawnWhole (RoomViewport::otherConditionsNote (SpatialReverbProcessor::dragRequestSettings (settings, 48000.0)), textArea, lines);
     for (const auto quality : { spatial::SimulationQuality::draft, spatial::SimulationQuality::normal, spatial::SimulationQuality::high,
                                 spatial::SimulationQuality::ultra })
     {
@@ -626,25 +626,47 @@ TEST_CASE ("Room view: the hint and the notes on faint paths wrap and are drawn 
     REQUIRE (view.pathsState() == PathsState::otherConditions);
     const auto note = view.oldPathsNote();
     const auto image = view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f);
-    // Whether the note's colour is in the rows of the text area.
-    const auto warningIn = [&] (int top, int bottom) {
-        const auto& warning = spatial::plugin::theme::warning;
+    // How far the pixels in the rows of the text area go from the panel's
+    // colour toward the note's (0: the panel, 1: the note's colour), the most
+    // of them. Pixels of other colours are left out. The edges of glyphs are
+    // blends of the two, and how much of a stroke is drawn at the full colour
+    // depends on the font: on Windows (GitHub's runner, Step 10) no pixel of
+    // the Japanese second line came within 30 of the colour in each channel,
+    // so a row counts as holding the note when a pixel is at least halfway.
+    // A row without any glyph stays at 0.
+    const auto towardNote = [&] (int top, int bottom) {
+        const auto& from = spatial::plugin::theme::panel;
+        const auto& to = spatial::plugin::theme::warning;
+        const auto dr = static_cast<float> (to.getRed() - from.getRed());
+        const auto dg = static_cast<float> (to.getGreen() - from.getGreen());
+        const auto db = static_cast<float> (to.getBlue() - from.getBlue());
+        const auto lengthSquared = dr * dr + dg * dg + db * db;
+        auto most = 0.0f;
         for (auto y = std::max (0, top); y < std::min (bottom, image.getHeight()); ++y)
             for (auto x = textArea.getX(); x < textArea.getRight(); ++x)
             {
                 const auto pixel = image.getPixelAt (x, y);
-                if (std::abs (pixel.getRed() - warning.getRed()) < 30 && std::abs (pixel.getGreen() - warning.getGreen()) < 30
-                    && std::abs (pixel.getBlue() - warning.getBlue()) < 30)
-                    return true;
+                const auto pr = static_cast<float> (pixel.getRed() - from.getRed());
+                const auto pg = static_cast<float> (pixel.getGreen() - from.getGreen());
+                const auto pb = static_cast<float> (pixel.getBlue() - from.getBlue());
+                const auto t = (pr * dr + pg * dg + pb * db) / lengthSquared;
+                const auto er = pr - t * dr;
+                const auto eg = pg - t * dg;
+                const auto eb = pb - t * db;
+                if (er * er + eg * eg + eb * eb <= 30.0f * 30.0f)
+                    most = std::max (most, t);
             }
-        return false;
+        return most;
     };
     const auto lineHeight = textArea.getHeight() / lines;
     const auto oneLine = juce::GlyphArrangement::getStringWidth (RoomViewport::legendFont(), note) <= static_cast<float> (textArea.getWidth());
-    CAPTURE (note, oneLine, lineHeight);
-    CHECK (warningIn (textArea.getY(), textArea.getY() + lineHeight));
-    CHECK (warningIn (textArea.getY() + lineHeight, textArea.getY() + 2 * lineHeight) == ! oneLine);
-    CHECK_FALSE (warningIn (textArea.getBottom() + 1, view.getHeight()));
+    const auto firstLine = towardNote (textArea.getY(), textArea.getY() + lineHeight);
+    const auto secondLine = towardNote (textArea.getY() + lineHeight, textArea.getY() + 2 * lineHeight);
+    const auto belowText = towardNote (textArea.getBottom() + 1, view.getHeight());
+    CAPTURE (note, oneLine, lineHeight, firstLine, secondLine, belowText, spatial::plugin::editorTypefaceName());
+    CHECK (firstLine >= 0.5f);
+    CHECK ((secondLine >= 0.5f) == ! oneLine);
+    CHECK (belowText < 0.5f);
     if (size.first < 300)
         CHECK_FALSE (oneLine);
 }

@@ -1,6 +1,6 @@
 # 要件定義
 
-状態: Step 0 で承認（2026-12-02）。依頼時の仕様書を整理し、Step 0 の調査で決めたことと、決まっていないことを分けて書く。Step 5b で、ステレオ化をヘッドホン用（HRTF）とスピーカー用の切り替えに変え（5 節）、それに合わせて 2 節、6.6 節、7 節を書き換えた（2026-12-03）。
+状態: Step 0 で承認（2026-12-02）。依頼時の仕様書を整理し、Step 0 の調査で決めたことと、決まっていないことを分けて書く。Step 5b で、ステレオ化をヘッドホン用（HRTF）とスピーカー用の切り替えに変え（5 節）、それに合わせて 2 節、6.6 節、7 節を書き換えた（2026-12-03）。Step 10 で、Windows と macOS の確認に GitHub のランナーを使う決定を 6.7 節に足した（2026-12-04）。
 
 ## 1. 目的
 
@@ -108,6 +108,8 @@ HRTF のデータ（Step 5b）: ヘッドホン用の方式は、RIEC HRTF デ�
 決定（2026-12-02、所有者）: リポジトリは組織 kadomaruuuuu に置く（https://github.com/kadomaruuuuu/spatial-reverb ）。CI のジョブは組織の自前のランナーで動かす。
 
 GitHub が用意するランナーを使わないので、CI では Windows と macOS をビルドしない（known-limitations.md 4 節）。
+
+決定（2026-12-04、所有者。Step 10）: Windows と macOS の確認に限って、GitHub が用意するランナーを使う。手で起動したときだけ動かし（Pull Request のラベル `windows-macos` か、main に入ったあとの手動の起動）、release のビルド、ctest、pluginval（strictness 10）を行う。HRTF のデータはランナーの上で毎回取得してビルドに入れ、成果物はアップロードせず、キャッシュにも入れない（`.github/workflows/cross-platform.yml`、development-plan.md 3.11 節）。Pull Request ごとの CI（Linux）は、これまでどおり自前のランナーで動かす。
 
 ## 7. 初期バージョンの範囲外
 

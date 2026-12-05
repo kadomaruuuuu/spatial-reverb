@@ -184,8 +184,8 @@ struct TemporaryFolder
 //   SPATIAL_PRESET_OUTPUT=<folder> spatial_plugin_tests "[generate-presets]"
 TEST_CASE ("Write the factory presets from the listening rooms", "[.][generate-presets]")
 {
-    const auto* output = std::getenv ("SPATIAL_PRESET_OUTPUT");
-    REQUIRE (output != nullptr);
+    const auto output = juce::SystemStats::getEnvironmentVariable ("SPATIAL_PRESET_OUTPUT", {});
+    REQUIRE (output.isNotEmpty());
     const auto rooms = listeningRooms();
     REQUIRE (rooms.size() == factoryNames.size());
     for (std::size_t index = 0; index < rooms.size(); ++index)

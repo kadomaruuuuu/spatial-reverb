@@ -40,6 +40,10 @@ DisplayConnection::~DisplayConnection()
 
 bool DisplayConnection::isRequired()
 {
+#if defined(_MSC_VER)
+    // C4996 suggests _dupenv_s; the value is only read here, once.
+    #pragma warning(suppress : 4996)
+#endif
     const auto* value = std::getenv ("SPATIAL_REQUIRE_DISPLAY");
     return value != nullptr && std::string (value) == "1";
 }

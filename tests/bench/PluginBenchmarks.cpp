@@ -385,6 +385,18 @@ TEST_CASE ("Memory by IR length and sample rate", "[report][processor]")
             const auto before = inUse();
             auto processor = makeReadyProcessor (roomForLength (irSeconds), sampleRateHz, 512);
             REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+            // The display analysis (Step 7) runs after the hand-over: wait for
+            // it, so that its temporary buffers are not counted (they made the
+            // slot column negative for 10 s IRs in Step 10).
+            auto& simulation = processor->simulation();
+            const auto analysed = [&] {
+                const auto latest = simulation.latestAnalysis();
+                return latest != nullptr && latest->generation == simulation.completedGeneration() && simulation.stage() == SimulationManager::Stage::idle;
+            };
+            const auto end = Clock::now() + std::chrono::seconds (60);
+            while (! analysed() && Clock::now() < end)
+                std::this_thread::sleep_for (std::chrono::milliseconds (1));
+            REQUIRE (analysed());
             std::this_thread::sleep_for (std::chrono::milliseconds (100));
             const auto processorBytes = inUse() - before;
 
@@ -744,7 +756,7 @@ TEST_CASE ("IR updates during a drag", "[report][drag]")
             auto target = base.scene.source.positionM;
             target.x += std::sin (phase);
             settings.scene = spatial::applyDragConstraints (settings.scene, spatial::MovedObject::source, target);
-            auto drag = SpatialReverbProcessor::dragRequestSettings (settings);
+            auto drag = SpatialReverbProcessor::dragRequestSettings (settings, row.sampleRateHz);
             if (! row.cap)
                 drag.irLengthSeconds = settings.irLengthSeconds;
             manager.setSettings (drag, SimulationManager::RequestKind::drag);
@@ -877,10 +889,14 @@ TEST_CASE ("Room view paths and paint", "[report][roomview]")
 // preset and quality, the time from the request until the IR is offered
 // (48 kHz, the speaker playback, the other settings at their defaults), the
 // median of 3 requests (each turns the listener by 1 degree, so that the
-// ray tracing runs again).
+// ray tracing runs again). Each request follows the hand-over of the one
+// before at once, as before Step 10. The last column (Step 10) is the median
+// total of 3 more requests, each made only after the manager thread has
+// published the analysis of the IR before: the difference between the two
+// totals is the time spent waiting for that analysis.
 TEST_CASE ("Time until the IR of a spatial preset arrives", "[report][presets]")
 {
-    std::cout << "preset quality ir_s ray_tracing_ms ir_ms convolver_ms total_ms\n";
+    std::cout << "preset quality ir_s ray_tracing_ms ir_ms convolver_ms total_ms total_after_analysis_ms\n";
     using Quality = spatial::SimulationQuality;
     const std::vector<std::pair<Quality, const char*>> qualities { { Quality::draft, "draft" }, { Quality::normal, "normal" }, { Quality::high, "high" }, { Quality::ultra, "ultra" } };
     for (const auto& preset : spatial::plugin::PresetManager::factoryPresets())
@@ -892,16 +908,35 @@ TEST_CASE ("Time until the IR of a spatial preset arrives", "[report][presets]")
         {
             settings.quality = quality;
             std::vector<SimulationManager::Timings> runs;
-            for (int run = 0; run < 3; ++run)
+            std::vector<double> totalsAfterAnalysis;
+            for (int run = 0; run < 6; ++run)
             {
+                const auto afterAnalysis = run >= 3;
+                auto& simulation = processor->simulation();
                 settings.scene.listener.orientation.yawDegrees += 1.0;
-                processor->simulation().setSettings (settings);
-                REQUIRE (waitForOffer (processor->simulation()));
-                runs.push_back (processor->simulation().lastTimings());
+                simulation.setSettings (settings);
+                REQUIRE (waitForOffer (simulation));
+                if (afterAnalysis)
+                    totalsAfterAnalysis.push_back (simulation.lastTimings().totalSeconds * 1000.0);
+                else
+                    runs.push_back (simulation.lastTimings());
                 juce::AudioBuffer<float> buffer (2, 512);
                 juce::MidiBuffer midi;
                 buffer.clear();
                 processor->processBlock (buffer, midi);
+                if (run >= 2)
+                {
+                    // Before the next request in the second half: until the
+                    // analysis of the IR just offered is published.
+                    const auto analysed = [&] {
+                        const auto latest = simulation.latestAnalysis();
+                        return latest != nullptr && latest->generation == simulation.completedGeneration();
+                    };
+                    const auto end = Clock::now() + std::chrono::seconds (60);
+                    while (! analysed() && Clock::now() < end)
+                        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+                    REQUIRE (analysed());
+                }
             }
             const auto median = [&] (double SimulationManager::Timings::*member) {
                 std::vector<double> values;
@@ -912,7 +947,8 @@ TEST_CASE ("Time until the IR of a spatial preset arrives", "[report][presets]")
             };
             std::cout << std::fixed << std::setprecision (1) << '"' << preset.name << "\" " << name << ' ' << preset.irLengthSeconds << ' '
                       << median (&SimulationManager::Timings::rayTracingSeconds) << ' ' << median (&SimulationManager::Timings::impulseResponseSeconds) << ' '
-                      << median (&SimulationManager::Timings::convolverPreparationSeconds) << ' ' << median (&SimulationManager::Timings::totalSeconds) << std::endl;
+                      << median (&SimulationManager::Timings::convolverPreparationSeconds) << ' ' << median (&SimulationManager::Timings::totalSeconds) << ' '
+                      << (std::sort (totalsAfterAnalysis.begin(), totalsAfterAnalysis.end()), totalsAfterAnalysis[1]) << std::endl;
         }
     }
 }

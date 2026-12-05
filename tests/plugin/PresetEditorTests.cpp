@@ -293,7 +293,7 @@ TEST_CASE ("Choosing a preset in the menu shows its space in every panel, and th
     CHECK (fixture.view->header().qualityBox().getSelectedId() == 3);
 }
 
-TEST_CASE ("◀ ▶ step through the factory presets, then the user's, round and round", "[plugin][editor][preset]")
+TEST_CASE ("The arrow buttons step through the factory presets, then the user's, round and round", "[plugin][editor][preset]")
 {
     PresetFixture fixture;
     auto& bar = fixture.bar();
@@ -314,7 +314,7 @@ TEST_CASE ("◀ ▶ step through the factory presets, then the user's, round and
     CHECK (fixture.processor.presetName() == "Gymnasium");
 }
 
-TEST_CASE ("The preset's button shows （変更あり） while the space differs from the preset", "[plugin][editor][preset]")
+TEST_CASE ("The preset's button shows the modified mark while the space differs from the preset", "[plugin][editor][preset]")
 {
     PresetFixture fixture;
     auto& bar = fixture.bar();
@@ -337,7 +337,7 @@ TEST_CASE ("The preset's button shows （変更あり） while the space differs
     CHECK (bar.presetButton().getButtonText() == "Classroom");
 }
 
-TEST_CASE ("保存 saves a user preset, asks before overwriting, and refuses an empty name", "[plugin][editor][preset]")
+TEST_CASE ("The save button saves a user preset, asks before overwriting, and refuses an empty name", "[plugin][editor][preset]")
 {
     PresetFixture fixture;
     auto& bar = fixture.bar();
@@ -448,7 +448,7 @@ TEST_CASE ("The save dialog takes the typed name at once, and Return saves it", 
     CHECK_FALSE (processor.isPresetModified());
 }
 
-TEST_CASE ("読込 copies a preset file into the user presets and loads it; a broken file changes nothing", "[plugin][editor][preset]")
+TEST_CASE ("The load button copies a preset file into the user presets and loads it; a broken file changes nothing", "[plugin][editor][preset]")
 {
     PresetFixture fixture;
     auto& bar = fixture.bar();
@@ -594,7 +594,7 @@ TEST_CASE ("Deleting a user preset deletes the file it was listed from, whatever
 // Presets of the same name: a user preset named like a factory preset, and
 // two user files holding presets of the same name. The menu ticks the one
 // loaded only, ◀ ▶ go on from it, and 保存 offers a user preset's name only.
-TEST_CASE ("Presets of the same name are told apart by their kind and file, in the menu, by ◀ ▶ and by 保存", "[plugin][editor][preset]")
+TEST_CASE ("Presets of the same name are told apart by their kind and file, in the menu, by the arrow buttons and by the save button", "[plugin][editor][preset]")
 {
     PresetFixture fixture;
     auto& bar = fixture.bar();

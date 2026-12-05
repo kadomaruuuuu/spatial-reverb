@@ -567,6 +567,62 @@ TEST_CASE ("Simulation manager: the analysis is skipped when a newer request wai
     }
 }
 
+TEST_CASE ("Simulation manager: a newer request stops the analysis part way", "[plugin][simulation][analysis]")
+{
+    // The third point where the first analysis may stop makes a request: for
+    // another room, or for the same IR again.
+    const auto setupWith = [] (std::function<SimulationSettings()> next, std::atomic<SimulationManager*>& target, std::atomic<int>& points) {
+        auto options = testOptions();
+        options.analysisStopPointHook = [&target, &points, next] {
+            if (points.fetch_add (1) == 2)
+                target.load()->setSettings (next());
+        };
+        return options;
+    };
+
+    SECTION ("another room: its analysis is published, the first is not")
+    {
+        std::atomic<SimulationManager*> target { nullptr };
+        std::atomic<int> points { 0 };
+        ConvolutionEngine engine;
+        engine.prepare (spec48k.sampleRateHz, spec48k.maximumBlockSize, spec48k.numChannels);
+        SimulationManager manager (engine, setupWith (otherRoom, target, points));
+        target = &manager;
+        manager.setSettings (quickSettings());
+        manager.setAudioSpec (spec48k);
+        REQUIRE (eventually ([&] { return manager.analysisCount() == 1 && manager.stage() == Stage::idle; }));
+        CHECK (manager.stoppedAnalysisCount() == 1);
+        CHECK (manager.builtSlotCount() == 2);
+        const auto analysis = manager.latestAnalysis();
+        REQUIRE (analysis != nullptr);
+        CHECK (spatial::plugin::sameImpulseResponseInputs (analysis->settings, otherRoom()));
+        CHECK (analysis->generation == manager.latestRequestedGeneration());
+        // The first analysis stopped at its third point; the second ran
+        // through all of them (more than three).
+        CHECK (points.load() > 6);
+    }
+    SECTION ("the same IR: the stopped analysis is made again for it")
+    {
+        std::atomic<SimulationManager*> target { nullptr };
+        std::atomic<int> points { 0 };
+        ConvolutionEngine engine;
+        engine.prepare (spec48k.sampleRateHz, spec48k.maximumBlockSize, spec48k.numChannels);
+        SimulationManager manager (engine, setupWith (quickSettings, target, points));
+        target = &manager;
+        manager.setSettings (quickSettings());
+        manager.setAudioSpec (spec48k);
+        REQUIRE (eventually ([&] {
+            return manager.analysisCount() == 1 && manager.stage() == Stage::idle && manager.completedGeneration() == manager.latestRequestedGeneration();
+        }));
+        CHECK (manager.stoppedAnalysisCount() == 1);
+        CHECK (manager.builtSlotCount() == 1);
+        const auto analysis = manager.latestAnalysis();
+        REQUIRE (analysis != nullptr);
+        CHECK (analysis->generation == manager.offeredGeneration());
+        CHECK (manager.offeredGeneration() < manager.latestRequestedGeneration());
+    }
+}
+
 TEST_CASE ("Simulation manager: an analysis skipped for a request with the same IR is made for that request", "[plugin][simulation][analysis]")
 {
     std::atomic<SimulationManager*> manager { nullptr };

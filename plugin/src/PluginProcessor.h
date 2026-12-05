@@ -117,13 +117,21 @@ public:
     // While a drag moves the source or the listener, the position is
     // requested as a drag request at most every this many milliseconds.
     static constexpr int dragRequestIntervalMilliseconds = 30;
-    // A drag request's IR is at most this long (the owner's decision in
-    // Step 8, 2026-12-04; development-plan.md 4, risks 7 and 15).
+    // A drag request's IR is at most this long at 48 kHz and below (the
+    // owner's decision in Step 8, 2026-12-04; development-plan.md 4, risks 7
+    // and 15). Above 48 kHz it is at most as many samples as that at 48 kHz:
+    // 1 s at 96 kHz (the owner's decision in Step 10, 2026-12-04;
+    // development-plan.md 3.11).
     static constexpr double dragMaxIrLengthSeconds = 2.0;
+    static constexpr double dragMaxIrLengthReferenceRateHz = 48000.0;
+    // The longest IR of a drag request at a sample rate; dragMaxIrLengthSeconds
+    // when the rate is not known yet (0, before prepareToPlay).
+    [[nodiscard]] static double dragMaxIrLengthSecondsAt (double sampleRateHz) noexcept;
     // What a drag request computes: Draft quality with its own rays and
     // reflections (custom counts do not apply), the IR at most
-    // dragMaxIrLengthSeconds long. Everything else as in the settings.
-    [[nodiscard]] static SimulationSettings dragRequestSettings (const SimulationSettings& settings);
+    // dragMaxIrLengthSecondsAt (sampleRateHz) long. Everything else as in the
+    // settings.
+    [[nodiscard]] static SimulationSettings dragRequestSettings (const SimulationSettings& settings, double sampleRateHz);
 
     void beginSpaceDrag();
     // A position moved by the drag, already inside the constraints
@@ -138,7 +146,10 @@ public:
     // The settings the space is computed with now, or once its edit is
     // requested: during a drag the drag request's (dragRequestSettings),
     // else the space settings. The room view compares its paths with them.
-    [[nodiscard]] SimulationSettings requestedSpaceSettings() const { return dragging ? dragRequestSettings (space) : space; }
+    [[nodiscard]] SimulationSettings requestedSpaceSettings() const { return dragging ? dragRequestSettings (space, simulationSampleRateHz()) : space; }
+    // The sample rate the IRs are made for (the simulation manager's audio
+    // settings), or 0 before prepareToPlay.
+    [[nodiscard]] double simulationSampleRateHz() const;
 
     // ---- The presets and the state (the message thread unless noted) ----
 

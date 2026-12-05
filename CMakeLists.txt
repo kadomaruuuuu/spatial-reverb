@@ -1,7 +1,13 @@
 cmake_minimum_required(VERSION 3.25)
 
+# The state and the presets write doubles with std::to_chars, which Apple's
+# libc++ offers from macOS 13.3.
+if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum macOS version")
+endif()
+
 project(SpatialReverb
-    VERSION 0.1.0
+    VERSION 1.0.0
     DESCRIPTION "Physically based spatial reverb plugin"
     LANGUAGES C CXX)
 
@@ -23,6 +29,12 @@ else()
 endif()
 set(SPATIAL_DOWNLOAD_CACHE "${_spatial_default_download_cache}" CACHE PATH
     "Folder that keeps downloaded dependency archives between builds")
+
+if(MSVC)
+    # The sources are UTF-8 (Japanese texts and comments), and the test files
+    # hold more sections than an object file allows by default.
+    add_compile_options(/utf-8 /bigobj)
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(SpatialSanitizers)

@@ -28,6 +28,10 @@ SpatialReverbEditor::SpatialReverbEditor (SpatialReverbProcessor& owner)
       strip (owner.parameterState())
 {
     setLookAndFeel (&lookAndFeel);
+    // paint fills the whole editor with an opaque colour. Saying so lets JUCE
+    // skip what lies behind it, and is required on Windows for a window with
+    // a native title bar (the window tests put the editor in one).
+    setOpaque (true);
 
     headerBar.onSettingsChanged = [this] {
         spacePanel.refresh();

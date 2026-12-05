@@ -4,8 +4,9 @@
 
 find_package(Threads REQUIRED)
 
-# The command line parsing, in a library so that the tests can link it.
-add_library(spatial_cli_options STATIC src/CliOptions.cpp)
+# The command line parsing and the JSON report, in a library so that the
+# tests can link them.
+add_library(spatial_cli_options STATIC src/CliOptions.cpp src/ReportJson.cpp)
 target_include_directories(spatial_cli_options PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(spatial_cli_options PUBLIC spatial::core)
 spatial_enable_strict_warnings(spatial_cli_options)

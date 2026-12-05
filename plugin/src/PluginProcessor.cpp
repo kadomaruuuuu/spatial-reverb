@@ -110,18 +110,31 @@ void SpatialReverbProcessor::requestDrag()
     // waiting: the chosen quality is requested when the drag ends (or by an
     // offline render).
     const std::scoped_lock lock (spaceRequestMutex);
-    simulationManager.setSettings (dragRequestSettings (space), SimulationManager::RequestKind::drag);
+    simulationManager.setSettings (dragRequestSettings (space, simulationSampleRateHz()), SimulationManager::RequestKind::drag);
     ++spaceRequests;
 }
 
-SimulationSettings SpatialReverbProcessor::dragRequestSettings (const SimulationSettings& settings)
+double SpatialReverbProcessor::dragMaxIrLengthSecondsAt (double sampleRateHz) noexcept
+{
+    if (! (sampleRateHz > dragMaxIrLengthReferenceRateHz))
+        return dragMaxIrLengthSeconds;
+    return dragMaxIrLengthSeconds * dragMaxIrLengthReferenceRateHz / sampleRateHz;
+}
+
+SimulationSettings SpatialReverbProcessor::dragRequestSettings (const SimulationSettings& settings, double sampleRateHz)
 {
     auto result = settings;
     result.quality = SimulationQuality::draft;
     result.customRayCount.reset();
     result.customMaxReflections.reset();
-    result.irLengthSeconds = std::min (result.irLengthSeconds, dragMaxIrLengthSeconds);
+    result.irLengthSeconds = std::min (result.irLengthSeconds, dragMaxIrLengthSecondsAt (sampleRateHz));
     return result;
+}
+
+double SpatialReverbProcessor::simulationSampleRateHz() const
+{
+    const auto spec = simulationManager.audioSpec();
+    return spec ? spec->sampleRateHz : 0.0;
 }
 
 void SpatialReverbProcessor::beginSpaceDrag()

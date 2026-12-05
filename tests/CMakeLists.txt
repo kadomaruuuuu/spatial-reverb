@@ -31,7 +31,8 @@ catch_discover_tests(spatial_core_tests
 
 # Tests of the command line of spatial_cli (no JUCE either).
 add_executable(spatial_cli_tests
-    cli/CliOptionsTests.cpp)
+    cli/CliOptionsTests.cpp
+    cli/ReportJsonTests.cpp)
 target_link_libraries(spatial_cli_tests PRIVATE spatial_cli_options Catch2::Catch2WithMain)
 spatial_enable_strict_warnings(spatial_cli_tests)
 catch_discover_tests(spatial_cli_tests
@@ -47,6 +48,13 @@ spatial_enable_strict_warnings(spatial_hrtf_tests)
 catch_discover_tests(spatial_hrtf_tests
     DISCOVERY_MODE PRE_TEST
     TEST_PREFIX "hrtf: ")
+
+# Tests of scripts/install-local.sh, which installs on Linux only. They install
+# a made-up build into temporary folders (not the real plug-in, not ~/.vst3).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME "scripts: install-local.sh puts the new installation in place in one step and keeps the old one when a step fails"
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/install-local-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/install-local.sh")
+endif()
 
 # Benchmarks of spatial_core and the HRTF preparation (docs/performance.md).
 # Built with the tests, but not run by ctest: run
@@ -132,18 +140,23 @@ if(SPATIAL_BUILD_PLUGIN)
     spatial_juce_warnings_as_errors(spatial_plugin_tests)
 
     # Measurements of the plug-in's audio processing (docs/performance.md 11).
-    # Not run by ctest: run it by hand in the release preset.
-    juce_add_console_app(spatial_plugin_bench
-        PRODUCT_NAME "Spatial Plugin Bench")
-    target_sources(spatial_plugin_bench PRIVATE bench/PluginBenchmarks.cpp)
-    target_include_directories(spatial_plugin_bench PRIVATE support)
-    target_link_libraries(spatial_plugin_bench PRIVATE spatial_plugin_code Catch2::Catch2WithMain)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        set_source_files_properties("${juce_SOURCE_DIR}/modules/juce_dsp/juce_dsp.cpp"
-            TARGET_DIRECTORY spatial_plugin_bench
-            PROPERTIES COMPILE_OPTIONS "-Wno-stringop-overflow")
+    # Not run by ctest: run it by hand in the release preset. Linux only: it
+    # reads the heap with glibc's mallinfo2, the threads from /proc and the
+    # CPU time with getrusage, and the measurements are made on the
+    # development machine.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        juce_add_console_app(spatial_plugin_bench
+            PRODUCT_NAME "Spatial Plugin Bench")
+        target_sources(spatial_plugin_bench PRIVATE bench/PluginBenchmarks.cpp)
+        target_include_directories(spatial_plugin_bench PRIVATE support)
+        target_link_libraries(spatial_plugin_bench PRIVATE spatial_plugin_code Catch2::Catch2WithMain)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set_source_files_properties("${juce_SOURCE_DIR}/modules/juce_dsp/juce_dsp.cpp"
+                TARGET_DIRECTORY spatial_plugin_bench
+                PROPERTIES COMPILE_OPTIONS "-Wno-stringop-overflow")
+        endif()
+        spatial_juce_warnings_as_errors(spatial_plugin_bench)
     endif()
-    spatial_juce_warnings_as_errors(spatial_plugin_bench)
 
     # The test tagged [gui] opens a window. Without DISPLAY it calls SKIP()
     # and ctest reports it as skipped (it fails instead when
@@ -160,17 +173,20 @@ if(SPATIAL_BUILD_PLUGIN)
     set_tests_properties("plugin self-test: a JUCE assertion fails the test program" PROPERTIES
         PASS_REGULAR_EXPRESSION "JUCE assertions failed during the tests: 1")
 
-    add_test(NAME "plugin self-test: the window test fails when DISPLAY cannot be reached"
-        COMMAND spatial_plugin_tests "The editor can be shown in a window")
-    set_tests_properties("plugin self-test: the window test fails when DISPLAY cannot be reached" PROPERTIES
-        ENVIRONMENT "DISPLAY=:98765"
-        PASS_REGULAR_EXPRESSION "DISPLAY=:98765 is set, but the X server cannot be reached"
-        FAIL_REGULAR_EXPRESSION "All tests passed")
+    # The window test asks the X server only on Linux (DisplayConnection.cpp).
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME "plugin self-test: the window test fails when DISPLAY cannot be reached"
+            COMMAND spatial_plugin_tests "The editor can be shown in a window")
+        set_tests_properties("plugin self-test: the window test fails when DISPLAY cannot be reached" PROPERTIES
+            ENVIRONMENT "DISPLAY=:98765"
+            PASS_REGULAR_EXPRESSION "DISPLAY=:98765 is set, but the X server cannot be reached"
+            FAIL_REGULAR_EXPRESSION "All tests passed")
 
-    add_test(NAME "plugin self-test: without DISPLAY the window test fails when a display is required"
-        COMMAND spatial_plugin_tests "The editor can be shown in a window")
-    set_tests_properties("plugin self-test: without DISPLAY the window test fails when a display is required" PROPERTIES
-        ENVIRONMENT_MODIFICATION "DISPLAY=unset:;SPATIAL_REQUIRE_DISPLAY=set:1"
-        PASS_REGULAR_EXPRESSION "SPATIAL_REQUIRE_DISPLAY=1, but DISPLAY is not set"
-        FAIL_REGULAR_EXPRESSION "All tests passed|skipped")
+        add_test(NAME "plugin self-test: without DISPLAY the window test fails when a display is required"
+            COMMAND spatial_plugin_tests "The editor can be shown in a window")
+        set_tests_properties("plugin self-test: without DISPLAY the window test fails when a display is required" PROPERTIES
+            ENVIRONMENT_MODIFICATION "DISPLAY=unset:;SPATIAL_REQUIRE_DISPLAY=set:1"
+            PASS_REGULAR_EXPRESSION "SPATIAL_REQUIRE_DISPLAY=1, but DISPLAY is not set"
+            FAIL_REGULAR_EXPRESSION "All tests passed|skipped")
+    endif()
 endif()

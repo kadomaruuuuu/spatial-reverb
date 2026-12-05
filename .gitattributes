@@ -1,0 +1,9 @@
+# Text files keep LF line endings on every system: Git for Windows would
+# otherwise check them out with CRLF, and the tests read
+# scripts/render-listening-irs.sh to compare the factory presets with the
+# listening rooms.
+* text=auto eol=lf
+
+# The factory presets are written by juce::JSON, which ends lines with CRLF.
+# They are built into the plug-in as they are, so Git must not change them.
+presets/*.json -text

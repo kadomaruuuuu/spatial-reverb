@@ -1,6 +1,6 @@
 # テスト戦略
 
-状態: Step 0 で承認された設計（2026-12-02）。Step 1 でテストの骨組みと CI を整えた（2 節の後半と 7 節）。Step 2 で物理演算の単体テストの一部と、部品の速さを測るプログラムを入れた（3.1 節）。Step 3 で鏡像音源と初期反射 IR のテスト（3.2 節）、Step 4 でレイトレーシングのテストと 4 節の一部（3.3 節）、Step 5 で IR 生成と分析のテスト（3.4 節）、Step 5b でヘッドホン用の HRTF のテスト（3.5 節）、Step 6 で DSP とプラグインのテスト（5.1 節）、Step 7 で画面のテスト（5.2 節）を入れた。Step 8 で空間エディタとドラッグ中の要求のテスト（3.6 節、5.3 節）を入れた。Step 9 でプリセットと状態の保存のテスト（5.4 節）を入れた。
+状態: Step 0 で承認された設計（2026-12-02）。Step 1 でテストの骨組みと CI を整えた（2 節の後半と 7 節）。Step 2 で物理演算の単体テストの一部と、部品の速さを測るプログラムを入れた（3.1 節）。Step 3 で鏡像音源と初期反射 IR のテスト（3.2 節）、Step 4 でレイトレーシングのテストと 4 節の一部（3.3 節）、Step 5 で IR 生成と分析のテスト（3.4 節）、Step 5b でヘッドホン用の HRTF のテスト（3.5 節）、Step 6 で DSP とプラグインのテスト（5.1 節）、Step 7 で画面のテスト（5.2 節）を入れた。Step 8 で空間エディタとドラッグ中の要求のテスト（3.6 節、5.3 節）を入れた。Step 9 でプリセットと状態の保存のテスト（5.4 節）を入れた。Step 10 で、品質改善のテストと CLI の JSON の報告のテスト（5.5 節）、Windows と macOS の確認（7 節）を入れた。
 
 ## 1. 方針
 
@@ -19,6 +19,7 @@
 | DSP とプラグイン | `tests/plugin/` | 毎回の CI | 1、6、7、8、9 |
 | パフォーマンス | `tests/bench/`（`spatial_core_bench`、Step 6 から `spatial_plugin_bench`。ctest には登録しない） | 手動と、リリース前 | 2、4、5、6、7、10 |
 | プラグイン検証（pluginval） | CI のジョブ | 毎回の CI（Step 1 から） | 1、10 |
+| 別の実装との比較（pyroomacoustics） | `scripts/compare-pyroomacoustics.py`（結果は validation.md。合否は決めない報告） | 手動（CI では動かさない） | 10 |
 
 CI（`.github/workflows/ci.yml`）は組織の自前のランナーで、毎回 Linux の 5 構成をビルドしてテストする。警告はエラーとして扱う。Windows と macOS の CI はない（known-limitations.md 4 節）。
 
@@ -295,6 +296,23 @@ Step 8 の計画のうち、次は行っていない。
 
 計測は `spatial_core_bench "[report][presets]"` と、`spatial_plugin_bench "[report][presets]"`、`"[report][state]"`（performance.md 14 節）。
 
+### 5.5 Step 10 で入れたテスト
+
+Step 10 で足したテストは 7 件（PR #12 のレビューで足した 1 件を含む。`release` の ctest は 363 件）。最適化（performance.md 15 節）で計算の結果が変わらないことと、所有者が決めた 2 つの変更（ドラッグ中の IR の上限、分析を途中で止める）、`scripts/install-local.sh` の置き換え方を確かめる。
+
+| ファイル | 確かめること |
+|---|---|
+| `tests/core/FftTests.cpp`（1 件を足し、1 件に確かめを足した） | 1 点から 2^21 点までのすべての大きさで、順変換と逆変換の結果が、前の実装（素直な基数 2 の計算。テストの中に写した）とビット単位で同じこと（`memcmp`）。2^20 点で、遅らせたインパルスの変換が戻ること |
+| `tests/core/AcousticAnalyzerTests.cpp`（1 件） | 止めるかを尋ねる関数を渡しても、止めなければ値（帯域ごとの T30、EDT、減衰曲線、D/R、C80、1/3 オクターブのスペクトル）が渡さないときと同じこと。モノラルの分析で 17 回尋ねること。どの点で止めても値を返さず、そこから先で尋ねないこと |
+| `tests/plugin/SimulationManagerTests.cpp`（1 件、2 つの場合） | 分析の途中（3 回目に尋ねられたとき）に別の部屋の要求が来ると、分析が止まり（止めた数が 1）、次の IR の分析だけが公開されること。同じ IR の要求が来ると、止めた分析がその要求のために最後まで行われ、スロットは 1 つのままであること |
+| `tests/plugin/DragRequestTests.cpp`（1 件を足し、1 件に確かめを足した） | ドラッグの要求の IR の上限が、48 kHz 以下とオーディオの設定がないときは 2 秒、88.2 kHz で 2 × 48000 / 88200 秒、96 kHz で 1 秒、192 kHz で 0.5 秒であること。上限より短い IR は変えないこと。96 kHz で準備したプロセッサのドラッグの要求が 1 秒で、空間エディタが比べる設定（`requestedSpaceSettings`）も同じこと。指を離すと設定の長さに戻ること |
+| `tests/cli/ReportJsonTests.cpp`（新規。2 件） | `--report-json` の引数の読み方。JSON の報告が、部屋の条件、IR に入るすべての鏡像音源、分析を持つこと（validation.md） |
+| `tests/scripts/install-local-tests.sh`（新規。ctest の 1 件。Linux だけ） | 作り物のビルド（本物のプラグインではない）を一時フォルダに入れて確かめる。新しく入れたとき、フォルダとシンボリックリンク（開発中の形）を置き換えたときに、新しいものだけが残り、一時的な名前が残らないこと。`mv --exchange` で置き換えるとき、新しいものを入れる瞬間に本来の名前が消えていないこと。`--exchange` のない `mv`（テストの中の包み）でも同じ結果になること。2 回目の名前の変更が失敗したとき、途中で SIGTERM を受けたとき、写しが失敗したときに、古いものが本来の名前に残ること |
+
+`install-local-tests.sh` は、レビュー（P3）の前のスクリプトでは 8 か所で失敗した（本来の名前が消えた瞬間があること、失敗のあとにインストール先が空になること、一時的な名前が残ること）。
+
+ほかに、Windows と macOS でテストを作って動かすための直しを入れた。環境変数の読み方、`<malloc.h>` と `<sys/resource.h>` のない OS、テストの名前を ASCII だけにした 5 件（Windows の ctest が ASCII でない字を「?」に替えて渡すため。中身は同じ）、空間エディタの注記が 2 行目に折り返すことの確かめ方（各チャンネル ±30 の画素を探していたのを、パネルの色から注記の色へ半分以上寄った画素を探すようにした。Windows で失敗したため。字のない行は見分けられる）。
+
 ## 6. パフォーマンステスト
 
 計測する項目と条件は performance.md。サンプルレート 44.1 / 48 / 96 kHz、ブロックサイズ 32 / 64 / 128 / 256 / 512 / 1024 の全組み合わせで、`processBlock` の平均、p99、最大を記録する。IR 切り替え中（2 スロット動作）も測る。
@@ -303,7 +321,7 @@ CI のマシンは性能が一定でないので、CI ではパフォーマン�
 
 ## 7. プラグイン検証
 
-- pluginval（安定版 v1.0.4 を固定。v2 はベータのため採用しない）を CI で strictness 5、リリース前に 10 で実行する。実行には `scripts/run-pluginval.sh` を使う。CI では Xvfb の仮想の画面の上で、GUI のテストも含めて実行する。`DISPLAY` がないと `--skip-gui-tests` が付き、エディタを開くテストなど 4 項目が省かれる。`DISPLAY` があるのに X サーバーに接続できないとき、および `SPATIAL_REQUIRE_DISPLAY=1` で `DISPLAY` がないときは、スクリプトが止まる。
+- pluginval（安定版 v1.0.4 を固定。v2 はベータのため採用しない）を CI で strictness 5、リリース前に 10 で実行する。Step 10 から、Windows と macOS では、GitHub のランナーで手で起動したときに、release のビルド、ctest、strictness 10 の pluginval を動かす（`.github/workflows/cross-platform.yml`。所有者の決定、development-plan.md 3.11 節）。実行には `scripts/run-pluginval.sh` を使う。CI では Xvfb の仮想の画面の上で、GUI のテストも含めて実行する。`DISPLAY` がないと `--skip-gui-tests` が付き、エディタを開くテストなど 4 項目が省かれる。`DISPLAY` があるのに X サーバーに接続できないとき、および `SPATIAL_REQUIRE_DISPLAY=1` で `DISPLAY` がないときは、スクリプトが止まる。
 - 実際の DAW での確認は手作業で行い、確認した DAW、バージョン、OS、確認した操作を記録する。開発機で使える候補: REAPER、Ableton Live（Wine 上。Linux 版 VST3 の読み込みには使えない）、自作ホスト。
 
 ## 8. 人の耳での評価が必要な項目

@@ -5,6 +5,7 @@
 // IR's sample rate.
 
 #include "CliOptions.h"
+#include "ReportJson.h"
 
 #include <spatial/AcousticAnalyzer.h>
 #include <spatial/AcousticMaterial.h>
@@ -20,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -243,6 +245,21 @@ int main (int argc, char** argv)
         }
         if (! options.quiet)
             std::printf ("wrote       %s\n", paths[file].string().c_str());
+    }
+
+    if (! options.reportJson.empty())
+    {
+        const auto text = spatial::cli::reportJson (scene, tracer.settings(), tracer.receiverRadiusM(), response);
+        std::ofstream file (options.reportJson, std::ios::binary);
+        file.write (text.data(), static_cast<std::streamsize> (text.size()));
+        file.close();
+        if (! file)
+        {
+            std::fprintf (stderr, "spatial_cli: could not write %s\n", options.reportJson.string().c_str());
+            return 1;
+        }
+        if (! options.quiet)
+            std::printf ("wrote       %s\n", options.reportJson.string().c_str());
     }
 
     if (! options.quiet)

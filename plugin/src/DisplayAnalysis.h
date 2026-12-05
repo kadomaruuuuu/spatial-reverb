@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -85,5 +86,12 @@ struct DisplayAnalysis
 // Wet output channels (1 or 2).
 [[nodiscard]] DisplayAnalysis makeDisplayAnalysis (const ImpulseResponse& response, const SimulationSettings& settings, int numChannels,
                                                    std::uint64_t generation, std::size_t columns = displayColumnCount);
+
+// makeDisplayAnalysis that stops part way, and returns nothing, once
+// shouldStop returns true (asked between the waveform envelopes and between
+// the parts of the core analysis; docs/threading-model.md 2, Step 10).
+[[nodiscard]] std::optional<DisplayAnalysis> makeDisplayAnalysis (const ImpulseResponse& response, const SimulationSettings& settings,
+                                                                  int numChannels, std::uint64_t generation,
+                                                                  const AnalysisStopCheck& shouldStop, std::size_t columns = displayColumnCount);
 
 } // namespace spatial::plugin

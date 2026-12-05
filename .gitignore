@@ -7,3 +7,4 @@ _deps/
 .idea/
 compile_commands.json
 listening/
+.venv-validation/

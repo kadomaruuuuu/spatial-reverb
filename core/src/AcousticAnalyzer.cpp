@@ -272,6 +272,13 @@ std::optional<double> reverberationTimeSeconds (const BandDecay& decay) noexcept
 
 DecayAnalysis analyzeDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds)
 {
+    return *analyzeDecay (waveform, sampleRateHz, lengthSeconds, {});
+}
+
+std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds,
+                                           const AnalysisStopCheck& shouldStop)
+{
+    const auto stopped = [&shouldStop] { return shouldStop && shouldStop(); };
     DecayAnalysis analysis;
     const auto sampleRate = clampSampleRate (sampleRateHz);
     if (waveform.empty())
@@ -289,10 +296,15 @@ DecayAnalysis analyzeDecay (std::span<const float> waveform, double sampleRateHz
     const Fft fft (static_cast<unsigned> (std::countr_zero (fftSize)));
     const detail::BandFilterTable filters (fftSize, sampleRate, [] (double frequencyHz) { return analysisBandWeights (frequencyHz); });
 
+    if (stopped())
+        return std::nullopt;
+
     std::vector<std::complex<double>> spectrum (fftSize);
     for (std::size_t n = 0; n < samples; ++n)
         spectrum[n] = static_cast<double> (waveform[n]);
     fft.forward (spectrum);
+    if (stopped())
+        return std::nullopt;
 
     std::vector<std::complex<double>> bands (fftSize);
     std::vector<double> energies (fftSize);
@@ -301,6 +313,8 @@ DecayAnalysis analyzeDecay (std::span<const float> waveform, double sampleRateHz
         for (std::size_t k = 0; k < fftSize; ++k)
             bands[k] = spectrum[k] * std::complex<double> { filters.at (pair, k), filters.at (pair + 1, k) };
         fft.inverse (bands);
+        if (stopped())
+            return std::nullopt;
 
         for (std::size_t band = pair; band < pair + 2; ++band)
         {
@@ -313,6 +327,8 @@ DecayAnalysis analyzeDecay (std::span<const float> waveform, double sampleRateHz
                 energies[i] = value * value;
             }
             analyzeBand (energies, before, evaluationEnd, sampleRate, analysis.bands[band], analysis.edcDb[band], analysis.edcStepSeconds);
+            if (stopped())
+                return std::nullopt;
         }
     }
     return analysis;
@@ -355,6 +371,12 @@ void thirdOctaveSpectrum (std::span<const float> waveform, double sampleRateHz, 
 
 AcousticAnalysis analyzeImpulseResponse (const ImpulseResponse& response, IrChannel channel)
 {
+    return *analyzeImpulseResponse (response, channel, {});
+}
+
+std::optional<AcousticAnalysis> analyzeImpulseResponse (const ImpulseResponse& response, IrChannel channel, const AnalysisStopCheck& shouldStop)
+{
+    const auto stopped = [&shouldStop] { return shouldStop && shouldStop(); };
     AcousticAnalysis analysis;
     analysis.firstReflectionSeconds = response.firstReflectionSeconds;
     if (! response.accepted)
@@ -362,7 +384,10 @@ AcousticAnalysis analyzeImpulseResponse (const ImpulseResponse& response, IrChan
 
     const auto sampleRate = response.sampleRateHz;
     const auto whole = combineParts (response, channel, true);
-    analysis.decay = analyzeDecay (whole, sampleRate, response.timeFrame.lengthSeconds);
+    auto decay = analyzeDecay (whole, sampleRate, response.timeFrame.lengthSeconds, shouldStop);
+    if (! decay)
+        return std::nullopt;
+    analysis.decay = std::move (*decay);
 
     const auto boundary = static_cast<std::size_t> (std::llround (c80BoundarySeconds * sampleRate));
     const auto split = std::min (boundary, whole.size());
@@ -380,12 +405,16 @@ AcousticAnalysis analyzeImpulseResponse (const ImpulseResponse& response, IrChan
         const auto fftSize = nextPowerOfTwo (length);
         const Fft fft (static_cast<unsigned> (std::countr_zero (fftSize)));
         const detail::BandFilterTable filters (fftSize, sampleRate, [] (double frequencyHz) { return analysisBandWeights (frequencyHz); });
+        if (stopped())
+            return std::nullopt;
         std::vector<std::complex<double>> z (fftSize);
         for (std::size_t n = 0; n < direct.size(); ++n)
             z[n] += static_cast<double> (direct[n]);
         for (std::size_t n = 0; n < wet.size(); ++n)
             z[n] += std::complex<double> { 0.0, static_cast<double> (wet[n]) };
         fft.forward (z);
+        if (stopped())
+            return std::nullopt;
 
         SimulationBands directEnergy {};
         SimulationBands wetEnergy {};
@@ -405,6 +434,8 @@ AcousticAnalysis analyzeImpulseResponse (const ImpulseResponse& response, IrChan
             analysis.directToReverberantBandsDb[band] = ratioDb (directEnergy[band], wetEnergy[band]);
     }
 
+    if (stopped())
+        return std::nullopt;
     thirdOctaveSpectrum (whole, sampleRate, analysis.thirdOctaveFrequenciesHz, analysis.thirdOctaveLevelsDb);
     return analysis;
 }

@@ -38,7 +38,14 @@ WaveformEnvelope makeWaveformEnvelope (std::span<const float> samples, std::size
 DisplayAnalysis makeDisplayAnalysis (const ImpulseResponse& response, const SimulationSettings& settings, int numChannels,
                                      std::uint64_t generation, std::size_t columns)
 {
+    return *makeDisplayAnalysis (response, settings, numChannels, generation, {}, columns);
+}
+
+std::optional<DisplayAnalysis> makeDisplayAnalysis (const ImpulseResponse& response, const SimulationSettings& settings, int numChannels,
+                                                    std::uint64_t generation, const AnalysisStopCheck& shouldStop, std::size_t columns)
+{
     const auto start = std::chrono::steady_clock::now();
+    const auto stopped = [&shouldStop] { return shouldStop && shouldStop(); };
 
     DisplayAnalysis result (settings);
     result.generation = generation;
@@ -62,11 +69,16 @@ DisplayAnalysis makeDisplayAnalysis (const ImpulseResponse& response, const Simu
 
     for (const auto channel : channels)
     {
+        if (stopped())
+            return std::nullopt;
         result.early.push_back (makeWaveformEnvelope (response.early[channelIndex (channel)], length, columns));
         result.late.push_back (makeWaveformEnvelope (response.late[channelIndex (channel)], length, columns));
     }
 
-    result.acoustic = analyzeImpulseResponse (response, IrChannel::mono);
+    auto acoustic = analyzeImpulseResponse (response, IrChannel::mono, shouldStop);
+    if (! acoustic)
+        return std::nullopt;
+    result.acoustic = std::move (*acoustic);
     result.sabineSeconds = sabineReverberationTimeSeconds (settings.scene.room, settings.scene.medium);
     result.eyringSeconds = eyringReverberationTimeSeconds (settings.scene.room, settings.scene.medium);
 

@@ -23,7 +23,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <thread>
 #include <utility>
 
@@ -141,6 +140,9 @@ public:
         // docs/threading-model.md 5). Tests that cause it on purpose turn it
         // off.
         bool assertOnDesignErrors = true;
+        // Tests: called on the management thread at every point where a
+        // display analysis may stop (makeDisplayAnalysis's shouldStop).
+        std::function<void()> analysisStopPointHook;
     };
 
     // Durations of the last request that produced a slot, in seconds (0 for
@@ -241,6 +243,9 @@ public:
     [[nodiscard]] std::uint64_t analysisCount() const noexcept { return analysesPublished.load(); }
     // Analyses that threw (for example out of memory). The IR still sounds.
     [[nodiscard]] int failedAnalysisCount() const noexcept { return analysesFailed.load(); }
+    // Display analyses stopped part way because a newer request came
+    // (docs/threading-model.md 2, Step 10).
+    [[nodiscard]] int stoppedAnalysisCount() const noexcept { return analysesStopped.load(); }
 
     // ---- The paths of the room view (the message thread) ----
 
@@ -301,9 +306,9 @@ private:
     };
 
     void submitLocked();
-    void run (std::stop_token stop);
-    void process (const Request& request, std::stop_token stop);
-    TraceOutcome trace (const SimulationSettings& settings, std::stop_token stop);
+    void run();
+    void process (const Request& request);
+    TraceOutcome trace (const SimulationSettings& settings);
     bool runHook (Stage stage, const std::function<bool()>& shouldStop);
     void fail (const Request& request, ErrorReason reason);
     AnalysisOutcome analyse (const SimulationSettings& settings, std::uint64_t generation, const ImpulseResponse& response, const AudioSpec& spec,
@@ -354,6 +359,7 @@ private:
     std::atomic<std::uint64_t> offeredGenerationValue { 0 };
     std::atomic<std::uint64_t> analysesPublished { 0 };
     std::atomic<int> analysesFailed { 0 };
+    std::atomic<int> analysesStopped { 0 };
     std::atomic<std::int64_t> heartbeatNanoseconds { 0 };
     std::atomic<bool> cancelRayTracing { false };
     std::atomic<bool> shuttingDown { false };
@@ -382,8 +388,13 @@ private:
     double hrtfSampleRateHz = 0.0;
     std::shared_ptr<const BinauralHrtf> hrtf;
 
+    // Set by shutdown(): the manager thread finishes. A plain flag instead of
+    // std::jthread's stop_token, which Apple's libc++ before LLVM 20 offers
+    // only with -fexperimental-library.
+    std::atomic<bool> threadStopRequested { false };
+
     // Last: started when everything above exists.
-    std::jthread thread;
+    std::thread thread;
 };
 
 } // namespace spatial::plugin
