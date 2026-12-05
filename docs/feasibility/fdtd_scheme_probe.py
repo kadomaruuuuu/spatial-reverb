@@ -7,8 +7,10 @@ cell-centred box grid (walls on cell faces, one grid spacing per axis).
   tube    normal-incidence reflection factor of the frequency-independent resistive wall
   decay   5 x 4 x 3 m room with the same real impedance on all walls: decay against Sabine
   table   absorption coefficient -> real normalised impedance (normal incidence and diffuse field)
+  wake    free field: what is left of the direct sound when the reference run is cut at a finite time
 
-Needs numpy only. Results are quoted in docs/fdtd-numerical-scheme.md and docs/acoustic-boundary-conditions.md.
+Needs numpy only. Results are quoted in docs/fdtd-numerical-scheme.md, docs/acoustic-boundary-conditions.md and
+docs/hybrid-ir-design.md.
 """
 import sys
 import time
@@ -264,6 +266,64 @@ def run_decay(alpha, duration):
               f" | T from total energy (-5 to -35 dB) {total:.3f} s | " + " | ".join(cells))
 
 
+def run_wake():
+    """Free field in a 34 m rigid box, observed only until the first wall reflection arrives (81 ms).
+    The reference for the direct-sound subtraction is the same series cut at T_ref (2 ms half-cosine fade).
+    Residual = full series - cut series; both are deconvolved by the complex spectrum of the injected pulse
+    (same step origin as the receiver series) inside the valid band."""
+    f_max, ppw = 200.0, 10.0
+    size = (34.0, 34.0, 34.0)
+    n, h, dt = make_grid(size, C, f_max, ppw)
+    fs = 1 / dt
+    g, _ = lowpass_pulse(fs, 1.2 * f_max)
+    s = np.diff(g, 2)  # two zeros at 0 Hz
+    t_exc = len(s) / fs
+    src = np.array((17.013, 16.971, 17.032))
+    u = np.array((1.0, 1.0, 1.0)) / np.sqrt(3)
+    rcvs = [src + (2.0, 0, 0), src + 2.0 * u + (0.011, -0.007, 0.013),
+            src + (6.0, 0, 0), src + 6.0 * u + (0.011, -0.007, 0.013)]
+    steps = int(0.0810 * fs)
+    t0 = time.time()
+    out, _ = simulate(n, h, dt, tuple(src), [tuple(r) for r in rcvs], s, steps)
+    print(f"cells {n} h {h[0]:.4f} m fs {fs:.1f} Hz steps {steps} ({steps / fs * 1e3:.1f} ms) "
+          f"pulse {len(s)} samples ({t_exc * 1e3:.1f} ms) ({time.time() - t0:.1f} s)")
+    nfft = 1 << 14
+    f = np.fft.rfftfreq(nfft, dt)
+    s_spec = np.fft.rfft(s, nfft)
+
+    def edge(x, lo, hi):
+        return np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+
+    w = np.sin(0.5 * np.pi * edge(f, 15.0, 25.0)) ** 2 * np.cos(0.5 * np.pi * edge(f, f_max, 1.15 * f_max)) ** 2
+    band = w > 0
+    t = np.arange(steps) / fs
+
+    def in_band(x):
+        return np.sum(abs(np.fft.rfft(x, nfft)[band] / s_spec[band] * w[band]) ** 2)
+
+    fade = 0.002
+    for k, r in enumerate(rcvs):
+        d = np.linalg.norm(r - src)
+        t_end = d / C + t_exc
+        cells = []
+        for tau in (0.0, 0.002, 0.005, 0.010, 0.020):
+            t_ref = t_end + tau
+            win = np.where(t < t_ref - fade, 1.0,
+                           np.where(t < t_ref, 0.5 * (1 + np.cos(np.pi * (t - (t_ref - fade)) / fade)), 0.0))
+            res = out[k] * (1.0 - win)
+            raw = 10 * np.log10(np.sum(res ** 2) / np.sum(out[k] ** 2) + 1e-300)
+            dec = 10 * np.log10(in_band(res) / in_band(out[k]) + 1e-300)
+            cells.append(f"+{tau * 1e3:.0f} ms: raw {raw:.1f} dB, in band {dec:.1f} dB")
+        print(f" receiver {k} at {d:.3f} m (direct ends {t_end * 1e3:.1f} ms): " + " | ".join(cells))
+        # pulse-centre check: the deconvolved peak must sit at d / c whatever the pulse delay is
+        h_dec = np.fft.irfft(np.fft.rfft(out[k], nfft) / np.where(band, s_spec, 1.0) * w, nfft)
+        i = int(np.argmax(abs(h_dec)))
+        y0, y1, y2 = abs(h_dec[i - 1]), abs(h_dec[i]), abs(h_dec[i + 1])
+        peak = (i + 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2)) / fs
+        print(f"    deconvolved peak at {peak * 1e3:.3f} ms, d / c = {d / C * 1e3:.3f} ms, "
+              f"peak * d / (band-limited unit impulse peak) = {h_dec[i] * d / (2 * np.sum(w) / nfft):+.4f}")
+
+
 def run_table():
     xs = np.linspace(1.0, 3.0, 200001)
     print(f"largest diffuse-field absorption of a real impedance: {alpha_diffuse(xs).max():.4f} at xi {xs[np.argmax(alpha_diffuse(xs))]:.3f}")
@@ -281,6 +341,8 @@ if __name__ == "__main__":
         run_tube()
     elif what == "decay":
         run_decay(float(sys.argv[2]), float(sys.argv[3]))
+    elif what == "wake":
+        run_wake()
     elif what == "table":
         run_table()
     else:
