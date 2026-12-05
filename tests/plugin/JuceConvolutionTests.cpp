@@ -28,8 +28,13 @@
 #include <filesystem>
 #include <memory>
 #include <random>
+#include <string>
 #include <thread>
 #include <vector>
+
+#if JUCE_LINUX
+ #include <unistd.h>
+#endif
 
 namespace
 {
@@ -202,6 +207,21 @@ int waitForThreadCount (int expected)
     }
     return count;
 }
+
+// Starts a thread, joins it and waits up to a second until its task has left
+// /proc/self/task. join returns once the thread has finished, but the kernel
+// can still list its task for a moment: counted then, the joined thread made
+// the count one too high when tests ran in parallel.
+void startAndJoinOneThread()
+{
+    pid_t id = 0;
+    std::thread ([&id] { id = gettid(); }).join();
+    const auto task = std::filesystem::path ("/proc/self/task") / std::to_string (id);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (1);
+    while (std::filesystem::exists (task) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    REQUIRE_FALSE (std::filesystem::exists (task));
+}
 #endif
 
 } // namespace
@@ -290,7 +310,7 @@ TEST_CASE ("JUCE convolution: each convolution with its own queue runs one backg
     // ThreadSanitizer starts a thread of its own at the first thread
     // creation of the process (ctest runs this test in a process of its
     // own), so one thread is started and joined before counting.
-    std::thread ([] {}).join();
+    startAndJoinOneThread();
     const auto before = countThreads();
 
     {
@@ -299,7 +319,11 @@ TEST_CASE ("JUCE convolution: each convolution with its own queue runs one backg
         CHECK (waitForThreadCount (before + 2) == before + 2);
     }
 
-    // Destroying a convolution stops its thread before returning.
-    CHECK (countThreads() == before);
+    // Destroying a convolution waits until its thread has finished (JUCE's
+    // stopThread), but JUCE starts the thread detached, so its task can stay
+    // listed for a moment after the destructor returns (up to 1.3 ms in 200
+    // runs under AddressSanitizer). A thread that kept running would not
+    // leave within the second.
+    CHECK (waitForThreadCount (before) == before);
 }
 #endif

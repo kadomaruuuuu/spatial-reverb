@@ -61,7 +61,7 @@ release のビルドの VST3 を `~/.vst3/Spatial Reverb.vst3` に、Standalone 
 
 ## 技術構成
 
-C++20、JUCE 9.0.6、Catch2 v3.16.1、CMake（3.25 以上）と Ninja。VST3 と Standalone。対象は Linux、Windows、macOS。Linux は自前のランナーの CI（Pull Request と main への push のたび）で、Windows と macOS は GitHub のランナーで手で起動したときだけ、ビルドとテストをする（`.github/workflows/cross-platform.yml`）。実機の DAW で確かめたのは Linux の REAPER だけ。
+C++20、JUCE 9.0.6、Catch2 v3.16.1、CMake（3.25 以上）と Ninja。VST3 と Standalone。対象は Linux、Windows、macOS。Linux は自前のランナーの CI（Pull Request のたびと、手で起動したとき）で、Windows と macOS は GitHub のランナーで手で起動したときだけ、ビルドとテストをする（`.github/workflows/cross-platform.yml`）。実機の DAW で確かめたのは Linux の REAPER だけ。
 
 ## ライセンス
 

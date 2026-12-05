@@ -18,6 +18,11 @@
 #
 # Only the build and the automatic tests run here; no DAW is tried on these
 # systems (docs/known-limitations.md 4).
+#
+# ctest runs one test at a time here (--parallel 1 overrides the 8 jobs of
+# the test presets): the 8 jobs were measured on the organisation's runner
+# (32 logical CPUs), and running the tests in parallel on GitHub's runners
+# has not been tried.
 
 name: Windows and macOS
 
@@ -99,7 +104,7 @@ jobs:
           cmake --build --preset release -- -k 0
 
       - name: Test
-        run: ctest --preset release --timeout 600
+        run: ctest --preset release --timeout 600 --parallel 1
 
       - name: pluginval (strictness 10)
         run: scripts/run-pluginval.sh "build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3" 10
@@ -139,7 +144,7 @@ jobs:
         run: cmake --build --preset release -- -k 0
 
       - name: Test
-        run: ctest --preset release --timeout 600
+        run: ctest --preset release --timeout 600 --parallel 1
 
       - name: pluginval (strictness 10)
         run: scripts/run-pluginval.sh "build/release/plugin/SpatialReverb_artefacts/Release/VST3/Spatial Reverb.vst3" 10

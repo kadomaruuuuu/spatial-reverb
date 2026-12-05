@@ -71,8 +71,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The help is read whole before it is searched. Piped into grep -q under
+# pipefail, mv could be ended by SIGPIPE when grep stopped at the first match
+# before mv had written the rest (the help is longer than one pipe write),
+# and the pipeline then failed although this mv has --exchange.
 can_exchange=false
-if mv --help 2> /dev/null | grep -q -- '--exchange'; then
+if [[ "$(mv --help 2> /dev/null)" == *--exchange* ]]; then
     can_exchange=true
 fi
 
