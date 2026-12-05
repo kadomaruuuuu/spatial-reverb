@@ -1,6 +1,6 @@
 # 参考資料と出典
 
-状態: Step 5b 時点（R5 と 2 節の材質データを Step 2 で、R1 を Step 3 で、R2、R3、R4 の実装を Step 4 で確かめた。Step 5 では R3 の後期残響の手順との違いを決め、R20 を足した。Step 5b で HRTF のデータ R21 と、それを取り出す h5dump を足した。R6 と R8 は照合していない）。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
+状態: Step 5b 時点（R5 と 2 節の材質データを Step 2 で、R1 を Step 3 で、R2、R3、R4 の実装を Step 4 で確かめた。Step 5 では R3 の後期残響の手順との違いを決め、R20 を足した。Step 5b で HRTF のデータ R21 と、それを取り出す h5dump を足した。R6 と R8 は照合していない。LF-Step 0 で、低域の波動音響シミュレーションの設計のために R22〜R37 を足した（5 節。どれも設計の根拠で、製品のコードはまだない））。「確認の状況」の列に、原文を読んで確かめたものと、まだ確かめていないものを分けて書く。
 
 ## 1. 音響モデル
 
@@ -282,3 +282,40 @@ R2 の付録（303 ページ）は、吸音率の表の大半を、PTB の室内
 - `Normalise::no` のときは、サンプルレートの比だけを掛ける。
 
 ソースを読んだ結果であり、動かして確かめたものではない。JUCE の版を上げるときは、この 2 ファイルの差分を読み直す。
+
+## 5. 低域の波動音響シミュレーション（LF-Step 0）
+
+低域の FDTD（wave-acoustics-design.md）の設計で使った資料。どれも設計の根拠であり、ここに書いた式を実装したコードはまだない。実装する LF-Step で、使う式を原文ともう一度照合し、式、単位、出典を acoustic-model.md に書く。
+
+読み方の決まり:
+
+- 「確認の状況」には、読んだ版（出版社の版か、著者の最終原稿か）と、読んだ範囲を書く。読んでいない節の内容は、設計の根拠にしていない。
+- 著者の最終原稿は、出版された版と式の番号や表の値が違うことがある。式の番号は、読んだ版のものである。
+- 要旨だけを読んだもの、ほかの文献の引用を通してだけ知ったものは、そう書く。その内容を、原文に書いてあることとして扱わない。
+
+| # | 資料 | 何に使うか | 確認の状況 |
+|---|---|---|---|
+| R22 | K. Kowalczyk, M. van Walstijn, "Room acoustics simulation using 3-D compact explicit FDTD schemes," IEEE Trans. Audio, Speech, Lang. Process. 19(1), 34–46, 2011（DOI 10.1109/TASL.2010.2045179） | 7 点の標準のスキーム（SLF）の更新式、安定条件、分散関係、コンパクト陽的スキームとの比較（fdtd-numerical-scheme.md 3〜5、10 節）。局所反応の境界の式と、デジタルインピーダンスフィルターの境界（acoustic-boundary-conditions.md 2、4 節） | 著者の最終原稿（https://pureadmin.qub.ac.uk/ws/files/12979832/double.pdf ）の II 節と III 節を読んだ（2026-12-05）。同じ著者の発表原稿 3 つも読んだ: Forum Acusticum 2011（https://pureadmin.qub.ac.uk/ws/files/827217/000165.pdf ）、ICASSP 2010（https://pureadmin.qub.ac.uk/ws/files/2151793/icassp10.pdf ）、ISCCSP 2010（https://pureadmin.qub.ac.uk/ws/files/2151799/cyprus.pdf ）。原稿の表 I には、式 (9) と合わない欄が 4 つあった（出版された版では確かめていない）。IV 節以降は読んでいない |
+| R23 | K. Kowalczyk, M. van Walstijn, "Formulation of locally reacting surfaces in FDTD/K-DWM modelling of acoustic spaces," Acta Acustica united with Acustica 94(6), 891–906, 2008 | 局所反応の面の境界条件、反射率の式、仮想点を消す境界の作り方、長時間の計算での安定性の報告（acoustic-boundary-conditions.md 2、4、8 節） | 著者の最終原稿（https://pureadmin.qub.ac.uk/ws/files/12979841/aca08_short.pdf ）を読んだ（2026-12-05）。巻、号、ページは記憶による書誌情報で、原稿では確かめていない |
+| R24 | K. Kowalczyk, M. van Walstijn, "Modeling frequency-dependent boundaries as digital impedance filters in FDTD and K-DWM room acoustics simulations," J. Audio Eng. Soc. 56(7/8), 569–583, 2008 | デジタルインピーダンスフィルターの境界の元の論文（acoustic-boundary-conditions.md 4 節の案 B） | **本文は読めていない（要旨だけ）。** 内容は、R22 と、R22 の行に挙げた同じ著者の発表原稿 3 つに書かれた範囲でだけ知っている。この設計は案 B を採用していないので、この論文の式は使っていない |
+| R25 | S. Bilbao, B. Hamilton, J. Botts, L. Savioja, "Finite volume time domain room acoustics simulation under general impedance boundary conditions," IEEE/ACM Trans. Audio, Speech, Lang. Process. 24(1), 161–173, 2016（DOI 10.1109/TASLP.2015.2500018） | 有限体積法の定式化、直列 RLC の並列で表す受動的な境界、台形則による離散化、離散のエネルギーによる安定性の証明、係数の当てはめ方（fdtd-numerical-scheme.md 3、4 節、acoustic-boundary-conditions.md 3、6 節） | 著者の最終原稿（https://www.pure.ed.ac.uk/ws/files/22154168/fv_genimp_final_r3.pdf ）を全文読んだ（2026-12-05）。3〜7 ページと 11 ページの式は、文字の抽出だけでなく、ページの画像でも確かめた |
+| R26 | B. Hamilton, "Finite Difference and Finite Volume Methods for Wave-based Modelling of Room Acoustics," PhD thesis, University of Edinburgh, 2016（https://era.ed.ac.uk/handle/1842/22940 ） | 直交格子での更新式、エネルギーによる安定性、抵抗性と周波数依存の境界の直交格子での形、分散の誤差と 1 波長あたりの点数、1 次元でクーラン数 1 のときの厳密性（fdtd-numerical-scheme.md 3〜5 節、acoustic-boundary-conditions.md 3 節、wave-acoustics-validation.md 1 節） | 2.1.1〜2.1.3 節、3.1〜3.2 節、5.1 節、5.2.2 節、5.3.1〜5.3.2 節、6.5.1 節、6.7.2〜6.8 節を読んだ（2026-12-05）。4 章、付録、ほかの節は読んでいない。表紙に、長く引用しないようにという注意があるので、式の番号と短い言い換えだけを書いた |
+| R27 | J. Sheaffer, M. van Walstijn, B. Fazenda, "Physical and numerical constraints in source modeling for finite difference simulation of room acoustics," J. Acoust. Soc. Am. 135(1), 251–261, 2014（DOI 10.1121/1.4836355） | 音源が満たすべき条件（自由音場の大きさ、格子への非依存、直流）、体積速度と音源の項の関係、ハード音源とソフト音源と透過音源の比較（fdtd-numerical-scheme.md 6 節） | 著者の最終原稿（https://pureadmin.qub.ac.uk/ws/files/13059539/pcs_jasa_IQC1.pdf ）を全文読んだ（2026-12-05）。この論文が提案する音源（機械系のフィルターを通す）は、この設計では使わない |
+| R28 | D. T. Murphy, A. Southern, L. Savioja, "Source excitation strategies for obtaining impulse responses in finite difference time domain room acoustics simulation," Applied Acoustics 82, 6–14, 2014（DOI 10.1016/j.apacoust.2014.02.010） | 励振の入れ方の比較（ハード、加算、透過）、閉じた空間での解の増大、単精度と倍精度の雑音の底（fdtd-numerical-scheme.md 6、9 節） | 出版社の版（CC BY。https://acris.aalto.fi/ws/portalfiles/portal/11718530/1_s2.0_S0003682X14000401_main.pdf ）を全文読んだ（2026-12-05） |
+| R29 | S. Bilbao, B. Hamilton, "Directional sources in wave-based acoustic simulation," IEEE/ACM Trans. Audio, Speech, Lang. Process. 27(2), 415–428, 2019（DOI 10.1109/TASLP.2018.2881336） | 点音源の式、格子に乗らない音源を近くの格子点に配る重みと、その整合性の条件、配り方による誤差の比較（fdtd-numerical-scheme.md 6 節） | 著者の最終原稿（https://www.pure.ed.ac.uk/ws/files/76957104/directional_aam.pdf ）の II〜V 節と VI-A 節を読んだ（2026-12-05）。VI-B 節以降と付録は読んでいない |
+| R30 | S. Bilbao, J. Ahrens, B. Hamilton, "Incorporating source directivity in wave-based virtual acoustics: Time-domain models and fitting to measured data," J. Acoust. Soc. Am. 146(4), 2692–2703, 2019（DOI 10.1121/1.5130194） | 単極の音源を持つ波動方程式と、格子上のデルタ関数による離散化（fdtd-numerical-scheme.md 6 節の音源の強さの照合） | 著者の最終原稿（https://www.pure.ed.ac.uk/ws/files/114025586/JASA19_aam.pdf ）の II.A〜C 節、V 節、VI 節の冒頭〜B を読んだ（2026-12-05）。III、IV 節と付録は読んでいない |
+| R31 | M. Toyoda, R. Sakayoshi, "Filter and correction for a hybrid sound field analysis of geometrical and wave-based acoustics," Acoust. Sci. & Tech. 42(4), 170–180, 2021（DOI 10.1250/ast.42.170） | FDTD と幾何音響のハイブリッドでの、線形位相 FIR と IIR のクロスオーバーの比較、自由音場の計算から求める振幅の補正比と逆フィルター、細かい FDTD を基準にした検証（hybrid-ir-design.md 2、5 節、wave-acoustics-validation.md 1、6 節） | 全文を読んだ（2026-12-05。https://www.jstage.jst.go.jp/article/ast/42/4/42_E2111/_pdf/-char/en ）。この論文の FDTD はスタガード格子で、吸音は垂直入射吸音率と実数のインピーダンスによる。この設計のスキームと境界とは違うので、数値は引用していない |
+| R32 | A. G. Prinn, "A review of finite element methods for room acoustics," Acoustics 5(2), 367–395, 2023（DOI 10.3390/acoustics5020022） | FEM と FDTD の比較（wave-acoustics-design.md 3.1 節）、境界のデータの問題（局所反応の前提、インピーダンスの虚部、残響室法の吸音率。acoustic-boundary-conditions.md 5、9 節） | 出版社の版（CC BY）の本文を、Internet Archive に保存された写しで読んだ（2026-12-05。出版社のサイトは自動の取得を拒んだ）。この総説が引く個々の論文（Vorländer、Murillo ほか、Saarelma と Savioja など）は読んでいない。それらの内容は「R32 が引く」と書いた |
+| R33 | M. Aretz, "Combined Wave And Ray Based Room Acoustic Simulations Of Small Rooms," 学位論文, RWTH Aachen University, 2012（Aachener Beiträge zur Technischen Akustik 12、Logos Verlag） | 波動（FEM）と幾何音響のハイブリッドでの、周波数領域の合成、カットオフで −3 dB のフィルター、Butterworth とゼロ位相の比較、絶対的な校正、遷移周波数と上限周波数の余裕、シュレーダー周波数の式（hybrid-ir-design.md 2、5、6 節） | Internet Archive に保存された写しで、次の節を読んだ（2026-12-05）: 1.1、3.1、3.3.1、3.3.3 の末尾、4.1.2、4.1.3、4.2.2 の末尾、4.2.4、4.3、6.1.1 の一部、7.2.5、8.2、8.6、8.7、9.5、9.7 の一部。ほかは読んでいない。波動の計算は FEM で、FDTD ではない。クロスオーバーのフィルターの詳細は、この論文が参照する別の修士論文にあり、読めていない。R31 は「Aretz は Linkwitz-Riley と最小位相を試した」と書いているが、読んだ範囲と全文の語の検索では見つからなかった |
+| R34 | A. Southern, S. Siltanen, D. T. Murphy, L. Savioja, "Room impulse response synthesis and validation using a hybrid acoustic model," IEEE Trans. Audio, Speech, Lang. Process. 21(9), 1940–1952, 2013（DOI 10.1109/TASL.2013.2263139） | FDTD と幾何音響のハイブリッドの先行研究（hybrid-ir-design.md 2.1 節） | **本文は読めていない（要旨だけ）。** 関連する S. Siltanen ほかの ICASSP 2013 の発表も要旨だけ。振幅を合わせる係数の式は、R31、Oxnard と Murphy（2014）、Rougier の修士論文（2018）の引用を通してだけ知っており、3 つの説明は互いに食い違う。この設計では使わない |
+| R35 | C.-H. Jeong, "Absorption and impedance boundary conditions for phased geometrical-acoustics methods," J. Acoust. Soc. Am. 132(4), 2347–2358, 2012（DOI 10.1121/1.4740494） | 垂直入射とランダム入射の吸音率の式、実数のインピーダンスとランダム入射吸音率の対応表、同じ吸音率を与えるインピーダンスが無数にあること（acoustic-boundary-conditions.md 2、5、6 節） | 出版社の版（https://backend.orbit.dtu.dk/ws/files/12334708/2012_JASA_Jeong_boundary_conditions.pdf ）の I〜III.C 節と、IV.C 節の該当の箇所を読んだ（2026-12-05）。この論文の対象は位相つきの幾何音響で、FDTD ではない |
+| R36 | M. Meissner, T. G. Zieliński, "Analysis of sound absorption performance of acoustic absorbers made of fibrous materials," Vibrations in Physical Systems 33(2), 2022205, 2022（DOI 10.21008/j.0860-6897.2022.2.05） | 局所反応の面の拡散入射の吸音率の閉じた式（実数のインピーダンスの式 (2)、複素数の式 (9)。acoustic-boundary-conditions.md 5、6 節） | 2〜4 ページを読んだ（2026-12-05。CC BY。https://www.ippt.pan.pl/repository/open/o8049.pdf ）。この論文は、2 つの式の出典を R6（Kuttruff の本）としている。R6 は読んでいないので、式は R36 に書かれた形をそのまま使い、R35 の表 I の値と数値で照合した。この式を「Paris の式」と呼ぶことは、Prislan と Svenšek のプレプリント（arXiv:1705.03825）の式 (4) の前後だけで確かめた。実数のインピーダンスでの最大値（約 0.951）は、この設計で式から計算した値で、文献では確かめていない |
+| R37 | M. R. Schroeder, K. H. Kuttruff, "On frequency response curves in rooms. Comparison of experimental, theoretical, and Monte Carlo results for the average frequency spacing between maxima," J. Acoust. Soc. Am. 34(1), 76–80, 1962 | シュレーダー周波数 `2000·sqrt(T60/V)`（hybrid-ir-design.md 6 節） | **原文は読んでいない。** 式と、係数の経緯（1954 年の 4000、1962 年の 2000、モードの重なり 10 と 3）は、M. Skålevik の Forum Acusticum 2011 の発表の予稿（http://www.akutek.info/Papers/MS_Schroeder_Revisited.pdf ）と、R33 の式 (3.20) による。題名と号は記憶による書誌情報で、確かめていない。M. R. Schroeder の 1996 年の短報（J. Acoust. Soc. Am. 99(5), 3240–3241）は要旨だけを読み、要旨に式はなかった。係数を 2100 とする導出もある（講義資料のプレプリント arXiv:2111.01900）。「シュレーダー周波数の 1〜4 倍が遷移域」という説明は、出典のない二次的な説明でしか見つからなかった |
+
+設計で使ったが、文献で確かめていない一般的な知識:
+
+- Linkwitz-Riley のクロスオーバーの性質（低域通過と高域通過が同相で、和が全域通過になる）。hybrid-ir-design.md 5.1 節の案 C の説明に使った。採用する案ではない。
+- 頭があるときの低域の両耳間の時間差が、頭のない 2 点の時間差より大きいこと（hybrid-ir-design.md 8.2 節）。
+- CPU のメモリの帯域がスレッドの伸びを制限すること（wave-acoustics-benchmark.md 2 節の推定）。
+
+文献にない式（この設計で導いたもの）は、fdtd-numerical-scheme.md 12 節と acoustic-boundary-conditions.md 10 節にまとめた。
