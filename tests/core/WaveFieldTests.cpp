@@ -2,6 +2,7 @@
 // fourth extension point of docs/architecture.md 6).
 
 #include <spatial/AcousticExcitation.h>
+#include <spatial/AcousticMaterial.h>
 #include <spatial/AcousticReceiver.h>
 #include <spatial/FdtdGrid.h>
 #include <spatial/FdtdSolver.h>
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <string_view>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -181,6 +183,14 @@ TEST_CASE ("Wave field entry: invalid requests give no result", "[fdtd]")
     CHECK (refused (request));
 
     request = makeRequest();
+    request.materials[3].absorption[1] = nan;
+    CHECK (refused (request));
+
+    request = makeRequest();
+    request.materials[5].absorption[0] = -0.01;
+    CHECK (refused (request));
+
+    request = makeRequest();
     request.durationSeconds = spatial::WaveFieldRequest::maxDurationSeconds * 1.01;
     CHECK (refused (request));
 
@@ -232,4 +242,114 @@ TEST_CASE ("Wave field entry: invalid requests give no result", "[fdtd]")
     request.receiverPositionsM = { { 3.1, 2.4, 2.2 } };
     request.durationSeconds = 0.01;
     CHECK_FALSE (refused (request));
+}
+
+namespace
+{
+const spatial::AcousticMaterial& preset (std::string_view id)
+{
+    const auto* material = spatial::findPresetMaterial (id);
+    REQUIRE (material != nullptr);
+    return *material;
+}
+
+// Six walls: four presets (one of them twice) and a custom material whose
+// 250 Hz coefficient is above the limit.
+spatial::WaveFieldRequest makeMaterialRequest()
+{
+    auto request = makeRequest();
+    request.maximumFrequencyHz = 200.0; // bands 125 and 250 Hz
+    spatial::AcousticMaterial custom;
+    custom.id = "custom_test";
+    custom.absorption = { 0.6, 0.99, 0.9, 0.9, 0.9, 0.9, 0.9 };
+    request.materials = { preset ("plasterboard"), preset ("carpet"), custom, preset ("concrete"), preset ("wood"), preset ("plasterboard") };
+    return request;
+}
+} // namespace
+
+TEST_CASE ("Wave field entry: materials that absorb nothing give the rigid result to the bit", "[fdtd]")
+{
+    const auto request = makeRequest();
+    auto zero = request;
+    spatial::AcousticMaterial silent;
+    silent.id = "absorbs_nothing";
+    silent.absorption = {};
+    silent.scattering = 0.5; // not used by the wave simulation
+    zero.materials.fill (silent);
+
+    const auto rigid = spatial::simulateWaveField (request);
+    const auto fitted = spatial::simulateWaveField (zero);
+    REQUIRE (rigid.has_value());
+    REQUIRE (fitted.has_value());
+    REQUIRE (rigid->receiverSignals.size() == fitted->receiverSignals.size());
+    for (std::size_t r = 0; r < rigid->receiverSignals.size(); ++r)
+    {
+        REQUIRE (rigid->receiverSignals[r].size() == fitted->receiverSignals[r].size());
+        CHECK (std::memcmp (rigid->receiverSignals[r].data(), fitted->receiverSignals[r].data(), rigid->receiverSignals[r].size() * sizeof (double)) == 0);
+    }
+    for (const auto& wall : fitted->walls)
+    {
+        CHECK (wall.materialId == "absorbs_nothing");
+        CHECK (wall.fit.admittance.rigid());
+    }
+}
+
+TEST_CASE ("Wave field entry: absorbing walls give the solver's signals to the bit", "[fdtd]")
+{
+    const auto request = makeMaterialRequest();
+    const auto result = spatial::simulateWaveField (request);
+    REQUIRE (result.has_value());
+
+    const auto grid = spatial::FdtdGrid::create (request.room, request.speedOfSoundMetresPerSecond, { request.maximumFrequencyHz, request.pointsPerWavelength });
+    REQUIRE (grid.has_value());
+    spatial::FdtdWalls walls {};
+    for (std::size_t face = 0; face < spatial::faceCount; ++face)
+    {
+        const auto fit = spatial::fitBoundaryAdmittance (request.materials[face].absorption, request.maximumFrequencyHz, grid->timeStepSeconds());
+        REQUIRE (fit.has_value());
+        CHECK (fit->admittance == result->walls[face].fit.admittance);
+        walls[face] = fit->admittance;
+    }
+    const spatial::AcousticExcitation source (*grid, request.sourcePositionM, result->excitation);
+    std::vector<spatial::AcousticReceiver> receivers;
+    for (const auto& position : request.receiverPositionsM)
+        receivers.emplace_back (*grid, position);
+    const auto direct = spatial::runFdtd (*grid, walls, source, receivers, result->receiverSignals[0].size());
+    REQUIRE (direct.completed);
+    for (std::size_t r = 0; r < receivers.size(); ++r)
+        CHECK (std::memcmp (direct.receiverSignals[r].data(), result->receiverSignals[r].data(), direct.receiverSignals[r].size() * sizeof (double)) == 0);
+}
+
+TEST_CASE ("Wave field entry: the result records how each material became a wall", "[fdtd]")
+{
+    const auto request = makeMaterialRequest();
+    const auto result = spatial::simulateWaveField (request);
+    REQUIRE (result.has_value());
+    for (std::size_t face = 0; face < spatial::faceCount; ++face)
+    {
+        INFO ("face " << face);
+        const auto& wall = result->walls[face];
+        CHECK (wall.materialId == request.materials[face].id);
+        CHECK (wall.fit.conversion == spatial::WallImpedanceConversion::diffuseIncidenceLocallyReacting);
+        CHECK (wall.fit.extrapolatedBelowHz == 125.0);
+        CHECK (wall.fit.admittance.valid());
+        REQUIRE (wall.fit.bands.size() == 2);
+        for (std::size_t b = 0; b < 2; ++b)
+        {
+            CHECK (wall.fit.bands[b].centreHz == spatial::nominalBandFrequenciesHz[b]);
+            CHECK (wall.fit.bands[b].materialAbsorption == request.materials[face].absorption[b]);
+            CHECK (wall.fit.bands[b].targetAbsorption == std::min (request.materials[face].absorption[b], spatial::absorptionLimit));
+            CHECK (wall.fit.bands[b].clamped == (request.materials[face].absorption[b] > spatial::absorptionLimit));
+            CHECK (wall.fit.bands[b].fittedAbsorption > 0.0);
+        }
+        CHECK (wall.fit.withinTolerance == (wall.fit.maxBandError <= spatial::BoundaryFit::tolerance));
+    }
+    // The custom material is clamped at 250 Hz and fitted between its bands
+    // from 31.25 Hz up.
+    CHECK (result->walls[2].fit.bands[1].clamped);
+    REQUIRE_FALSE (result->walls[2].fit.pointFrequenciesHz.empty());
+    CHECK (result->walls[2].fit.pointFrequenciesHz.front() == spatial::BoundaryFit::lowestPointHz);
+    // The same material on two faces gives the same wall.
+    CHECK (result->walls[0].fit.admittance == result->walls[5].fit.admittance);
+    CHECK (result->walls[0].fit.maxBandError == result->walls[5].fit.maxBandError);
 }

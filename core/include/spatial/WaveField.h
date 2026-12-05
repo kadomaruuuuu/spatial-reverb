@@ -1,5 +1,7 @@
 #pragma once
 
+#include "spatial/AcousticImpedanceModel.h"
+#include "spatial/AcousticMaterial.h"
 #include "spatial/RoomModel.h"
 #include "spatial/Vec3.h"
 
@@ -7,6 +9,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace spatial
@@ -18,8 +21,9 @@ namespace spatial
 // docs/acoustic-model.md 8) and no interface to choose between methods; a
 // second method would keep these two types and split the entry then.
 //
-// LF-Step 1: the six faces are rigid. The materials join the request in
-// LF-Step 2.
+// The walls are locally reacting, with impedances fitted to the materials'
+// absorption coefficients (docs/acoustic-model.md 8.10); the assumptions of
+// that conversion come back in the result.
 
 struct WaveFieldRequest
 {
@@ -37,6 +41,10 @@ struct WaveFieldRequest
     static constexpr std::size_t maxSampleCount = std::size_t { 1 } << 24;
 
     RoomDimensions room;
+    // One material per face, in the order of Face. Only the absorption
+    // coefficients are used (not the scattering). The default material
+    // absorbs nothing: a rigid wall.
+    std::array<AcousticMaterial, faceCount> materials {};
     double speedOfSoundMetresPerSecond = 0.0;
     Vec3 sourcePositionM;
     std::vector<Vec3> receiverPositionsM;
@@ -50,6 +58,16 @@ struct WaveFieldRequest
     // (docs/wave-acoustics-design.md 6.1). The excitation is never cut off,
     // however short T is.
     double durationSeconds = 1.0;
+};
+
+// How a face's material became a wall (the assumptions, for display).
+struct WaveFieldWall
+{
+    std::string materialId;
+    // The fitted admittance, the octave bands used with their target and
+    // fitted absorption, the clamped bands, the extrapolation below 125 Hz,
+    // the fit error and whether it is within the tolerance.
+    BoundaryFit fit;
 };
 
 // What the simulation grid was, for display and budgets.
@@ -81,6 +99,8 @@ struct WaveFieldResult
     // free field the pressure at distance r is s(t - r/c) / r.
     std::vector<double> excitation;
     WaveFieldGridSummary grid;
+    // The six walls, in the order of Face.
+    std::array<WaveFieldWall, faceCount> walls;
     bool completed = false;
 };
 
@@ -91,8 +111,9 @@ struct WaveFieldResult
 // (see FdtdGrid::create), there is no receiver, a position is outside the
 // room or not finite, the duration is not positive or above
 // maxDurationSeconds, the excitation cannot be made for the grid's sample
-// rate (see lowPassPulse), or the run would be longer than maxSampleCount
-// samples. These checks come before any large allocation.
+// rate (see lowPassPulse), the run would be longer than maxSampleCount
+// samples, or a material's absorption coefficient is not finite or is
+// negative. These checks come before any large allocation.
 [[nodiscard]] std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& request, const std::function<bool()>& keepGoing = {},
                                                                 const std::function<void (double)>& progress = {});
 

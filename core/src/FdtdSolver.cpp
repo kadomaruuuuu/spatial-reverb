@@ -6,8 +6,8 @@
 namespace spatial
 {
 
-FdtdSolver::FdtdSolver (const FdtdGrid& grid)
-    : cells (grid), fieldCurrent (grid.cellCount(), 0.0), fieldPrevious (grid.cellCount(), 0.0)
+FdtdSolver::FdtdSolver (const FdtdGrid& grid, const FdtdWalls& walls)
+    : cells (grid), boundary (grid, walls), fieldCurrent (grid.cellCount(), 0.0), fieldPrevious (grid.cellCount(), 0.0)
 {
 }
 
@@ -32,6 +32,8 @@ void FdtdSolver::advance (std::span<const FdtdCellWeight> injection, double amou
 
     const double* const current = fieldCurrent.data();
     double* const nextField = fieldPrevious.data(); // p^{n-1} is overwritten with p^{n+1}
+    if (! boundary.rigid())
+        boundary.keepPrevious (fieldPrevious);
 
     for (std::size_t k = 0; k < nz; ++k)
         for (std::size_t j = 0; j < ny; ++j)
@@ -68,6 +70,9 @@ void FdtdSolver::advance (std::span<const FdtdCellWeight> injection, double amou
     for (const auto& [cell, weight] : injection)
         if (cell < fieldPrevious.size())
             nextField[cell] += amountPa * weight;
+
+    if (! boundary.rigid())
+        boundary.apply (fieldCurrent, fieldPrevious);
 
     std::swap (fieldCurrent, fieldPrevious);
     ++stepIndex;
@@ -109,18 +114,25 @@ double FdtdSolver::energy() const noexcept
         faces += sum / (spacing * spacing);
     }
 
-    return 0.5 * cells.cellVolumeM3() * (change / (c * c * dt * dt) + faces);
+    return 0.5 * cells.cellVolumeM3() * (change / (c * c * dt * dt) + faces) + boundary.energy();
 }
 
 FdtdRunResult runFdtd (const FdtdGrid& grid, const AcousticExcitation& source, std::span<const AcousticReceiver> receivers,
                        std::size_t sampleCount, const std::function<bool()>& keepGoing, const std::function<void (double)>& progress)
+{
+    return runFdtd (grid, FdtdWalls {}, source, receivers, sampleCount, keepGoing, progress);
+}
+
+FdtdRunResult runFdtd (const FdtdGrid& grid, const FdtdWalls& walls, const AcousticExcitation& source,
+                       std::span<const AcousticReceiver> receivers, std::size_t sampleCount, const std::function<bool()>& keepGoing,
+                       const std::function<void (double)>& progress)
 {
     FdtdRunResult result;
     result.receiverSignals.resize (receivers.size());
     for (auto& signal : result.receiverSignals)
         signal.assign (sampleCount, 0.0);
 
-    FdtdSolver solver (grid);
+    FdtdSolver solver (grid, walls);
     for (std::size_t n = 0; n < sampleCount; ++n)
     {
         if (keepGoing && ! keepGoing())

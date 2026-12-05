@@ -6,9 +6,11 @@
 add_library(spatial_core STATIC
     src/AcousticAnalyzer.cpp
     src/AcousticExcitation.cpp
+    src/AcousticImpedanceModel.cpp
     src/AcousticMaterial.cpp
     src/AcousticReceiver.cpp
     src/BandSplit.cpp
+    src/FdtdBoundaryCondition.cpp
     src/FdtdGrid.cpp
     src/FdtdSolver.cpp
     src/Fft.cpp
