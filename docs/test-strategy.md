@@ -21,7 +21,7 @@
 | プラグイン検証（pluginval） | CI のジョブ | 毎回の CI（Step 1 から） | 1、10 |
 | 別の実装との比較（pyroomacoustics） | `scripts/compare-pyroomacoustics.py`（結果は validation.md。合否は決めない報告） | 手動（CI では動かさない） | 10 |
 
-CI（`.github/workflows/ci.yml`）は組織の自前のランナーで、毎回 Linux の 5 構成をビルドしてテストする。警告はエラーとして扱う。Windows と macOS の CI はない（known-limitations.md 4 節）。
+CI（`.github/workflows/ci.yml`）は組織の自前のランナーで、Pull Request のたびと手で起動したときに、Linux の 5 構成をビルドしてテストする（マージしたあとの main では動かさない。requirements.md 6.7 節）。警告はエラーとして扱う。Windows と macOS の CI はない（known-limitations.md 4 節）。
 
 | 構成 | 内容 |
 |---|---|

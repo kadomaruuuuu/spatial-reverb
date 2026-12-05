@@ -7,6 +7,10 @@
 # manager). SPATIAL_REQUIRE_DISPLAY=1 makes the window test and pluginval's
 # GUI tests fail instead of being skipped if the virtual display is missing.
 #
+# It runs on pull requests and when started by hand (workflow_dispatch), not
+# on pushes to main: the owner decided on 2026-12-05 not to run it again after
+# a pull request is merged (docs/requirements.md 6.7).
+#
 # Downloaded archives (JUCE, Catch2, pluginval) and the HRTF data set (RIEC
 # subject 080, read with the runner's h5dump) are kept in the runner's tool
 # cache and checked against their SHA-256 on every run. Nothing is uploaded:
@@ -16,8 +20,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
