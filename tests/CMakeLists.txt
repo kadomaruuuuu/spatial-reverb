@@ -49,6 +49,13 @@ catch_discover_tests(spatial_hrtf_tests
     DISCOVERY_MODE PRE_TEST
     TEST_PREFIX "hrtf: ")
 
+# Tests of scripts/install-local.sh, which installs on Linux only. They install
+# a made-up build into temporary folders (not the real plug-in, not ~/.vst3).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME "scripts: install-local.sh puts the new installation in place in one step and keeps the old one when a step fails"
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/install-local-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/install-local.sh")
+endif()
+
 # Benchmarks of spatial_core and the HRTF preparation (docs/performance.md).
 # Built with the tests, but not run by ctest: run
 # build/<preset>/tests/spatial_core_bench by hand, preferably in the release

@@ -23,7 +23,7 @@ cmake --build --preset release
 scripts/install-local.sh
 ```
 
-`scripts/install-local.sh` は、VST3 を `~/.vst3/Spatial Reverb.vst3` に、Standalone を `~/.local/bin/spatial-reverb` に写す。開発中に使っていた `build/release` へのシンボリックリンクは、写したものに置き換わる（このあとビルドし直しても、DAW が読むプラグインは変わらない。新しいビルドを使うときは、もう一度このスクリプトを実行する）。置き場所は環境変数 `SPATIAL_VST3_DIR` と `SPATIAL_BIN_DIR` で変えられる。
+`scripts/install-local.sh` は、VST3 を `~/.vst3/Spatial Reverb.vst3` に、Standalone を `~/.local/bin/spatial-reverb` に写す。開発中に使っていた `build/release` へのシンボリックリンクは、写したものに置き換わる（このあとビルドし直しても、DAW が読むプラグインは変わらない。新しいビルドを使うときは、もう一度このスクリプトを実行する）。置き場所は環境変数 `SPATIAL_VST3_DIR` と `SPATIAL_BIN_DIR` で変えられる。写しは同じフォルダの一時的な名前で作り、`mv --exchange`（GNU coreutils 9.5 以降）で古いものと一度に入れ替えるので、DAW がフォルダを読んでいるあいだも、本来の名前には古いものか新しいもののどちらかが必ずある。`--exchange` のない環境では、2 回の名前の変更のあいだだけ名前がない。途中で失敗したときは、古いものが残る。
 
 ビルドには、ヘッドホン用の方式で使う RIEC HRTF データベースのデータが埋め込まれる。データの利用条件により、ビルドしたプラグインとアプリは他人に渡せない（requirements.md 6.6 節、references.md 3 節）。自分の機械でだけ使う。
 
