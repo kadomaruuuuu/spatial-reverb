@@ -5,6 +5,7 @@
 #include <spatial/AcousticExcitation.h>
 #include <spatial/AcousticImpedanceModel.h>
 #include <spatial/AcousticMaterial.h>
+#include <spatial/AcousticReceiver.h>
 #include <spatial/FdtdBoundaryCondition.h>
 #include <spatial/FdtdGrid.h>
 #include <spatial/FdtdSolver.h>
@@ -862,6 +863,46 @@ TEST_CASE ("FDTD walls: extreme absorption and degenerate branches stay stable",
         const auto energies = energiesFromRandomField (grid, six, 20000);
         requireEnergyNeverGrows (energies);
     }
+}
+
+TEST_CASE ("FDTD walls: swapping the source and the receiver near absorbing walls gives the same signal", "[fdtd]")
+{
+    // validation 4.2: with absorbing walls the update is still symmetric (the
+    // wall terms belong to single cells) and the source and the receiver use
+    // the same weights (mirrored within half a cell of every wall), so the
+    // response from A to B equals the one from B to A to rounding. The
+    // receiver measurements near a wall then hold for a source there. Both
+    // points are within half a cell of three walls; tolerance as the rigid
+    // test of the solver: 1e-9 of the peak.
+    const auto grid = spatial::FdtdGrid::create ({ 2.3, 1.9, 1.7 }, soundSpeed, { 200.0, 8.0 });
+    REQUIRE (grid.has_value());
+    auto walls = mixedWalls (*grid);
+    walls[static_cast<std::size_t> (spatial::Face::left)] = conductance (1.0 / spatial::realImpedanceForDiffuseAbsorption (0.951));
+    walls[static_cast<std::size_t> (spatial::Face::back)] = {}; // one rigid wall
+    REQUIRE_FALSE (walls[static_cast<std::size_t> (spatial::Face::left)].rigid());
+
+    const spatial::Vec3 a { 0.05, 1.85, 0.04 }; // near the left wall, the back wall (rigid) and the floor
+    const spatial::Vec3 b { 2.27, 0.03, 1.62 }; // near the right wall, the front wall and the ceiling
+    const auto half = 0.5 * grid->spacingM (0);
+    REQUIRE (a.x < half);
+    REQUIRE (2.3 - b.x < half);
+    REQUIRE (a.z < 0.5 * grid->spacingM (2));
+    REQUIRE (b.y < 0.5 * grid->spacingM (1));
+    const auto signal = spatial::differencedLowPassPulse (grid->sampleRateHz(), 240.0);
+    const spatial::AcousticExcitation fromA (*grid, a, signal);
+    const spatial::AcousticExcitation fromB (*grid, b, signal);
+    const std::vector<spatial::AcousticReceiver> atB { spatial::AcousticReceiver (*grid, b) };
+    const std::vector<spatial::AcousticReceiver> atA { spatial::AcousticReceiver (*grid, a) };
+    const auto ab = spatial::runFdtd (*grid, walls, fromA, atB, 1500);
+    const auto ba = spatial::runFdtd (*grid, walls, fromB, atA, 1500);
+    REQUIRE (ab.completed);
+    REQUIRE (ba.completed);
+    const auto peak = maxAbs (ab.receiverSignals.front());
+    REQUIRE (peak > 0.0);
+    double largest = 0.0;
+    for (std::size_t n = 0; n < ab.receiverSignals.front().size(); ++n)
+        largest = std::max (largest, std::abs (ab.receiverSignals.front()[n] - ba.receiverSignals.front()[n]));
+    CHECK (largest <= 1e-9 * peak);
 }
 
 TEST_CASE ("FDTD walls: rigid walls, given or fitted, give the rigid solver to the bit", "[fdtd]")

@@ -263,6 +263,9 @@ spatial::WaveFieldRequest makeMaterialRequest()
     custom.id = "custom_test";
     custom.absorption = { 0.6, 0.99, 0.9, 0.9, 0.9, 0.9, 0.9 };
     request.materials = { preset ("plasterboard"), preset ("carpet"), custom, preset ("concrete"), preset ("wood"), preset ("plasterboard") };
+    // The second receiver within half a cell (about 0.085 m) of the front wall
+    // and the ceiling, both absorbing (validation 4.2).
+    request.receiverPositionsM[1] = { 1.5, 0.05, 2.15 };
     return request;
 }
 } // namespace
@@ -310,6 +313,10 @@ TEST_CASE ("Wave field entry: absorbing walls give the solver's signals to the b
         CHECK (fit->admittance == result->walls[face].fit.admittance);
         walls[face] = fit->admittance;
     }
+    // The second receiver is within half a cell of two absorbing walls
+    // (validation 4.2): the entry uses the same mirrored weights there.
+    REQUIRE (request.receiverPositionsM[1].y < 0.5 * grid->spacingM (1));
+    REQUIRE (request.room.heightM - request.receiverPositionsM[1].z < 0.5 * grid->spacingM (2));
     const spatial::AcousticExcitation source (*grid, request.sourcePositionM, result->excitation);
     std::vector<spatial::AcousticReceiver> receivers;
     for (const auto& position : request.receiverPositionsM)

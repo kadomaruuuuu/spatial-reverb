@@ -606,7 +606,7 @@ LF-Step 1 は 2026-12-05 にマージされた（Pull Request #14）。
 行ったこと:
 
 - `core/` に `AcousticImpedanceModel`（拡散入射の吸音率、逆算、回路の当てはめ）と `FdtdBoundaryCondition`（壁に接するセルの更新、壁の状態、壁に蓄えたエネルギー）を足した。`FdtdSolver` と `runFdtd` が 6 面のアドミタンスを受け取る（既定は剛壁）。入口の `WaveFieldRequest` に 6 面の材質（既定は吸音率 0）を、`WaveFieldResult` に面ごとの壁の作り方の記録（`walls`）を足した。式は acoustic-model.md 8.9、8.10 節。JUCE には依存しない。依存も足していない。
-- テスト 29 件（`AcousticImpedanceModelTests.cpp` 12 件、`FdtdBoundaryTests.cpp` 14 件、`WaveFieldTests.cpp` 3 件。タグ `[fdtd]`）。許容差、方法、結果、動かしたあとで変えたことは wave-acoustics-validation.md 4.1 節。
+- テスト 30 件（`AcousticImpedanceModelTests.cpp` 12 件、`FdtdBoundaryTests.cpp` 15 件、`WaveFieldTests.cpp` 3 件。タグ `[fdtd]`。うち 1 件はレビューのあと）。許容差、方法、結果、動かしたあとで変えたことは wave-acoustics-validation.md 4.1 節。
 - 計測（ctest の外）: `spatial_core_bench` の `"[report][fdtd]"` に、吸音の壁の更新の速さ、出荷時の材質の当てはめ、格子の細かさごとの反射率、部屋の減衰を足した。結果は wave-acoustics-benchmark.md 7.1 節、acoustic-boundary-conditions.md 6.1、7.3 節。
 - 近似と制約を known-limitations.md 2.12 節に書いた。R25 と R36 を読み直し、使った式を references.md 5.2 節に書いた。
 
@@ -617,5 +617,12 @@ LF-Step 1 は 2026-12-05 にマージされた（Pull Request #14）。
 - テストの許容差の候補のうち、4（部屋の減衰の範囲）、6（比べる帯域を 500 Hz から 250 Hz に）、2（斜めの入射の配置）を、動かす前に理由をつけて変えた（wave-acoustics-validation.md 4.1 節の「計画の候補から変えたもの」）。
 - R25 の式 (43)（軸モードの減衰時間）は、この設計で導いた式とテストの測定の 2 倍だった。原文の式は使わない（references.md 5.2 節）。
 - 動かしたあとで、管の長さ、乱数の初期値のエネルギーの比べ始め、相対の確認の下限を変えた（wave-acoustics-validation.md 4.1 節の「変えたこと」）。
+
+PR #17 のレビュー（2026-12-06）で直したこと:
+
+- 指摘（P2）: 吸音の壁から半セル以内の音源と受音点の誤差（壁の外のセルの重みを折り返す近似。wave-acoustics-design.md 10 節のリスク 8）が測られていなかった。動かす前に方法と基準を wave-acoustics-validation.md 4.2 節に書き、`spatial_core_bench` に報告 `"FDTD interpolation near absorbing walls report"` を足して、4 倍細かい格子と比べた。
+- 結果: 折り返しの誤差は、見積もりどおり比アドミタンスについて 1 次で、吸音の強い壁では基準を超えた。基準に従って、壁の内側の 2 つのセルからの外挿に替えて測り直したが、外挿も基準を超え、出荷時の 9 材質ではかえって悪くなった。剛壁の比較も 1 つの場面で基準を超え、基準の幅には格子そのものと境界の離散化の誤差も入ることが分かった（同 4.2 節の「気づいたこと」）。
+- 判断（基準の外で、2 つの方法を同じ測定で比べて決めた）: 折り返しを続ける。製品のコードは変えない。残る誤差は known-limitations.md 2.12 節に書いた。
+- テスト: 吸音の壁の近くで音源と受音点を入れ替えるテストを足し、入口のテストの受音点の 1 つを吸音する 2 面から半セル以内に移した。6 つの構成で、`[fdtd]` の 74 件と ctest の全体が合格した（performance.md 17.3 節）。CI の 5 つのジョブ（`core-only`、`release`、`asan`、`tsan`、`rtsan`）は、レビューの時点で実行中だったものも含めて合格していた（直す前のコミット）。
 
 手を付けていないもの: 帯域制限の励振の正式な形とその除去、直接音の分離、合成、`spatial_cli`、プラグイン、画面（前提と外挿の表示を含む）、並列化と最適化（吸音の壁の更新の速さを含む）、単精度。
