@@ -5,8 +5,12 @@
 
 add_library(spatial_core STATIC
     src/AcousticAnalyzer.cpp
+    src/AcousticExcitation.cpp
     src/AcousticMaterial.cpp
+    src/AcousticReceiver.cpp
     src/BandSplit.cpp
+    src/FdtdGrid.cpp
+    src/FdtdSolver.cpp
     src/Fft.cpp
     src/Geometry.cpp
     src/Hrtf.cpp
@@ -15,6 +19,7 @@ add_library(spatial_core STATIC
     src/IrTimeFrame.cpp
     src/LateReverb.cpp
     src/Medium.cpp
+    src/ModalAnalyzer.cpp
     src/Orientation.cpp
     src/RayTracingEngine.cpp
     src/Reflection.cpp
@@ -22,6 +27,7 @@ add_library(spatial_core STATIC
     src/RoomModel.cpp
     src/SimulationScene.cpp
     src/Version.cpp
+    src/WaveField.cpp
     src/WavWriter.cpp)
 add_library(spatial::core ALIAS spatial_core)
 

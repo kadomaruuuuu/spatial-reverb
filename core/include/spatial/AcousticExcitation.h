@@ -1,0 +1,72 @@
+#pragma once
+
+#include "spatial/FdtdGrid.h"
+#include "spatial/Vec3.h"
+
+#include <cstddef>
+#include <vector>
+
+namespace spatial
+{
+
+// The point source of the low-frequency wave simulation
+// (docs/acoustic-model.md 8.3, docs/fdtd-numerical-scheme.md 6).
+//
+// The source strength s(t) is in Pa m: in free field the pressure at distance
+// r is s(t - r/c) / r, so s = delta gives the same reference as the geometric
+// simulation (amplitude 1 at 1 m). Step n adds
+//   (4 pi c^2 dt^2 / V) w_j s^n
+// to p^{n+1} of each of the eight cells j around the source, with the
+// trilinear weights w_j of FdtdGrid::pointWeights.
+
+// 4 pi c^2 dt^2 / V: the pressure added to p^{n+1} of a cell for s^n = 1 Pa m
+// put entirely into that cell.
+[[nodiscard]] double pointSourceGain (const FdtdGrid& grid) noexcept;
+
+// Shape of the low-pass pulse.
+struct LowPassPulseShape
+{
+    // Half the pulse length, in periods of the cutoff frequency.
+    static constexpr double halfWidthPeriods = 4.0;
+    // Kaiser window parameter (side lobes about -90 dB).
+    static constexpr double kaiserBeta = 9.0;
+};
+
+// A Kaiser-windowed sinc low-pass pulse with unit sum (gain 1 at 0 Hz):
+//   g[n] = (2 fc / fs) sinc(2 fc / fs (n - m)) kaiser[n] / sum,  n = 0 .. 2m,
+// with m = ceil(halfWidthPeriods fs / fc). Its centre is sample m. Empty when
+// a value is not finite or not positive, or when cutoffHz >= fs / 2.
+[[nodiscard]] std::vector<double> lowPassPulse (double sampleRateHz, double cutoffHz);
+
+// The second difference of lowPassPulse, kept at full length (2m + 3
+// samples): d[n] = g[n] - 2 g[n-1] + g[n-2]. Its sum and the sum of its
+// running sums are 0, so it puts no net volume into a closed room and leaves
+// no constant pressure (fdtd-numerical-scheme.md 6.4). Its centre is sample
+// m + 1. This is the provisional excitation of LF-Step 1; the final
+// band-limited excitation is decided in LF-Step 3.
+[[nodiscard]] std::vector<double> differencedLowPassPulse (double sampleRateHz, double cutoffHz);
+
+// A point source on a grid: its position, its eight cells and its signal.
+class AcousticExcitation
+{
+public:
+    // signalPaM is s^n for n = 0, 1, ... at the grid's sample rate; it is 0
+    // after its end.
+    AcousticExcitation (const FdtdGrid& grid, const Vec3& positionM, std::vector<double> signalPaM);
+
+    [[nodiscard]] const Vec3& positionM() const noexcept { return position; }
+    [[nodiscard]] const FdtdPointWeights& weights() const noexcept { return cellWeights; }
+    [[nodiscard]] double gain() const noexcept { return sourceGain; }
+    [[nodiscard]] const std::vector<double>& signal() const noexcept { return samples; }
+
+    // s^n (0 after the end of the signal).
+    [[nodiscard]] double value (std::size_t step) const noexcept { return step < samples.size() ? samples[step] : 0.0; }
+
+private:
+    Vec3 position;
+    FdtdPointWeights cellWeights;
+    double sourceGain;
+    std::vector<double> samples;
+};
+
+} // namespace spatial
