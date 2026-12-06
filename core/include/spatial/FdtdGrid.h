@@ -87,6 +87,15 @@ public:
     [[nodiscard]] static std::optional<FdtdGrid> withTimeStep (const RoomDimensions& room, std::array<std::size_t, fdtdAxisCount> cellCounts,
                                                                double speedOfSoundMetresPerSecond, double timeStepSeconds);
 
+    // A grid with this grid's spacing, time step and speed of sound, copied
+    // exactly, and other cell counts: the box N_a d_a along each axis. The
+    // free-field reference of the low-frequency IR is computed on it, so
+    // that it is the same discrete system as the room (hybrid-ir-design.md
+    // 4.2). Empty when a count is 0 or the grid would have more than
+    // maxCellCount cells. The stability number may differ from this grid's
+    // only through the axes with a single cell.
+    [[nodiscard]] std::optional<FdtdGrid> withCellCounts (std::array<std::size_t, fdtdAxisCount> cellCounts) const;
+
     [[nodiscard]] const RoomDimensions& dimensions() const noexcept { return room; }
     [[nodiscard]] double speedOfSound() const noexcept { return soundSpeed; }
 
@@ -132,11 +141,30 @@ public:
     // carries in that direction, or when direction is zero.
     [[nodiscard]] double phaseVelocity (double frequencyHz, const Vec3& direction) const noexcept;
 
+    // Magnitude of the group velocity d(omega)/dk of a plane wave of
+    // frequencyHz whose wave vector points along direction (need not be
+    // unit), from the dispersion relation (fdtd-numerical-scheme.md 5.5):
+    //   d(omega)/dk_a = c^2 dt sin(k_a d_a) / (d_a sin(omega dt)),
+    // |v_g| = sqrt(sum_a (d(omega)/dk_a)^2). Along an axis it is
+    // c cos(k d / 2) / cos(omega dt / 2). NaN where phaseVelocity is NaN.
+    [[nodiscard]] double groupVelocity (double frequencyHz, const Vec3& direction) const noexcept;
+
+    // The smallest of the three axial group velocities at frequencyHz: the
+    // slowest the energy of that frequency travels on this grid (the axes
+    // are the slowest directions, fdtd-numerical-scheme.md 5.5). NaN when the
+    // frequency does not propagate along every axis.
+    [[nodiscard]] double slowestAxialGroupVelocity (double frequencyHz) const noexcept;
+
     // Bytes of the two pressure arrays (double).
     [[nodiscard]] std::size_t pressureMemoryBytes() const noexcept { return 2 * cellCount() * sizeof (double); }
 
 private:
     FdtdGrid (const RoomDimensions& roomSize, std::array<std::size_t, fdtdAxisCount> cellCounts, double speed, double step) noexcept;
+    FdtdGrid (std::array<std::size_t, fdtdAxisCount> cellCounts, std::array<double, fdtdAxisCount> spacing, double speed, double step) noexcept;
+
+    // The wave number along the unit direction for omega (bisection on the
+    // dispersion relation); NaN when the frequency does not propagate.
+    [[nodiscard]] double waveNumber (double omega, const std::array<double, fdtdAxisCount>& unit) const noexcept;
 
     RoomDimensions room;
     double soundSpeed = 0.0;

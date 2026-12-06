@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -306,4 +307,111 @@ TEST_CASE ("FDTD grid: the phase velocity follows the dispersion relation", "[fd
     CHECK (std::isnan (grid->phaseVelocity (0.6 * grid->sampleRateHz(), { 1.0, 0.0, 0.0 })));
     CHECK (std::isnan (grid->phaseVelocity (frequency, { 0.0, 0.0, 0.0 })));
     CHECK (std::isnan (grid->phaseVelocity (0.0, { 1.0, 0.0, 0.0 })));
+}
+
+TEST_CASE ("FDTD grid: the group velocity is the derivative of the dispersion relation and slowest along the axes", "[fdtd]")
+{
+    // LF-Step 3 (docs/fdtd-numerical-scheme.md 5.5, hybrid-ir-design.md 4.3):
+    // the free-field reference waits for the slowest group velocity.
+    const auto spacing = 0.1;
+    const std::array<std::size_t, 3> counts { 40, 40, 40 };
+    const auto dt = 0.95 * spacing / (soundSpeed * std::sqrt (3.0));
+    const auto grid = spatial::FdtdGrid::withTimeStep ({ 4.0, 4.0, 4.0 }, counts, soundSpeed, dt);
+    REQUIRE (grid.has_value());
+    const auto lambda = soundSpeed * dt / spacing;
+
+    // omega(k) in closed form along a direction whose components are equal
+    // or 0 (axis, face and space diagonals): there the group velocity is
+    // parallel to k, so |v_g| = d(omega)/dk along the direction. A central
+    // difference agrees to 1e-6 (its own error is about 1e-9).
+    const auto omegaOf = [&] (double k, const spatial::Vec3& unit)
+    {
+        double sum = 0.0;
+        for (const auto component : { unit.x, unit.y, unit.z })
+        {
+            const auto s = std::sin (0.5 * k * component * spacing);
+            sum += lambda * lambda * s * s;
+        }
+        return 2.0 / dt * std::asin (std::sqrt (sum));
+    };
+    for (const auto& direction : { spatial::Vec3 { 1.0, 0.0, 0.0 }, spatial::Vec3 { 1.0, 1.0, 0.0 }, spatial::Vec3 { 1.0, 1.0, 1.0 } })
+    {
+        const auto unit = spatial::normalized (direction);
+        for (const auto pointsPerWavelength : { 20.0, 10.0, 6.0 })
+        {
+            const auto k = 2.0 * std::numbers::pi / (pointsPerWavelength * spacing);
+            const auto step = 1e-4 * k;
+            const auto derivative = (omegaOf (k + step, unit) - omegaOf (k - step, unit)) / (2.0 * step);
+            const auto frequency = omegaOf (k, unit) / (2.0 * std::numbers::pi);
+            CAPTURE (direction.x, direction.y, direction.z, pointsPerWavelength);
+            CHECK_THAT (grid->groupVelocity (frequency, direction), WithinRel (derivative, 1e-6));
+        }
+    }
+
+    // The table of 5.5: axial v_g / c at multiples of the maximum frequency
+    // of 10 points per wavelength (given to three digits).
+    const auto maximumFrequency = soundSpeed / (10.0 * spacing);
+    const std::array<std::array<double, 2>, 5> table { { { 1.0, 0.964 }, { 1.2, 0.947 }, { 1.5, 0.915 }, { 1.6, 0.902 }, { 2.0, 0.837 } } };
+    for (const auto& [ratio, velocity] : table)
+    {
+        CAPTURE (ratio);
+        CHECK_THAT (grid->groupVelocity (ratio * maximumFrequency, { 1.0, 0.0, 0.0 }) / soundSpeed, WithinAbs (velocity, 0.0005));
+    }
+
+    // The axes are the slowest directions, on cubic and on uneven cells, up
+    // to beyond the top of the excitation (about 1.84 f_max at 8 points).
+    for (const auto& cells : { std::array<double, 3> { 0.1, 0.1, 0.1 }, std::array<double, 3> { 0.1, 0.12, 0.09 } })
+    {
+        const auto box = spatial::FdtdGrid::create ({ 40.0 * cells[0], 40.0 * cells[1], 40.0 * cells[2] }, soundSpeed,
+                                                    { soundSpeed / (8.0 * std::max ({ cells[0], cells[1], cells[2] })), 8.0 });
+        REQUIRE (box.has_value());
+        const auto fMax = soundSpeed / (8.0 * std::max ({ box->spacingM (0), box->spacingM (1), box->spacingM (2) }));
+        for (const auto ratio : { 0.5, 1.0, 1.3, 1.65, 1.85, 2.0 })
+        {
+            const auto frequency = ratio * fMax;
+            const auto slowest = box->slowestAxialGroupVelocity (frequency);
+            REQUIRE (slowest > 0.0);
+            CHECK (slowest < soundSpeed);
+            for (const auto& direction : { spatial::Vec3 { 1.0, 0.0, 0.0 }, spatial::Vec3 { 0.0, 1.0, 0.0 }, spatial::Vec3 { 0.0, 0.0, 1.0 },
+                                           spatial::Vec3 { 1.0, 1.0, 0.0 }, spatial::Vec3 { 1.0, 1.0, 1.0 }, spatial::Vec3 { 0.8, 0.5, 0.33 },
+                                           spatial::Vec3 { -0.2, 0.9, 0.4 }, spatial::Vec3 { 0.1, 0.05, 1.0 } })
+            {
+                CAPTURE (cells[1], ratio, direction.x, direction.y, direction.z);
+                CHECK (box->groupVelocity (frequency, direction) >= slowest * (1.0 - 1e-12));
+            }
+        }
+    }
+
+    // Towards low frequencies it tends to c; above the axial limit there is
+    // none, so the slowest axial velocity is NaN.
+    CHECK_THAT (grid->groupVelocity (1.0, { 1.0, 0.0, 0.0 }), WithinRel (soundSpeed, 1e-6));
+    CHECK (std::isnan (grid->groupVelocity (0.6 * grid->sampleRateHz(), { 1.0, 0.0, 0.0 })));
+    CHECK (std::isnan (grid->groupVelocity (maximumFrequency, { 0.0, 0.0, 0.0 })));
+    const auto axialLimit = std::asin (lambda) / (std::numbers::pi * dt);
+    CHECK (grid->slowestAxialGroupVelocity (0.99 * axialLimit) > 0.0);
+    CHECK (std::isnan (grid->slowestAxialGroupVelocity (1.01 * axialLimit)));
+}
+
+TEST_CASE ("FDTD grid: a grid with other cell counts keeps the spacing and the time step to the bit", "[fdtd]")
+{
+    // LF-Step 3: the free-field reference runs on such a grid
+    // (hybrid-ir-design.md 4.2), so that it is the same discrete system.
+    const auto grid = spatial::FdtdGrid::create ({ 6.3, 4.7, 2.9 }, soundSpeed, { 171.0, 8.0 });
+    REQUIRE (grid.has_value());
+    const std::array<std::size_t, 3> counts { 61, 9, 37 };
+    const auto other = grid->withCellCounts (counts);
+    REQUIRE (other.has_value());
+    CHECK (other->cellCounts() == counts);
+    CHECK (other->spacingsM() == grid->spacingsM());
+    CHECK (other->timeStepSeconds() == grid->timeStepSeconds());
+    CHECK (other->speedOfSound() == grid->speedOfSound());
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        CHECK (other->courantSquared (axis) == grid->courantSquared (axis));
+    CHECK (other->stabilityNumber() == grid->stabilityNumber());
+    CHECK (other->dimensions().widthM == 61.0 * grid->spacingM (0));
+    CHECK (other->dimensions().depthM == 9.0 * grid->spacingM (1));
+    CHECK (other->dimensions().heightM == 37.0 * grid->spacingM (2));
+
+    CHECK_FALSE (grid->withCellCounts ({ 0, 10, 10 }).has_value());
+    CHECK_FALSE (grid->withCellCounts ({ 1024, 1024, 1024 }).has_value());
 }

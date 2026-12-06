@@ -212,6 +212,10 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
         {
             options.reportJson = std::filesystem::path (std::string (value));
         }
+        else if (name == "--wave-ir")
+        {
+            options.waveIr = std::filesystem::path (std::string (value));
+        }
         else if (parseDouble (value, number))
         {
             if (name == "--yaw")
@@ -236,11 +240,20 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
                     return badValue();
                 options.scattering = number;
             }
+            else if (name == "--wave-max-frequency" || name == "--wave-points-per-wavelength")
+            {
+                // Further limits (the grid's, the sample rate's) are the
+                // generator's: it refuses what it cannot make.
+                if (! (number > 0.0))
+                    return badValue();
+                (name == "--wave-max-frequency" ? options.waveMaximumFrequencyHz : options.wavePointsPerWavelength) = number;
+            }
             else
                 return fail ("unknown option " + std::string (name));
         }
         else if (name == "--yaw" || name == "--pitch" || name == "--temperature" || name == "--humidity" || name == "--length"
-                 || name == "--rate" || name == "--separation" || name == "--receiver-radius" || name == "--scattering")
+                 || name == "--rate" || name == "--separation" || name == "--receiver-radius" || name == "--scattering"
+                 || name == "--wave-max-frequency" || name == "--wave-points-per-wavelength")
         {
             return badValue();
         }
@@ -301,6 +314,17 @@ Output
   --quiet                  print nothing but errors
   --report-json FILE       also write the scene, the image sources and the
                            analysis as JSON (scripts/compare-pyroomacoustics.py)
+
+Low frequencies (wave simulation, docs/wave-acoustics-design.md)
+  --wave-ir FILE.wav       also write the low-frequency IR of the FDTD
+                           simulation (direct sound removed, not combined with
+                           the IR above; channels, length and rate as above).
+                           It runs on one thread; the work grows with the
+                           room's volume times the 4th power of the band's
+                           upper edge (docs/performance.md 18).
+  --wave-max-frequency HZ  upper edge of its band (default 400)
+  --wave-points-per-wavelength N
+                           grid points per wavelength at that edge (default 8)
 )";
 }
 
@@ -355,6 +379,16 @@ RayTracingSettings makeRayTracingSettings (const Options& options, const Simulat
     settings.stereoSeparation = options.stereoSeparation;
     settings.seed = options.seed;
     settings.timeFrame = wetTimeFrame (scene, options.lengthSeconds);
+    return settings;
+}
+
+WaveImpulseResponseSettings makeWaveSettings (const Options& options)
+{
+    WaveImpulseResponseSettings settings;
+    settings.maximumFrequencyHz = options.waveMaximumFrequencyHz;
+    settings.pointsPerWavelength = options.wavePointsPerWavelength;
+    settings.sampleRateHz = options.sampleRateHz;
+    settings.lengthSeconds = options.lengthSeconds;
     return settings;
 }
 

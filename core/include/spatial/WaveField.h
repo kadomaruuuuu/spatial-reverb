@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,23 @@ struct WaveFieldRequest
     // (docs/wave-acoustics-design.md 6.1). The excitation is never cut off,
     // however short T is.
     double durationSeconds = 1.0;
+
+    // Also compute the free-field reference (docs/hybrid-ir-design.md 4.2):
+    // the same source and receivers on the same discrete system (the same
+    // spacing, time step and excitation, the same positions inside their
+    // cells) without the room's walls, up to the time T_ref given in
+    // WaveFieldResult::freeFieldReferenceSeconds. Subtracting it from the
+    // receiver signals removes the direct sound. False by default: then
+    // nothing of it is computed and the result is the same as without it.
+    bool freeFieldReference = false;
+    // Range of freeFieldTailMultiple.
+    static constexpr double minFreeFieldTailMultiple = 1.0;
+    static constexpr double maxFreeFieldTailMultiple = 16.0;
+    // How many times the tail time T_tail the reference waits after the
+    // excitation (k in T_ref = d_max / c + T_exc + k T_tail). The
+    // low-frequency IR uses 1; the convergence checks of the reference
+    // length use more (docs/wave-acoustics-validation.md 5, item 4b).
+    double freeFieldTailMultiple = 1.0;
 };
 
 // How a face's material became a wall (the assumptions, for display).
@@ -101,8 +119,71 @@ struct WaveFieldResult
     WaveFieldGridSummary grid;
     // The six walls, in the order of Face.
     std::array<WaveFieldWall, faceCount> walls;
+
+    // The free-field reference (WaveFieldRequest::freeFieldReference); all
+    // empty or 0 when it was not requested.
+    //
+    // freeFieldSignals[r][n]: the pressure (Pa) at receiver r at the same
+    // times as receiverSignals, without the walls. Open: it is not faded.
+    // Each has ceil(freeFieldReferenceSeconds sampleRateHz) samples (fewer
+    // when the run was stopped); closeFreeFieldReference closes it at any
+    // earlier T_ref. Within its length it is the direct sound of the room's
+    // discrete system to rounding: the boundary of its box is so far away
+    // that nothing reflected there comes back before its end.
+    std::vector<std::vector<double>> freeFieldSignals;
+    // d_max / c + T_exc: the direct path to the farthest receiver and the
+    // whole excitation (its length L / fs).
+    double freeFieldBaseSeconds = 0.0;
+    // T_tail = d_max (1 / v_g,min - 1 / c) + freeFieldFadeSeconds
+    // + freeFieldMarginSeconds (hybrid-ir-design.md 4.3).
+    double freeFieldTailSeconds = 0.0;
+    // T_ref = freeFieldBaseSeconds + k freeFieldTailSeconds with the
+    // requested multiple k.
+    double freeFieldReferenceSeconds = 0.0;
+    // The top of the excitation: the frequency above which its spectrum
+    // stays below freeFieldTopLevel of its largest value up to fs / 2.
+    double freeFieldTopFrequencyHz = 0.0;
+    // v_g,min: the slowest axial group velocity at that frequency
+    // (FdtdGrid::slowestAxialGroupVelocity).
+    double freeFieldSlowestGroupVelocity = 0.0;
+    // The box the reference was computed in: the bounding boxes of the
+    // prolate spheroids with the source and a receiver as foci and the major
+    // axis c T_ref, plus freeFieldMarginCells on every side, on the room's
+    // cell boundaries.
+    WaveFieldGridSummary freeFieldGrid;
+    // Time steps of the reference (ceil(T_ref fs)).
+    std::size_t freeFieldSamples = 0;
+
     bool completed = false;
 };
+
+// Constants of the free-field reference (docs/hybrid-ir-design.md 4.3).
+// The half cosine that closes it.
+inline constexpr double freeFieldFadeSeconds = 0.002;
+// Allowance added to the tail time.
+inline constexpr double freeFieldMarginSeconds = 0.001;
+// The level (relative to the largest value of the excitation's spectrum)
+// that defines the top of the excitation: -80 dB, the criterion of the
+// residual direct sound (owner's decision, 2026-12-06).
+inline constexpr double freeFieldTopLevel = 1e-4;
+// Cells added on every side of the reference box. The spheroids keep the
+// continuum's reflections from the box out of the reference; on the grid,
+// the update reaches one cell per step (about 1.8 times c along an axis),
+// and the reflection from the box is preceded by a tiny part that grows
+// about 2.3 times per sample (measured in LF-Step 3). With 4 cells it
+// reached 2e-9 of the peak at T_ref. Each further cell adds about 3.6 steps
+// to the way there and back (2 cells at 0.55 cells per step), a factor of
+// about 20 (an estimate); with 8 cells the reference equals a longer one to
+// 1e-12 of its peak up to T_ref (tested).
+inline constexpr std::size_t freeFieldMarginCells = 8;
+
+// The free-field reference closed at endSeconds (T_ref): sample n is kept
+// for n < N = ceil(endSeconds fs) (at most open.size()), the last
+// F = max(1, round(freeFieldFadeSeconds fs)) of them (at most N) are
+// multiplied by the half cosine (1 + cos(pi (i + 1) / F)) / 2,
+// i = 0..F-1, reaching 0 on sample N - 1, and nothing after N is kept. Empty
+// when the rate or the time is not positive and finite.
+[[nodiscard]] std::vector<double> closeFreeFieldReference (std::span<const double> open, double sampleRateHz, double endSeconds);
 
 // Simulates the request on the calling thread. keepGoing, if given, is asked
 // before each time step and stops the run when it returns false (the result
@@ -113,7 +194,13 @@ struct WaveFieldResult
 // maxDurationSeconds, the excitation cannot be made for the grid's sample
 // rate (see lowPassPulse), the run would be longer than maxSampleCount
 // samples, or a material's absorption coefficient is not finite or is
-// negative. These checks come before any large allocation.
+// negative. With freeFieldReference also when the tail multiple is outside
+// its range, the top of the excitation does not propagate along every axis,
+// or the reference would exceed maxSampleCount samples or
+// FdtdGridSettings::maxCellCount cells. These checks come before any large
+// allocation. With the reference, keepGoing stops both runs and progress
+// counts the updates of both (room first, then the reference); completed is
+// true only when both ran to the end.
 [[nodiscard]] std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& request, const std::function<bool()>& keepGoing = {},
                                                                 const std::function<void (double)>& progress = {});
 

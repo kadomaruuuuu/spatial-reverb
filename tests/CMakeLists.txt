@@ -28,6 +28,7 @@ add_executable(spatial_core_tests
     core/SimulationSceneTests.cpp
     core/VersionTests.cpp
     core/WaveFieldTests.cpp
+    core/WaveImpulseResponseTests.cpp
     core/WavWriterTests.cpp)
 target_link_libraries(spatial_core_tests PRIVATE spatial::core Catch2::Catch2WithMain)
 spatial_enable_strict_warnings(spatial_core_tests)

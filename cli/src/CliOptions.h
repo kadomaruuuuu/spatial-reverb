@@ -6,6 +6,7 @@
 #include <spatial/RoomModel.h>
 #include <spatial/SimulationScene.h>
 #include <spatial/Vec3.h>
+#include <spatial/WaveImpulseResponseGenerator.h>
 
 #include <array>
 #include <cstdint>
@@ -64,6 +65,13 @@ struct Options
     // Not empty: the scene, the image sources and the analysis are also
     // written to this file as JSON (reportJson).
     std::filesystem::path reportJson;
+    // Not empty: the low-frequency IR of the wave simulation
+    // (WaveImpulseResponseGenerator.h, LF-Step 3) is also written to this
+    // file, with the channels (--mono), the length and the sample rate of
+    // the main output. It is not combined with the main IR (LF-Step 4).
+    std::filesystem::path waveIr;
+    double waveMaximumFrequencyHz = WaveImpulseResponseSettings::defaultMaximumFrequencyHz;
+    double wavePointsPerWavelength = WaveFieldRequest::defaultPointsPerWavelength;
     bool help = false;
     bool listMaterials = false;
     bool quiet = false;
@@ -104,6 +112,11 @@ struct SceneResult
 // frame of the scene and the IR length, the quality preset unless --rays or
 // --max-reflections override it).
 [[nodiscard]] RayTracingSettings makeRayTracingSettings (const Options& options, const SimulationScene& scene);
+
+// The settings of the low-frequency IR of the options: --wave-max-frequency,
+// --wave-points-per-wavelength, --rate and --length; the ear distance and
+// the lower edge are the defaults.
+[[nodiscard]] WaveImpulseResponseSettings makeWaveSettings (const Options& options);
 
 // The files to write: the output path, or three paths with -direct,
 // -early and -late added before the extension (split).

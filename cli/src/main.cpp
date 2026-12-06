@@ -15,6 +15,7 @@
 #include <spatial/RiecKemar080.h>
 #include <spatial/Version.h>
 #include <spatial/WavWriter.h>
+#include <spatial/WaveImpulseResponseGenerator.h>
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +25,8 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -146,6 +149,37 @@ void printReport (const spatial::SimulationScene& scene, const spatial::cli::Opt
                      optionalDb (analysis.directToReverberantBandsDb[b]).c_str(), sabine[b], eyring[b]);
     }
 }
+
+void printWaveReport (const spatial::cli::Options& options, const spatial::WaveImpulseResponse& wave, double seconds)
+{
+    const auto& grid = wave.grid;
+    const auto& reference = wave.referenceGrid;
+    std::printf ("wave IR     band %.1f Hz (high-pass, -3 dB) .. %.1f Hz flat .. %.1f Hz, %.1f points per wavelength at the top, built in %.3f s (one thread)\n",
+                 wave.band.lowerHz, wave.band.flatUpperHz, wave.band.upperHz, options.wavePointsPerWavelength, seconds);
+    std::printf ("            grid %zu x %zu x %zu cells of %.4f x %.4f x %.4f m (%zu cells, %.2f MB), internal rate %.1f Hz\n", grid.cellCounts[0],
+                 grid.cellCounts[1], grid.cellCounts[2], grid.spacingM[0], grid.spacingM[1], grid.spacingM[2], grid.cellCount,
+                 static_cast<double> (grid.memoryBytes) / 1e6, wave.internalSampleRateHz);
+    std::printf ("            free-field reference %zu x %zu x %zu cells (%zu cells, %.2f MB), %.4f s (tail %.4f s), top of the excitation %.1f Hz\n",
+                 reference.cellCounts[0], reference.cellCounts[1], reference.cellCounts[2], reference.cellCount,
+                 static_cast<double> (reference.memoryBytes) / 1e6, wave.referenceSeconds, wave.referenceTailSeconds, wave.excitationTopFrequencyHz);
+    double largestBandError = 0.0;
+    bool withinTolerance = true;
+    for (const auto& wall : wave.walls)
+    {
+        largestBandError = std::max (largestBandError, wall.fit.maxBandError);
+        withinTolerance = withinTolerance && wall.fit.withinTolerance;
+    }
+    std::printf ("            walls fitted to the materials: largest error at the octave centres %.2f %%%s\n", 100.0 * largestBandError,
+                 withinTolerance ? "" : " (beyond the tolerance of 10 % on some face)");
+    std::printf ("            receivers  mono (%.3f, %.3f, %.3f), left (%.3f, %.3f, %.3f)%s, right (%.3f, %.3f, %.3f)%s m\n",
+                 wave.receivers[0].positionM.x, wave.receivers[0].positionM.y, wave.receivers[0].positionM.z, wave.receivers[1].positionM.x,
+                 wave.receivers[1].positionM.y, wave.receivers[1].positionM.z, wave.receivers[1].clamped ? " (kept 0.1 m from the walls)" : "",
+                 wave.receivers[2].positionM.x, wave.receivers[2].positionM.y, wave.receivers[2].positionM.z,
+                 wave.receivers[2].clamped ? " (kept 0.1 m from the walls)" : "");
+    std::printf ("            energy cut before time 0: mono %.2f %%, left %.2f %%, right %.2f %%; tail %.1f dB below the strongest 50 ms%s\n",
+                 100.0 * wave.cutBeforeOriginRatio[0], 100.0 * wave.cutBeforeOriginRatio[1], 100.0 * wave.cutBeforeOriginRatio[2], -wave.tailDecayDb,
+                 wave.lengthTooShort ? " (the IR is too short: it has not decayed by 60 dB)" : "");
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -262,7 +296,36 @@ int main (int argc, char** argv)
             std::printf ("wrote       %s\n", options.reportJson.string().c_str());
     }
 
+    std::optional<spatial::WaveImpulseResponse> wave;
+    double waveSeconds = 0.0;
+    if (! options.waveIr.empty())
+    {
+        const auto waveStart = std::chrono::steady_clock::now();
+        wave = spatial::generateWaveImpulseResponse (scene, spatial::cli::makeWaveSettings (options));
+        waveSeconds = secondsSince (waveStart);
+        if (! wave->accepted)
+        {
+            std::fprintf (stderr, "spatial_cli: the low-frequency IR could not be made (check --wave-max-frequency and "
+                                  "--wave-points-per-wavelength, and the memory the grid needs)\n");
+            return 1;
+        }
+        std::vector<std::span<const float>> spans;
+        for (const auto channel : channels)
+            spans.emplace_back (wave->channels[spatial::channelIndex (channel)]);
+        if (! spatial::writeWavFloat32 (options.waveIr, spans, wave->sampleRateHz))
+        {
+            std::fprintf (stderr, "spatial_cli: could not write %s\n", options.waveIr.string().c_str());
+            return 1;
+        }
+        if (! options.quiet)
+            std::printf ("wrote       %s\n", options.waveIr.string().c_str());
+    }
+
     if (! options.quiet)
+    {
         printReport (scene, options, tracer, traced, response, traceSeconds, generateSeconds, hrtfSeconds, threads, built.positionsMoved);
+        if (wave)
+            printWaveReport (options, *wave, waveSeconds);
+    }
     return 0;
 }

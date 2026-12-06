@@ -4,9 +4,14 @@
 #include "spatial/AcousticReceiver.h"
 #include "spatial/FdtdGrid.h"
 #include "spatial/FdtdSolver.h"
+#include "spatial/Fft.h"
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
+#include <cstdint>
+#include <limits>
+#include <numbers>
 #include <utility>
 
 namespace spatial
@@ -15,8 +20,8 @@ namespace
 {
 static_assert (WaveFieldRequest::defaultPointsPerWavelength == FdtdGridSettings::defaultPointsPerWavelength);
 
-// Cutoff of the provisional excitation, relative to the maximum frequency
-// (the same as the LF-Step 0 probe, fdtd-numerical-scheme.md 11).
+// Cutoff of the excitation, relative to the maximum frequency (the same as
+// the LF-Step 0 probe, fdtd-numerical-scheme.md 6.4 and 11; kept in LF-Step 3).
 constexpr double excitationCutoffRatio = 1.2;
 
 bool insideRoom (const Vec3& point, const RoomDimensions& room) noexcept
@@ -24,13 +29,134 @@ bool insideRoom (const Vec3& point, const RoomDimensions& room) noexcept
     const auto within = [] (double value, double upper) noexcept { return std::isfinite (value) && value >= 0.0 && value <= upper; };
     return within (point.x, room.widthM) && within (point.y, room.depthM) && within (point.z, room.heightM);
 }
+
+double component (const Vec3& v, std::size_t axis) noexcept
+{
+    return axis == 0 ? v.x : (axis == 1 ? v.y : v.z);
+}
+
+// The top of the excitation (WaveFieldResult::freeFieldTopFrequencyHz): the
+// spectrum on a grid of at most fs / 16384 Hz from 0 to fs / 2, and the bin
+// after the last one at or above freeFieldTopLevel of the largest value.
+double excitationTopFrequencyHz (const std::vector<double>& pulse, double sampleRateHz)
+{
+    const auto size = nextPowerOfTwo (std::max<std::size_t> (16384, 16 * pulse.size()));
+    unsigned order = 0;
+    while ((std::size_t { 1 } << order) < size)
+        ++order;
+    const Fft fft (order);
+    std::vector<std::complex<double>> spectrum (fft.size());
+    std::copy (pulse.begin(), pulse.end(), spectrum.begin());
+    fft.forward (spectrum);
+
+    const auto half = fft.size() / 2;
+    double largest = 0.0;
+    for (std::size_t k = 0; k <= half; ++k)
+        largest = std::max (largest, std::abs (spectrum[k]));
+    std::size_t last = 0;
+    for (std::size_t k = 0; k <= half; ++k)
+        if (std::abs (spectrum[k]) >= freeFieldTopLevel * largest)
+            last = k;
+    return static_cast<double> (std::min (last + 1, half)) * sampleRateHz / static_cast<double> (fft.size());
+}
+
+// The reference box, in cells of the room's grid: [lower, lower + count)
+// along each axis (hybrid-ir-design.md 4.2).
+struct ReferenceBox
+{
+    std::array<std::int64_t, fdtdAxisCount> lower {};
+    std::array<std::size_t, fdtdAxisCount> counts {};
+};
+
+std::optional<ReferenceBox> referenceBox (const FdtdGrid& grid, const Vec3& source, const std::vector<Vec3>& receivers, double majorAxisM)
+{
+    std::array<double, fdtdAxisCount> lowest {};
+    std::array<double, fdtdAxisCount> highest {};
+    lowest.fill (std::numeric_limits<double>::infinity());
+    highest.fill (-std::numeric_limits<double>::infinity());
+
+    for (const auto& receiver : receivers)
+    {
+        // The prolate spheroid with foci source and receiver: every point
+        // on it is majorAxisM away from the two together. Its extent along
+        // an axis e is sqrt(a^2 u_e^2 + b^2 (1 - u_e^2)) around the centre.
+        const auto a = 0.5 * majorAxisM;
+        const auto separation = distance (receiver, source);
+        const auto focal = 0.5 * separation;
+        const auto b = std::sqrt (std::max (0.0, a * a - focal * focal));
+        const auto axisDirection = separation > 0.0 ? (receiver - source) * (1.0 / separation) : Vec3 { 1.0, 0.0, 0.0 };
+        const auto centre = (receiver + source) * 0.5;
+        for (std::size_t axis = 0; axis < fdtdAxisCount; ++axis)
+        {
+            const auto u = component (axisDirection, axis);
+            const auto halfExtent = std::sqrt (a * a * u * u + b * b * (1.0 - u * u));
+            lowest[axis] = std::min (lowest[axis], component (centre, axis) - halfExtent);
+            highest[axis] = std::max (highest[axis], component (centre, axis) + halfExtent);
+        }
+    }
+
+    ReferenceBox box;
+    double cells = 1.0;
+    for (std::size_t axis = 0; axis < fdtdAxisCount; ++axis)
+    {
+        const auto spacing = grid.spacingM (axis);
+        const auto margin = static_cast<double> (freeFieldMarginCells);
+        const auto lower = std::floor (lowest[axis] / spacing) - margin;
+        const auto upper = std::ceil (highest[axis] / spacing) + margin;
+        const auto count = upper - lower;
+        // Checked as doubles before any conversion to an integer.
+        if (! std::isfinite (count) || ! (count >= 1.0) || ! (count <= static_cast<double> (FdtdGridSettings::maxCellCount))
+            || ! (std::abs (lower) <= static_cast<double> (FdtdGridSettings::maxCellCount)))
+            return std::nullopt;
+        cells *= count;
+        box.lower[axis] = static_cast<std::int64_t> (lower);
+        box.counts[axis] = static_cast<std::size_t> (count);
+    }
+    if (! (cells <= static_cast<double> (FdtdGridSettings::maxCellCount)))
+        return std::nullopt;
+    return box;
+}
+
+// A position of the room in the reference box: the same place inside its
+// cell, moved by a whole number of cells.
+Vec3 inReferenceBox (const Vec3& position, const ReferenceBox& box, const FdtdGrid& grid) noexcept
+{
+    return { position.x - static_cast<double> (box.lower[0]) * grid.spacingM (0),
+             position.y - static_cast<double> (box.lower[1]) * grid.spacingM (1),
+             position.z - static_cast<double> (box.lower[2]) * grid.spacingM (2) };
+}
+
+WaveFieldGridSummary summary (const FdtdGrid& grid)
+{
+    return { grid.cellCounts(), grid.spacingsM(), grid.cellCount(), grid.pressureMemoryBytes() };
+}
 } // namespace
+
+std::vector<double> closeFreeFieldReference (std::span<const double> open, double sampleRateHz, double endSeconds)
+{
+    if (! std::isfinite (sampleRateHz) || ! (sampleRateHz > 0.0) || ! std::isfinite (endSeconds) || ! (endSeconds > 0.0))
+        return {};
+    const auto endSamples = std::ceil (endSeconds * sampleRateHz);
+    const auto kept = endSamples < static_cast<double> (open.size()) ? static_cast<std::size_t> (endSamples) : open.size();
+    std::vector<double> closed (open.begin(), open.begin() + static_cast<std::ptrdiff_t> (kept));
+    const auto fade = std::min (kept, static_cast<std::size_t> (std::max (1.0, std::round (freeFieldFadeSeconds * sampleRateHz))));
+    for (std::size_t i = 0; i < fade; ++i)
+    {
+        const auto weight = 0.5 * (1.0 + std::cos (std::numbers::pi * static_cast<double> (i + 1) / static_cast<double> (fade)));
+        closed[kept - fade + i] *= weight;
+    }
+    return closed;
+}
 
 std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& request, const std::function<bool()>& keepGoing,
                                                   const std::function<void (double)>& progress)
 {
     if (request.receiverPositionsM.empty() || ! std::isfinite (request.durationSeconds) || request.durationSeconds <= 0.0
         || request.durationSeconds > WaveFieldRequest::maxDurationSeconds)
+        return std::nullopt;
+    if (request.freeFieldReference
+        && ! (request.freeFieldTailMultiple >= WaveFieldRequest::minFreeFieldTailMultiple
+              && request.freeFieldTailMultiple <= WaveFieldRequest::maxFreeFieldTailMultiple))
         return std::nullopt;
 
     const auto grid = FdtdGrid::create (request.room, request.speedOfSoundMetresPerSecond,
@@ -61,6 +187,41 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
         return std::nullopt;
     const auto sampleCount = pulse.size() + static_cast<std::size_t> (afterExcitationSamples);
 
+    // The free-field reference (hybrid-ir-design.md 4.2, 4.3): its length
+    // and its box, checked before anything large is allocated.
+    const auto c = request.speedOfSoundMetresPerSecond;
+    const auto fs = grid->sampleRateHz();
+    std::optional<FdtdGrid> referenceGrid;
+    ReferenceBox box;
+    double topFrequencyHz = 0.0;
+    double slowestVelocity = 0.0;
+    double baseSeconds = 0.0;
+    double tailSeconds = 0.0;
+    double referenceSeconds = 0.0;
+    std::size_t referenceSamples = 0;
+    if (request.freeFieldReference)
+    {
+        topFrequencyHz = excitationTopFrequencyHz (pulse, fs);
+        slowestVelocity = grid->slowestAxialGroupVelocity (topFrequencyHz);
+        if (! (slowestVelocity > 0.0) || ! (slowestVelocity <= c))
+            return std::nullopt;
+        baseSeconds = farthestM / c + static_cast<double> (pulse.size()) / fs;
+        tailSeconds = farthestM * (1.0 / slowestVelocity - 1.0 / c) + freeFieldFadeSeconds + freeFieldMarginSeconds;
+        referenceSeconds = baseSeconds + request.freeFieldTailMultiple * tailSeconds;
+        const auto samples = std::ceil (referenceSeconds * fs);
+        if (! (samples <= static_cast<double> (WaveFieldRequest::maxSampleCount)))
+            return std::nullopt;
+        referenceSamples = static_cast<std::size_t> (samples);
+
+        const auto found = referenceBox (*grid, request.sourcePositionM, request.receiverPositionsM, c * referenceSeconds);
+        if (! found)
+            return std::nullopt;
+        box = *found;
+        referenceGrid = grid->withCellCounts (box.counts);
+        if (! referenceGrid)
+            return std::nullopt;
+    }
+
     // The walls, after the cheap checks: a fit took up to about 0.1 s for
     // the shipped materials and does not ask keepGoing. A material that
     // appears on several faces is fitted once.
@@ -81,23 +242,66 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
         admittances[face] = walls[face].fit.admittance;
     }
 
-    const AcousticExcitation source (*grid, request.sourcePositionM, std::move (pulse));
+    const AcousticExcitation source (*grid, request.sourcePositionM, request.freeFieldReference ? pulse : std::move (pulse));
     std::vector<AcousticReceiver> receivers;
     receivers.reserve (request.receiverPositionsM.size());
     for (const auto& position : request.receiverPositionsM)
         receivers.emplace_back (*grid, position);
 
-    auto run = runFdtd (*grid, admittances, source, receivers, sampleCount, keepGoing, progress);
+    // Progress over the two runs, weighted by their updates.
+    double roomShare = 1.0;
+    if (referenceGrid)
+    {
+        const auto roomUpdates = static_cast<double> (grid->cellCount()) * static_cast<double> (sampleCount);
+        const auto referenceUpdates = static_cast<double> (referenceGrid->cellCount()) * static_cast<double> (referenceSamples);
+        roomShare = roomUpdates / (roomUpdates + referenceUpdates);
+    }
+    std::function<void (double)> roomProgress;
+    if (progress)
+    {
+        if (referenceGrid)
+            roomProgress = [&progress, roomShare] (double fraction) { progress (roomShare * fraction); };
+        else
+            roomProgress = progress;
+    }
+
+    auto run = runFdtd (*grid, admittances, source, receivers, sampleCount, keepGoing, roomProgress);
 
     WaveFieldResult result;
     result.receiverSignals = std::move (run.receiverSignals);
-    result.sampleRateHz = grid->sampleRateHz();
+    result.sampleRateHz = fs;
     result.validBandUpperHz = request.maximumFrequencyHz;
     result.timeOriginSeconds = 0.0;
     result.excitation = source.signal();
-    result.grid = { grid->cellCounts(), grid->spacingsM(), grid->cellCount(), grid->pressureMemoryBytes() };
+    result.grid = summary (*grid);
     result.walls = std::move (walls);
     result.completed = run.completed;
+
+    if (referenceGrid)
+    {
+        result.freeFieldBaseSeconds = baseSeconds;
+        result.freeFieldTailSeconds = tailSeconds;
+        result.freeFieldReferenceSeconds = referenceSeconds;
+        result.freeFieldTopFrequencyHz = topFrequencyHz;
+        result.freeFieldSlowestGroupVelocity = slowestVelocity;
+        result.freeFieldGrid = summary (*referenceGrid);
+        result.freeFieldSamples = referenceSamples;
+        if (run.completed)
+        {
+            const AcousticExcitation referenceSource (*referenceGrid, inReferenceBox (request.sourcePositionM, box, *grid), std::move (pulse));
+            std::vector<AcousticReceiver> referenceReceivers;
+            referenceReceivers.reserve (request.receiverPositionsM.size());
+            for (const auto& position : request.receiverPositionsM)
+                referenceReceivers.emplace_back (*referenceGrid, inReferenceBox (position, box, *grid));
+
+            std::function<void (double)> referenceProgress;
+            if (progress)
+                referenceProgress = [&progress, roomShare] (double fraction) { progress (roomShare + (1.0 - roomShare) * fraction); };
+            auto reference = runFdtd (*referenceGrid, referenceSource, referenceReceivers, referenceSamples, keepGoing, referenceProgress);
+            result.freeFieldSignals = std::move (reference.receiverSignals);
+            result.completed = reference.completed;
+        }
+    }
     return result;
 }
 

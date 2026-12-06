@@ -6,7 +6,7 @@
 
 ## 現在の状態
 
-**版 1.0.0。Step 10（品質改善とリリース準備）まで承認済み。低域の波動音響シミュレーション（FDTD）を足す計画は、設計（LF-Step 0）のレビュー待ちで、まだ実装していない。** ビルドの仕組み、テスト、CI がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）、ヘッドホン用の HRTF とスピーカー用のパンの切り替え（Step 5b）がある。
+**版 1.0.0。Step 10（品質改善とリリース準備）まで承認済み。低域の波動音響シミュレーション（FDTD）を足す計画（LF-Step 0〜8）を進めている。FDTD の参照実装（LF-Step 1）、吸音の壁（LF-Step 2）、低域 IR の生成（LF-Step 3。CLI の `--wave-ir` で WAV に書ける）まで作った。プラグインの IR にはまだ入っていない（合成は LF-Step 4）。** ビルドの仕組み、テスト、CI がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）、ヘッドホン用の HRTF とスピーカー用のパンの切り替え（Step 5b）がある。
 
 プラグイン（VST3、Standalone）は、画面で設定した直方体の部屋の IR を計算して畳み込み、11 個の DSP パラメータ（Mix、Pre-Delay、Early と Late のレベル、Low Cut、High Cut、Stereo Width など）を持つ（Step 6、7）。画面（Step 7）では、部屋の寸法、音源と聴取者の位置、材質、空気、品質、再生の方式（既定はスピーカー）、計算の詳細を変えられ、IR の波形、減衰曲線、帯域ごとの RT60 などの分析と、計算の状態を見られる。中央の空間エディタ（Step 8）では、部屋を疑似 3D、上面、正面、側面で表示し、計算した直接音、初期反射の経路、レイの見本を描く。音源と聴取者はドラッグで動かせ（疑似 3D では Shift で高さ）、ドラッグ中は Draft の IR で音が付いてくる。面をクリックすると材質を選べる。ヘッダでは、出荷時の空間プリセット 9 種（Vocal Booth から Gymnasium まで。試聴用の IR の部屋 01〜09）を選び、いまの空間をユーザーのプリセットとして保存し、プリセットのファイル（JSON）を読み込める（Step 9）。最初の部屋は Studio Live Room（試聴用の 03。Normal、IR 2 秒）。DAW のプロジェクトには、DSP パラメータ、空間の設定のすべて、最後に選んだプリセット、空間エディタの表示を保存する。CLI では、任意の直方体の部屋の IR を WAV に書き出して聴ける。
 
@@ -20,6 +20,8 @@ build/release/cli/spatial_cli --room 20,14,8 --material wood --floor carpet --ce
 ```
 
 直方体の部屋の IR（既定は初期反射＋後期残響のステレオ、48 kHz、32 bit float）を書き、帯域ごとの T30、T20、EDT、C80 などの表を出す。ステレオの既定はヘッドホン用（KEMAR のダミーヘッドの HRTF）で、`--playback speakers` でスピーカー用（時間差のないパン。分離度は `--separation`）になる。直接音を含める `--direct`、3 つを別ファイルにする `--split`、品質の `--quality draft|normal|high|ultra` などは `--help` を見る。材質の識別子は `--list-materials`。`--report-json FILE` を付けると、部屋の条件、鏡像音源の一覧、分析の値を JSON にも書く。試聴用の IR 一式は `scripts/render-listening-irs.sh` で作る。別の実装（pyroomacoustics）との比べ方と結果は [docs/validation.md](docs/validation.md)。
+
+`--wave-ir FILE.wav` を足すと、同じ部屋の低域 IR を、FDTD（波動音響のシミュレーション）で計算してもう 1 つの WAV に書く（直接音を引いたもの。上の IR とは合成しない。チャンネル、長さ、サンプルレートは上と同じ）。帯域の上端は `--wave-max-frequency`（既定 400 Hz）、格子の細かさは `--wave-points-per-wavelength`（既定 8）で決める。1 スレッドで計算し、時間は部屋の体積と上端の 4 乗に比例して増える（既定の 10 × 8 × 4 m・400 Hz・2 秒で 5〜6 秒。[docs/performance.md](docs/performance.md) 18 節）。表には、格子、参照解、壁の当てはめの誤差、時刻 0 より前に切った量、末尾の減衰（IR の長さが足りないときはその知らせ）が出る。作り方は [docs/acoustic-model.md](docs/acoustic-model.md) 8.11 節、制約は [docs/known-limitations.md](docs/known-limitations.md) 2.13 節。
 
 ## ドキュメント
 
@@ -37,7 +39,7 @@ build/release/cli/spatial_cli --room 20,14,8 --material wood --floor carpet --ce
 | [docs/development-plan.md](docs/development-plan.md) | Step の一覧、Step ごとの計画、技術的リスク |
 | [docs/known-limitations.md](docs/known-limitations.md) | モデルの限界と近似 |
 | [docs/validation.md](docs/validation.md) | 別の実装（pyroomacoustics）との比較 |
-| [docs/wave-acoustics-design.md](docs/wave-acoustics-design.md) | 低域の波動音響シミュレーション（FDTD）の設計。**未実装。** 数値スキーム、境界条件、ハイブリッド合成、検証、計算量の 5 つの文書をここから指す |
+| [docs/wave-acoustics-design.md](docs/wave-acoustics-design.md) | 低域の波動音響シミュレーション（FDTD）の設計。LF-Step 3（低域 IR）まで実装した。プラグインへの合成は未実装。数値スキーム、境界条件、ハイブリッド合成、検証、計算量の 5 つの文書をここから指す |
 | [docs/references.md](docs/references.md) | 出典（材質データを含む）、ライセンス |
 
 ## ビルド
