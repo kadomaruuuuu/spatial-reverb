@@ -242,8 +242,9 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
             }
             else if (name == "--wave-max-frequency" || name == "--wave-points-per-wavelength")
             {
-                // Further limits (the grid's, the sample rate's) are the
-                // generator's: it refuses what it cannot make.
+                // Further limits (the grid's) are the generator's: it
+                // refuses what it cannot make. The sample rate's is checked
+                // below, with a message.
                 if (! (number > 0.0))
                     return badValue();
                 (name == "--wave-max-frequency" ? options.waveMaximumFrequencyHz : options.wavePointsPerWavelength) = number;
@@ -265,6 +266,11 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
 
     if (! options.help && ! options.listMaterials && options.output.empty())
         return fail ("--output is required");
+    // Above half the rate the low-frequency IR would fold back
+    // (hybrid-ir-design.md 3.2).
+    if (! options.help && ! options.listMaterials && ! options.waveIr.empty()
+        && ! spatial::waveBandFitsSampleRate (options.waveMaximumFrequencyHz, options.sampleRateHz))
+        return fail ("--wave-max-frequency must be at most half of the sample rate (--rate)");
     return result;
 }
 
@@ -322,7 +328,8 @@ Low frequencies (wave simulation, docs/wave-acoustics-design.md)
                            It runs on one thread; the work grows with the
                            room's volume times the 4th power of the band's
                            upper edge (docs/performance.md 18).
-  --wave-max-frequency HZ  upper edge of its band (default 400)
+  --wave-max-frequency HZ  upper edge of its band (default 400; at most half
+                           of the sample rate)
   --wave-points-per-wavelength N
                            grid points per wavelength at that edge (default 8)
 )";

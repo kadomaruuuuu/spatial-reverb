@@ -138,6 +138,19 @@ TEST_CASE ("The CLI refuses bad arguments with a message", "[cli]")
     }
 }
 
+TEST_CASE ("The CLI refuses a low-frequency band above half the sample rate", "[cli]")
+{
+    // Above half the rate the low-frequency IR would fold back
+    // (hybrid-ir-design.md 3.2; PR #18's review). Checked only with --wave-ir.
+    const auto message = std::string ("--wave-max-frequency must be at most half of the sample rate (--rate)");
+    CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "8000", "--wave-max-frequency", "5000" }).error == message);
+    CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "8000", "--wave-max-frequency", "4000.5" }).error == message);
+    CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "8000", "--wave-max-frequency", "4000" }).error.empty());
+    CHECK (parse ({ "-o", "x.wav", "--rate", "8000", "--wave-max-frequency", "5000" }).error.empty());
+    // The rate is clamped as the IR's is (8 kHz at least).
+    CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "1000", "--wave-max-frequency", "4000" }).error.empty());
+}
+
 TEST_CASE ("The CLI scene places source and listener and faces the listener to the source", "[cli]")
 {
     auto options = parse ({ "-o", "x.wav", "--room", "10,8,4" }).options;

@@ -27,7 +27,11 @@ namespace spatial
 //    weights: H = D W_top W_hp / S (WaveExcitationRemoval);
 // 5. the time aligned (t_wet = n dt - d_direct / c, with d_direct to the
 //    listener for all three) and converted to the host's rate by
-//    band-limited interpolation (BandLimitedInterpolator);
+//    band-limited interpolation (BandLimitedInterpolator), times
+//    fs / fs_host so that the IR's discrete-time Fourier transform at the
+//    host's rate is that of step 4 at fs: the gain of convolving with its
+//    samples does not depend on the rate (1 / r for a path of r metres, as
+//    in the geometric IR);
 // 6. the last 20 ms faded out (applyIrFadeOut). No normalisation.
 // It is not yet part of the plug-in's IR (the hybrid combination is
 // LF-Step 4).
@@ -196,7 +200,8 @@ struct WaveImpulseResponseSettings
     // Upper edge of the wave simulation (f_max).
     double maximumFrequencyHz = defaultMaximumFrequencyHz;
     double pointsPerWavelength = WaveFieldRequest::defaultPointsPerWavelength;
-    // The host's rate; clamped like clampSampleRate.
+    // The host's rate; clamped like clampSampleRate. Its Nyquist frequency
+    // must not be below maximumFrequencyHz (waveBandFitsSampleRate).
     double sampleRateHz = 48000.0;
     // T_ir; clamped like the IR length (wetTimeFrame).
     double lengthSeconds = 2.0;
@@ -260,20 +265,27 @@ struct WaveImpulseResponse
     bool lengthTooShort = false;
 };
 
+// True when f_max is at most half the host's rate (clamped like
+// clampSampleRate): the IR has nothing above f_max, so its conversion to the
+// host's rate folds nothing back (hybrid-ir-design.md 3.2). The generator
+// refuses settings for which this is false.
+[[nodiscard]] bool waveBandFitsSampleRate (double maximumFrequencyHz, double sampleRateHz) noexcept;
+
 // The request generateWaveImpulseResponse makes: the scene's room,
 // materials, speed of sound and source; the three receivers; the settings'
 // maximum frequency and points per wavelength; the free-field reference with
 // the tail multiple 1; and the duration T_ir + (W_top's half length + the
 // interpolation's half width + 64 samples) / fs, so that the end of the run
 // does not reach the IR (wave-acoustics-validation.md 5, item 8). Empty
-// when the scene does not satisfy the position constraints or no grid can be
-// made.
+// when the scene does not satisfy the position constraints, f_max does not
+// fit the host's rate (waveBandFitsSampleRate) or no grid can be made.
 [[nodiscard]] std::optional<WaveFieldRequest> makeWaveFieldRequest (const SimulationScene& scene, const WaveImpulseResponseSettings& settings);
 
 // Steps 3 to 6 on the result of a request (from makeWaveFieldRequest, or one
 // changed from it for a check: a longer duration or a larger tail
 // multiple). The receivers are those of the request (mono, left, right). Not
-// accepted when the result is not complete or has no reference.
+// accepted when the result is not complete, has no reference, or its f_max
+// does not fit the host's rate (waveBandFitsSampleRate).
 [[nodiscard]] WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, const WaveImpulseResponseSettings& settings,
                                                             const WaveFieldRequest& request, const WaveFieldResult& result);
 

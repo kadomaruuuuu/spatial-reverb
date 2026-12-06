@@ -21,7 +21,7 @@ build/release/cli/spatial_cli --room 20,14,8 --material wood --floor carpet --ce
 
 直方体の部屋の IR（既定は初期反射＋後期残響のステレオ、48 kHz、32 bit float）を書き、帯域ごとの T30、T20、EDT、C80 などの表を出す。ステレオの既定はヘッドホン用（KEMAR のダミーヘッドの HRTF）で、`--playback speakers` でスピーカー用（時間差のないパン。分離度は `--separation`）になる。直接音を含める `--direct`、3 つを別ファイルにする `--split`、品質の `--quality draft|normal|high|ultra` などは `--help` を見る。材質の識別子は `--list-materials`。`--report-json FILE` を付けると、部屋の条件、鏡像音源の一覧、分析の値を JSON にも書く。試聴用の IR 一式は `scripts/render-listening-irs.sh` で作る。別の実装（pyroomacoustics）との比べ方と結果は [docs/validation.md](docs/validation.md)。
 
-`--wave-ir FILE.wav` を足すと、同じ部屋の低域 IR を、FDTD（波動音響のシミュレーション）で計算してもう 1 つの WAV に書く（直接音を引いたもの。上の IR とは合成しない。チャンネル、長さ、サンプルレートは上と同じ）。帯域の上端は `--wave-max-frequency`（既定 400 Hz）、格子の細かさは `--wave-points-per-wavelength`（既定 8）で決める。1 スレッドで計算し、時間は部屋の体積と上端の 4 乗に比例して増える（既定の 10 × 8 × 4 m・400 Hz・2 秒で 5〜6 秒。[docs/performance.md](docs/performance.md) 18 節）。表には、格子、参照解、壁の当てはめの誤差、時刻 0 より前に切った量、末尾の減衰（IR の長さが足りないときはその知らせ）が出る。作り方は [docs/acoustic-model.md](docs/acoustic-model.md) 8.11 節、制約は [docs/known-limitations.md](docs/known-limitations.md) 2.13 節。
+`--wave-ir FILE.wav` を足すと、同じ部屋の低域 IR を、FDTD（波動音響のシミュレーション）で計算してもう 1 つの WAV に書く（直接音を引いたもの。上の IR とは合成しない。チャンネル、長さ、サンプルレートは上と同じ）。帯域の上端は `--wave-max-frequency`（既定 400 Hz。サンプルレートの半分以下）、格子の細かさは `--wave-points-per-wavelength`（既定 8）で決める。1 スレッドで計算し、時間は部屋の体積と上端の 4 乗に比例して増える（既定の 10 × 8 × 4 m・400 Hz・2 秒で 5〜6 秒。[docs/performance.md](docs/performance.md) 18 節）。表には、格子、参照解、壁の当てはめの誤差、時刻 0 より前に切った量、末尾の減衰（IR の長さが足りないときはその知らせ）が出る。作り方は [docs/acoustic-model.md](docs/acoustic-model.md) 8.11 節、制約は [docs/known-limitations.md](docs/known-limitations.md) 2.13 節。
 
 ## ドキュメント
 

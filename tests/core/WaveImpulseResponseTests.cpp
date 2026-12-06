@@ -516,7 +516,10 @@ TEST_CASE ("Wave IR: test 4: the IR holds no direct sound", "[fdtd]")
     // A rigid 9 m cube with the source and the listener 0.5 m apart near its
     // centre: the first reflection comes about 23 ms after the direct sound.
     // Around t_wet = 0 the IR is far below the direct sound (which would be
-    // there if it were counted): within 3 ms, below 5 % of its peak.
+    // there if it were counted): within 3 ms, below 5 % of its peak. The
+    // direct sound is processed at the simulation's rate; at the host's rate
+    // its samples are fs / fs_host as large (step 5; first compared without
+    // the factor, see test 16).
     const auto scene = makeScene ({ 9.0, 9.0, 9.0 }, {}, { 4.2, 4.5, 4.4 }, { 4.7, 4.5, 4.4 });
     const auto settings = makeSettings (150.0, 0.1);
     const auto request = spatial::makeWaveFieldRequest (scene, settings);
@@ -528,7 +531,7 @@ TEST_CASE ("Wave IR: test 4: the IR holds no direct sound", "[fdtd]")
 
     const spatial::WaveExcitationRemoval removal (result->excitation, result->sampleRateHz, response.band);
     const auto direct = processWhole (removal, spatial::closeFreeFieldReference (result->freeFieldSignals[0], result->sampleRateHz, result->freeFieldReferenceSeconds));
-    const auto directPeak = peakMagnitude (direct);
+    const auto directPeak = peakMagnitude (direct) * result->sampleRateHz / response.sampleRateHz;
     const auto& mono = response.channels[spatial::channelIndex (IrChannel::mono)];
     const auto window = static_cast<std::size_t> (0.003 * response.sampleRateHz);
     double nearOrigin = 0.0;
@@ -549,7 +552,9 @@ TEST_CASE ("Wave IR: test 5: the first reflection comes at the Wet time of its m
     // 29 ms later, where the spread of W_top is down to about 2 % of the
     // floor reflection's peak (validation 5.1). Its peak within 0.15 ms of
     // the Wet time plus the time of w's peak (W_hp's phase moves it), its
-    // height 1/2.561 of w's within 15 %.
+    // height 1/2.561 of w's within 15 %. w is at the simulation's rate; at
+    // the host's rate its samples are fs / fs_host as large (step 5; first
+    // compared without the factor, see test 16).
     const auto scene = makeScene ({ 14.0, 14.0, 10.0 }, {}, { 5.0, 7.0, 0.8 }, { 7.0, 7.0, 0.8 });
     const auto c = scene.medium.speedOfSound();
     const auto settings = makeSettings (150.0, 0.1);
@@ -574,7 +579,9 @@ TEST_CASE ("Wave IR: test 5: the first reflection comes at the Wet time of its m
     CHECK_THAT (peak / fs, WithinAbs (expectedSeconds, 1.5e-4));
 
     const auto height = peakMagnitude (std::span<const double> (mono).first (window));
-    CHECK_THAT (height * mirrorPath / peakMagnitude (w), WithinAbs (1.0, 0.15));
+    const auto wPeakAtHostRate = peakMagnitude (w) * result->sampleRateHz / fs;
+    CAPTURE (height * mirrorPath / wPeakAtHostRate);
+    CHECK_THAT (height * mirrorPath / wPeakAtHostRate, WithinAbs (1.0, 0.15));
 }
 
 TEST_CASE ("Wave IR: test 6: at 44.1, 48 and 96 kHz the IR has the same spectrum and nothing above f_max", "[fdtd]")
@@ -583,7 +590,10 @@ TEST_CASE ("Wave IR: test 6: at 44.1, 48 and 96 kHz the IR has the same spectrum
     // segment (beta 14, 0.03 to 0.18 s: away from the cut at 0 and the end
     // fade) has the same spectrum in the band within 1e-4 of its largest
     // value (the interpolation's error is about 1e-7), and its energy above
-    // 1.25 f_max (outside the window's main lobe) is below -80 dB.
+    // 1.25 f_max (outside the window's main lobe) is below -80 dB. The
+    // spectrum is the samples' discrete-time Fourier transform as it is: the
+    // gain of convolving with them at that rate. (It was first divided by
+    // the rate, which hid a gain proportional to the rate; PR #18's review.)
     const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, preset ("plasterboard"), { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
     auto settings = makeSettings (150.0, 0.25);
     const auto request = spatial::makeWaveFieldRequest (scene, settings);
@@ -630,7 +640,7 @@ TEST_CASE ("Wave IR: test 6: at 44.1, 48 and 96 kHz the IR has the same spectrum
 
         std::vector<std::complex<double>> spectrum;
         for (const auto f : frequencies)
-            spectrum.push_back (spatial::test::dtft (segment, rate, f) / rate);
+            spectrum.push_back (spatial::test::dtft (segment, rate, f));
         spectra.push_back (spectrum);
 
         // Energy above 1.25 f_max.
@@ -654,12 +664,16 @@ TEST_CASE ("Wave IR: test 6: at 44.1, 48 and 96 kHz the IR has the same spectrum
     double largest = 0.0;
     for (const auto& value : spectra[1])
         largest = std::max (largest, std::abs (value));
+    double largestDifference = 0.0;
     for (const std::size_t other : { std::size_t { 0 }, std::size_t { 2 } })
         for (std::size_t i = 0; i < frequencies.size(); ++i)
         {
             CAPTURE (other, frequencies[i]);
             CHECK (std::abs (spectra[other][i] - spectra[1][i]) <= 1e-4 * largest);
+            largestDifference = std::max (largestDifference, std::abs (spectra[other][i] - spectra[1][i]));
         }
+    CAPTURE (largestDifference / largest);
+    CHECK (largestDifference <= 1e-4 * largest);
 }
 
 TEST_CASE ("Wave IR: test 7: with absorbing walls the IR has almost no DC", "[fdtd]")
@@ -708,20 +722,21 @@ TEST_CASE ("Wave IR: test 8: only the end fade is applied, short IRs are flagged
     const auto response = spatial::buildWaveImpulseResponse (scene, settings, *request, *result);
     REQUIRE (response.accepted);
 
-    // The IR is the interpolated series, times the half cosine over the last
-    // 20 ms and 1 elsewhere: no other window.
+    // The IR is the interpolated series times fs / fs_host (step 5), times
+    // the half cosine over the last 20 ms and 1 elsewhere: no other window.
     const auto fs = response.sampleRateHz;
     const spatial::BandLimitedInterpolator interpolator;
     const auto& internal = response.internalSignals[spatial::channelIndex (IrChannel::mono)];
     const auto& mono = response.channels[spatial::channelIndex (IrChannel::mono)];
     const auto total = spatial::irSampleCount (response.timeFrame, fs);
     const auto fade = static_cast<std::size_t> (std::llround (spatial::irFadeOutSeconds * fs));
+    const auto rateScale = response.internalSampleRateHz / fs;
     bool same = true;
     for (std::size_t j = 0; j < mono.size(); ++j)
     {
         const auto position = static_cast<double> (response.internalLeadSamples)
                             + (static_cast<double> (j) / fs + response.timeFrame.originSeconds) * response.internalSampleRateHz;
-        auto value = interpolator.at (internal, position);
+        auto value = rateScale * interpolator.at (internal, position);
         if (j >= total - fade)
             value *= 0.5 * (1.0 + std::cos (std::numbers::pi * static_cast<double> (j - (total - fade) + 1) / static_cast<double> (fade)));
         same = same && mono[j] == static_cast<float> (value);
@@ -944,6 +959,117 @@ TEST_CASE ("Wave IR: test 15: the energy cut before time 0 is that of the series
         CHECK_THAT (response.cutBeforeOriginRatio[channel], WithinRel (before / within, 1e-12));
         CHECK (response.cutBeforeOriginRatio[channel] > 0.0);
     }
+}
+
+// ---------------------------------------------------------------------------
+// The gain at the host's rate and the host's Nyquist frequency (PR #18's
+// review; validation 5.1, items 16 and 17).
+
+TEST_CASE ("Wave IR: test 16: a delayed and scaled excitation gives the same known gain at every host rate", "[fdtd]")
+{
+    // A known amplitude, independent of the wave simulation: the room's
+    // signals replaced by the excitation delayed by D samples and scaled by
+    // a (0.5, 0.25 and 0.5 / 3 for the three channels), the reference by
+    // zeros. Steps 4 and 5 must then give a W_top(f) W_hp(f) e^(-j 2 pi f tau),
+    // tau = D / fs - d_direct / c: one path of gain a at tau. The IR's
+    // discrete-time Fourier transform at the host's rate, which is the gain
+    // of convolving with its samples as they are (the WAV holds them exactly,
+    // test 12), equals it in the flat band within 1e-4 of a, at 8, 22.05,
+    // 44.1, 48, 96 and 192 kHz. Without the factor fs / fs_host of step 5 it
+    // was fs_host / fs times as large.
+    const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, preset ("plasterboard"), { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
+    auto settings = makeSettings (150.0, 0.4);
+    const auto request = spatial::makeWaveFieldRequest (scene, settings);
+    REQUIRE (request.has_value());
+    auto result = spatial::simulateWaveField (*request);
+    REQUIRE (result.has_value());
+    REQUIRE (result->completed);
+    const auto fs = result->sampleRateHz;
+    const auto origin = spatial::wetTimeFrame (scene, settings.lengthSeconds).originSeconds;
+    // The path at 0.15 s: W_top's spread (its half length is 0.093 s here)
+    // and the high-pass's tail stay within the IR, before the end fade.
+    const auto delaySamples = static_cast<std::size_t> (std::llround ((0.15 + origin) * fs));
+    const auto tauSeconds = static_cast<double> (delaySamples) / fs - origin;
+    const auto gain = [] (std::size_t channel) { return 0.5 / static_cast<double> (channel + 1); };
+    for (std::size_t channel = 0; channel < spatial::irChannelCount; ++channel)
+    {
+        auto& room = result->receiverSignals[channel];
+        REQUIRE (room.size() >= delaySamples + result->excitation.size());
+        std::fill (room.begin(), room.end(), 0.0);
+        for (std::size_t n = 0; n < result->excitation.size(); ++n)
+            room[delaySamples + n] = gain (channel) * result->excitation[n];
+        std::fill (result->freeFieldSignals[channel].begin(), result->freeFieldSignals[channel].end(), 0.0);
+    }
+
+    const auto taps = spatial::waveTopWeightTaps (fs, settings.maximumFrequencyHz);
+    for (const auto rate : { 8000.0, 22050.0, 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        settings.sampleRateHz = rate;
+        const auto response = spatial::buildWaveImpulseResponse (scene, settings, *request, *result);
+        REQUIRE (response.accepted);
+        REQUIRE (response.sampleRateHz == rate);
+        for (std::size_t channel = 0; channel < spatial::irChannelCount; ++channel)
+        {
+            const auto ir = toDouble (response.channels[channel]);
+            double largestError = 0.0;
+            for (double f = 25.0; f <= response.band.flatUpperHz; f += 5.0)
+            {
+                const auto expected = gain (channel) * topWeightAt (taps, fs, f) * spatial::waveHighPassResponse (f, fs, settings.lowerEdgeHz)
+                                    * std::polar (1.0, -2.0 * std::numbers::pi * f * tauSeconds);
+                largestError = std::max (largestError, std::abs (spatial::test::dtft (ir, rate, f) - expected));
+            }
+            CAPTURE (rate, channel, largestError / gain (channel));
+            CHECK (largestError <= 1e-4 * gain (channel));
+        }
+    }
+}
+
+TEST_CASE ("Wave IR: test 17: an upper edge above half the host rate is refused", "[fdtd]")
+{
+    // Above the host's Nyquist frequency the conversion would fold the band
+    // back (hybrid-ir-design.md 3.2). Such settings are refused before any
+    // simulation, and a result whose f_max does not fit the host's rate is
+    // not built. Up to half the rate is accepted. The rate is clamped like
+    // clampSampleRate (8 to 384 kHz; NaN becomes 8 kHz).
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK (spatial::waveBandFitsSampleRate (4000.0, 8000.0));
+    CHECK_FALSE (spatial::waveBandFitsSampleRate (std::nextafter (4000.0, 5000.0), 8000.0));
+    CHECK (spatial::waveBandFitsSampleRate (4000.0, 1000.0));
+    CHECK_FALSE (spatial::waveBandFitsSampleRate (5000.0, 1000.0));
+    CHECK (spatial::waveBandFitsSampleRate (4000.0, nan));
+    CHECK (spatial::waveBandFitsSampleRate (192000.0, 1.0e9));
+    CHECK_FALSE (spatial::waveBandFitsSampleRate (192001.0, 1.0e9));
+    CHECK_FALSE (spatial::waveBandFitsSampleRate (0.0, 48000.0));
+    CHECK_FALSE (spatial::waveBandFitsSampleRate (nan, 48000.0));
+
+    // The reviewer's example: 5 kHz at an 8 kHz output.
+    const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, preset ("plasterboard"), { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
+    auto settings = makeSettings (5000.0, 0.1);
+    settings.sampleRateHz = 8000.0;
+    CHECK_FALSE (spatial::makeWaveFieldRequest (scene, settings).has_value());
+    CHECK_FALSE (spatial::generateWaveImpulseResponse (scene, settings).accepted);
+    settings.maximumFrequencyHz = 4000.0;
+    CHECK (spatial::makeWaveFieldRequest (scene, settings).has_value());
+
+    // A result of f_max 150 Hz is built at 8 kHz. To reach the build's own
+    // check without a simulation at 4 kHz, the same signals are given the
+    // rate of such a simulation (60 kHz, about 14.6 f_max): with f_max 4 kHz
+    // they are built, with 4.1 kHz they are not. Only the check refuses it
+    // (an f_max above the simulation's Nyquist frequency would also be
+    // refused by W_top, so the result's own rate is not used for this).
+    settings = makeSettings (150.0, 0.1);
+    settings.sampleRateHz = 8000.0;
+    const auto request = spatial::makeWaveFieldRequest (scene, settings);
+    REQUIRE (request.has_value());
+    const auto result = spatial::simulateWaveField (*request);
+    REQUIRE (result.has_value());
+    CHECK (spatial::buildWaveImpulseResponse (scene, settings, *request, *result).accepted);
+    auto relabelled = *result;
+    relabelled.sampleRateHz = 60000.0;
+    relabelled.validBandUpperHz = 4000.0;
+    CHECK (spatial::buildWaveImpulseResponse (scene, settings, *request, relabelled).accepted);
+    relabelled.validBandUpperHz = 4100.0;
+    CHECK_FALSE (spatial::buildWaveImpulseResponse (scene, settings, *request, relabelled).accepted);
 }
 
 // ---------------------------------------------------------------------------

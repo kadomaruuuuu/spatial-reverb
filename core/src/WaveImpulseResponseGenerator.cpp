@@ -360,9 +360,14 @@ double BandLimitedInterpolator::at (std::span<const double> signal, double posit
     return sum;
 }
 
+bool waveBandFitsSampleRate (double maximumFrequencyHz, double sampleRateHz) noexcept
+{
+    return isPositiveFinite (maximumFrequencyHz) && maximumFrequencyHz <= 0.5 * clampSampleRate (sampleRateHz);
+}
+
 std::optional<WaveFieldRequest> makeWaveFieldRequest (const SimulationScene& scene, const WaveImpulseResponseSettings& settings)
 {
-    if (! satisfiesPositionConstraints (scene))
+    if (! satisfiesPositionConstraints (scene) || ! waveBandFitsSampleRate (settings.maximumFrequencyHz, settings.sampleRateHz))
         return std::nullopt;
 
     WaveFieldRequest request;
@@ -394,7 +399,7 @@ WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, cons
 {
     WaveImpulseResponse response;
     if (! result.completed || request.receiverPositionsM.size() != irChannelCount || result.receiverSignals.size() != irChannelCount
-        || result.freeFieldSignals.size() != irChannelCount)
+        || result.freeFieldSignals.size() != irChannelCount || ! waveBandFitsSampleRate (result.validBandUpperHz, settings.sampleRateHz))
         return response;
 
     const auto fs = result.sampleRateHz;
@@ -404,6 +409,7 @@ WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, cons
         return response;
 
     const auto hostRate = clampSampleRate (settings.sampleRateHz);
+    const auto rateScale = fs / hostRate;
     const auto frame = wetTimeFrame (scene, settings.lengthSeconds);
     const BandLimitedInterpolator interpolator;
     const auto lead = static_cast<double> (removal.leadSamples());
@@ -444,10 +450,13 @@ WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, cons
         response.cutBeforeOriginRatio[channel] = within > 0.0 ? before / within : 0.0;
 
         // Step 5: t_wet = j / fs_host, at internal position
-        // lead + (j / fs_host + d_direct / c) fs.
+        // lead + (j / fs_host + d_direct / c) fs, times fs / fs_host. The
+        // interpolated series is the band-limited signal whose samples at fs
+        // are the result of step 4; its samples at fs_host have fs_host / fs
+        // times that discrete-time Fourier transform (acoustic-model.md 8.11).
         std::vector<double> ir (hostSamples);
         for (std::size_t j = 0; j < hostSamples; ++j)
-            ir[j] = interpolator.at (processed, lead + (static_cast<double> (j) / hostRate + frame.originSeconds) * fs);
+            ir[j] = rateScale * interpolator.at (processed, lead + (static_cast<double> (j) / hostRate + frame.originSeconds) * fs);
 
         // Step 6.
         applyIrFadeOut (ir, hostRate);
