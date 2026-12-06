@@ -658,9 +658,9 @@ std::vector<double> gridResponseOf (std::span<const double> taps, std::size_t si
 // The energies within [lower, upper) of each range, of the signal under a
 // Hann window of lengthSamples from sample first (samples outside the signal
 // count as 0), on a grid of at most fs / 2^16. The Hann window keeps the
-// leakage from strong bands low (a rectangular cut, in time or in frequency,
-// let the 125 Hz modes or the first 20 ms of the vocal booth fill the
-// transition band; wave-acoustics-benchmark.md 9.8).
+// leakage from strong parts low (in the vocal booth, a rectangular cut in
+// time let the 125 Hz modes fill the transition band, and a rectangle on the
+// FFT grid smeared the band in time; wave-acoustics-validation.md 6.2).
 std::vector<double> hannRangeEnergies (std::span<const double> signal, std::ptrdiff_t first, std::size_t lengthSamples,
                                        const std::vector<std::pair<double, double>>& ranges)
 {
