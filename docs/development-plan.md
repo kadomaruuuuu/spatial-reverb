@@ -536,7 +536,8 @@ v1.0.0 のあとに足す機能。低い周波数を 3 次元の FDTD（時間�
 | 1 | FDTD の参照実装（1 スレッド、剛壁、モードの検証） | マージ済み（2026-12-05、Pull Request #14。6.2 節） |
 | 2 | 吸音境界 | 承認、マージ済み（2026-12-06、Pull Request #17。6.3 節） |
 | 3 | 低域 IR の生成 | 承認、マージ済み（2026-12-06、Pull Request #18。6.4 節） |
-| 4 | ハイブリッド IR | 実装済み、承認待ち（ブランチ `lf-step-4-hybrid-ir`、Pull Request #19。6.5 節） |
+| 4 | ハイブリッド IR | マージされた（2026-12-06、Pull Request #19。6.5 節） |
+| 4b | 後期の重みの既定をエネルギー相補にする | 実装済み、マージ待ち（ブランチ `lf-step-4b-energy-late-default`。所有者の決定、2026-12-06。6.5 節） |
 | 2b | 吸音の壁の当てはめの直し（材質ごとに上限周波数によらない連続時間の当てはめ） | 未着手。LF-Step 4 のマージのあと、LF-Step 5 の前に行う（所有者の決定、2026-12-06。6.5 節） |
 | 5 | 性能（並列化、予算、キャッシュ、ベンチマーク） | 未着手 |
 | 6 | プラグインへの統合 | 未着手 |
@@ -687,7 +688,7 @@ PR #18 のレビュー（2026-12-06）で直したこと:
 
 - `core/` に `HybridIrCombiner`（差の形の合成、Kaiser 窓の sinc の重み、Early と Late の窓、切断と末尾の記録）と `CrossoverFrequencyEstimator`（`f_S`、Auto、遷移域、上限周波数の下限）を足した。`WaveImpulseResponseGenerator` に、時刻 0 より前を含めてホストのレートで取り出す関数（`wavePreOriginSamples`、`waveSamplesAtHostRate`）を足し、低域 IR もこの関数で作るようにした（値は変えていない）。式は acoustic-model.md 8.12 節、references.md 5.4 節、設計は hybrid-ir-design.md 5〜7 節。JUCE には依存しない。依存も足していない。
 - `spatial_cli` に `--crossover auto|HZ` を足した。書き出す IR と分析がハイブリッド IR になり、`--wave-max-frequency` を指定しなければ低域 IR の上限周波数は `2·f_c`。`scripts/render-listening-irs.sh` に `--crossover`（部屋ごとに幾何音響だけと合成の 2 つを同じゲインで書く）と `--downmix`（ステレオの音をモノラルにしてから通す）を足した。
-- テスト 27 件（`HybridIrTests.cpp` 24 件、`CliOptionsTests.cpp` 3 件。切った量の印の 1 件と、後期のエネルギー相補の 5 件は、下の所有者の方針と決定のあとで足した）。許容差、方法、結果、動かしたあとで変えたことは wave-acoustics-validation.md 6.1 節。
+- テスト 29 件（`HybridIrTests.cpp` 26 件、`CliOptionsTests.cpp` 3 件。切った量の印の 1 件と、後期のエネルギー相補の 5 件は、下の所有者の方針と決定のあとで足した。後期の既定をエネルギー相補にしたときに 2 件を足した（LF-Step 4b。wave-acoustics-validation.md 6.3 節））。許容差、方法、結果、動かしたあとで変えたことは wave-acoustics-validation.md 6.1 節。
 - 計測（ctest の外）: `spatial_core_bench` の `"[report][hybrid]"` に、重み（9.1 節）、部屋ごとの切断、末尾、前鳴り（9.2 節）、中高域の差（9.3 節）、遷移域の谷（9.4 節）、細かい FDTD との比較（9.5 節）、合成の時間（9.6 節）を足した（wave-acoustics-benchmark.md 9 節）。
 - 近似と制約を known-limitations.md 2.14 節に書いた。計測で見つかった吸音の壁の当てはめの問題を 2.12 節に書いた。
 - 試聴用の WAV を `~/Music/spatial-reverb/lf-step-4/` に書いた（Git の外）。
@@ -735,6 +736,28 @@ Pull Request #19 で所有者に決めてもらうことにしたもの（計測
 - 決定 2: late だけをエネルギー相補にする重み（`HybridLateWeight::energy`、`crossoverEnergyWeightTaps`）を足した。既定は振幅相補のままで、振幅相補の出力は前と同じ（CLI の出力をバイト単位で比べた）。CLI に `--late-weight amplitude|energy`、試聴のスクリプトに `--energy-late` を足した。テスト 5 件の許容差は動かす前に決め、動かしたあとで変えたことを wave-acoustics-validation.md 6.2 節に書いた。計測の報告 8 と 9（重みの設計、部屋ごとの切断、遷移域の谷、中高域、つなぎ目と前後の連続性、Early / Late のレベル）は wave-acoustics-benchmark.md 9.8、9.9 節。1 回目を動かしたあとで、遷移域の谷とつなぎ目の測り方にハン窓を入れた（wave-acoustics-validation.md 6.2 節）。設計は hybrid-ir-design.md 5.8 節。比較用の WAV を `~/Music/spatial-reverb/lf-step-4-late-weight/` に書いた（Git の外）。
 - 決定 3: LF-Step 2b を 6 節の表に足した。LF-Step 4 のマージのあとで、調査の結果と許容差の案から示す。
 
-残っている判断（LF-Step 4 のマージの前）: 製品の後期の重み（比較用の WAV と計測の結果を見て所有者が決める）、Pull Request #19 の最終判断。
+比較試聴のあとの所有者の決定（2026-12-06。所有者の文のまま）:
+
+> LF-Step 4 の後期の重みを比較試聴しました。
+>
+> 今回の音源・再生環境では、響きの不自然さ、アタックのにじみ、前鳴りは特に気になりませんでした。
+>
+> 試聴と計測の結果を踏まえ、製品の後期の重みは「late のみエネルギー相補」に決めます。
+>
+> 既定値を変える範囲とテストの扱いを、実装前に示してください。位相がそろった成分での増幅と、補正が時間方向に広がることは、引き続き制約として記録してください。
+>
+> PR #19 は、既定値の変更と検証が終わり、変更後の CI が合格した段階でマージします。LF-Step 2b は、予定どおり LF-Step 4 のマージ後に着手します。
+
+変える範囲とテストの扱いを示したあと、Pull Request #19 は既定を変える前の 96c622b のままマージされた（2026-12-06）。続け方を尋ね、所有者は「新しい PR で先に行う」を選んだ（既定の変更を別の Pull Request にし、マージのあとで LF-Step 2b を始める）。
+
+決定を受けて行ったこと（LF-Step 4b、ブランチ `lf-step-4b-energy-late-default`）:
+
+- core の定数 `defaultHybridLateWeight`（`HybridLateWeight::energy`）を、合成の既定の引数と結果の記録の初期値にした。CLI は `--late-weight` のないときにこれを使う。振幅相補は `--late-weight amplitude` で比較用に残した。試聴のスクリプトは、`NAME-hybrid` が既定になり、`--energy-late` を `--amplitude-late`（`NAME-hybrid-amplitude`）に置き換えた。
+- テスト: 振幅相補の式そのものを確かめるテストは重みを名前で渡し、製品の既定でも成り立つべき性質のテストは 2 つの重みで動かし、エネルギー相補だけのテストを 2 件足した。「重みを渡さないとき」のテストは、エネルギー相補とビット単位で同じことを確かめるように変えた。許容差は動かす前に決めた（wave-acoustics-validation.md 6.3 節）。
+- 変更の前後の CLI の WAV を比べ、前の既定と後の `--late-weight amplitude`、前の `--late-weight energy` と後の既定がバイト単位で同じことを確かめた（同 6.3 節）。
+- 計測の報告 2〜7 は 2 つの重みを並べて出すようにし、エネルギー相補の前鳴りと細かい FDTD との比較を新しく測った（wave-acoustics-benchmark.md 9.10 節）。
+- 位相がそろった成分での増幅と、補正が時間方向に広がることは、known-limitations.md 2.14 節に既定の制約として書いた。
+
+残っている判断: LF-Step 4b の Pull Request のマージ（変更後の CI の結果を見て所有者が決める）。そのあと LF-Step 2b を、調査の結果と許容差の案から始める。
 
 手を付けていないもの: プラグインと画面（統合は LF-Step 6、画面は LF-Step 7）、予算による上限周波数の縮退、キャッシュ、並列化。ハイブリッド IR はまだプラグインの音には入らない。
