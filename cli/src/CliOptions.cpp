@@ -373,8 +373,9 @@ Low frequencies (wave simulation, docs/wave-acoustics-design.md)
                            room; either way 80..500 Hz
   --late-weight amplitude|energy
                            weights of the late part at the crossover
-                           (default amplitude; energy: complementary in
-                           energy, to compare; docs/hybrid-ir-design.md 5.8)
+                           (default energy: complementary in energy;
+                           amplitude: complementary in amplitude, to
+                           compare; docs/hybrid-ir-design.md 5.8)
   --wave-ir FILE.wav       also write the low-frequency IR of the FDTD
                            simulation (direct sound removed, as it is, not
                            combined; channels, length and rate as above).

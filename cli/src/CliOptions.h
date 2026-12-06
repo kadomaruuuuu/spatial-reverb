@@ -81,7 +81,8 @@ struct Options
     // low-frequency IR (HybridIrCombiner.h, LF-Step 4).
     std::optional<CrossoverOption> crossover;
     // --late-weight amplitude|energy: the weights of the late part of the
-    // hybrid IR (HybridLateWeight; unset: amplitude). Needs --crossover.
+    // hybrid IR (HybridLateWeight; unset: defaultHybridLateWeight, energy).
+    // Needs --crossover.
     std::optional<HybridLateWeight> lateWeight;
     // Not empty: the low-frequency IR of the wave simulation
     // (WaveImpulseResponseGenerator.h, LF-Step 3) is also written to this

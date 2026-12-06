@@ -33,25 +33,30 @@ namespace spatial
 // so equal inputs give h_geo back, and above the transition band the result
 // is h_geo to l's stop band. The direct sound is not changed.
 //
-// With HybridLateWeight::energy (to compare; not the default), the late part
-// is instead
+// This late part is that of HybridLateWeight::amplitude, kept to compare. By
+// default (HybridLateWeight::energy, owner's decision, 2026-12-06) the late
+// part is instead
 //
 //   late = b * h_geo,late + w_l (a * h_wave)
 //        = h_geo,late + w_l (a * h_wave) - (delta - b) * h_geo,late,
 //
-// with a and b complementary in energy (crossoverEnergyWeightTaps). Equal
-// inputs then give back h_geo only outside the transition band; inside it
-// the late part gains up to sqrt(2).
+// with a and b complementary in energy (crossoverEnergyWeightTaps); the
+// early part is the same in both. Equal inputs then give back h_geo only
+// outside the transition band; inside it the late part gains up to sqrt(2)
+// where the two inputs are in phase, and its correction reaches H = 3 M
+// before and after each arrival (docs/known-limitations.md 2.14).
 //
-// The correction term c = l * d (the parts l * ... above) reaches before
-// t_wet = 0 and past T_ir. Before 0 it is cut (as the low-frequency IR is;
-// hybrid-ir-design.md 5.6); past T_ir it is dropped; within the last 20 ms of
-// T_ir it is faded out once more with the IR's end fade (applyIrFadeOut), so
-// the low band gets the fade twice. The cut and the fade mix frequencies:
-// the result above the transition band is not exactly h_geo. Their energies
-// are recorded (HybridImpulseResponse); with equal levels the high band of
-// the change is bounded by (1e-4 |d| + sqrt(E_cut + E_tail + E_fade))^2
-// (wave-acoustics-validation.md 6.1).
+// The correction term c (c = l * d with the amplitude weights: the parts
+// l * ... above; with the energy weights the late part's a and b in place of
+// l) reaches before t_wet = 0 and past T_ir. Before 0 it is cut (as the
+// low-frequency IR is; hybrid-ir-design.md 5.6); past T_ir it is dropped;
+// within the last 20 ms of T_ir it is faded out once more with the IR's end
+// fade (applyIrFadeOut), so the low band gets the fade twice. The cut and the
+// fade mix frequencies: the result above the transition band is not exactly
+// h_geo. Their energies are recorded (HybridImpulseResponse); with the
+// amplitude weights and equal levels the high band of the change is bounded
+// by (1e-4 |d| + sqrt(E_cut + E_tail + E_fade))^2 (wave-acoustics-validation.md
+// 6.1; the bound with the energy weights in 6.3).
 
 // The crossover weight l.
 struct CrossoverWeightShape
@@ -77,14 +82,17 @@ struct CrossoverWeightShape
 // The (real) frequency response of a symmetric FIR such as l.
 [[nodiscard]] double crossoverWeightResponse (std::span<const double> taps, double sampleRateHz, double frequencyHz) noexcept;
 
-// The late part's weights (owner's decision, 2026-12-06): complementary in
-// amplitude (l and delta - l, the default), or, to compare, in energy (a and
-// b, docs/hybrid-ir-design.md 5.8). The early part always uses l.
+// The late part's weights (owner's decisions, 2026-12-06): complementary in
+// energy (a and b, the default: defaultHybridLateWeight), or, to compare, in
+// amplitude (l and delta - l; docs/hybrid-ir-design.md 5.8). The early part
+// always uses l.
 enum class HybridLateWeight
 {
     amplitude,
     energy
 };
+
+inline constexpr HybridLateWeight defaultHybridLateWeight = HybridLateWeight::energy;
 
 // The shape of a and b.
 struct CrossoverEnergyWeightShape
@@ -184,7 +192,7 @@ struct HybridImpulseResponse
     std::size_t weightHalfLengthSamples = 0;
     // The weights of the late part, and their half length (M, or H of a
     // and b).
-    HybridLateWeight lateWeight = HybridLateWeight::amplitude;
+    HybridLateWeight lateWeight = defaultHybridLateWeight;
     std::size_t lateWeightHalfLengthSamples = 0;
     // Host samples of the low-frequency input before t_wet = 0.
     std::size_t lowLeadSamples = 0;
@@ -225,13 +233,13 @@ struct HybridCutMark
 // channel. Runs on the calling thread.
 [[nodiscard]] HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geometric, const WaveImpulseResponse& wave,
                                                                   double crossoverHz,
-                                                                  HybridLateWeight lateWeight = HybridLateWeight::amplitude);
+                                                                  HybridLateWeight lateWeight = defaultHybridLateWeight);
 
 // The same with the low-frequency input given directly (the tests use it to
 // put in other signals). Only the geometric IR's acceptance, the range of
 // f_c and the FFT's size are checked.
 [[nodiscard]] HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geometric, const HybridLowInput& low,
                                                                   double crossoverHz,
-                                                                  HybridLateWeight lateWeight = HybridLateWeight::amplitude);
+                                                                  HybridLateWeight lateWeight = defaultHybridLateWeight);
 
 } // namespace spatial
