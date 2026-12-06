@@ -468,13 +468,13 @@ spatial::FdtdGrid smallRoom()
     return *grid;
 }
 
-spatial::FdtdWalls mixedWalls (const spatial::FdtdGrid& grid)
+spatial::FdtdWalls mixedWalls()
 {
     constexpr std::array<std::string_view, 6> ids { "concrete", "wood", "plasterboard", "carpet", "curtain", "absorber_panel" };
     spatial::FdtdWalls walls {};
     for (std::size_t face = 0; face < spatial::faceCount; ++face)
     {
-        const auto fit = spatial::fitBoundaryAdmittance (preset (ids[face]).absorption, 200.0, grid.timeStepSeconds());
+        const auto fit = spatial::fitBoundaryAdmittance (preset (ids[face]).absorption);
         REQUIRE (fit.has_value());
         walls[face] = fit->admittance;
     }
@@ -649,7 +649,7 @@ TEST_CASE ("FDTD walls: frequency-dependent walls match the discrete reflection"
 {
     const NormalTube tube;
     const auto frequencies = frequenciesTo400Hz();
-    const auto plaster = spatial::fitBoundaryAdmittance (preset ("plasterboard").absorption, 400.0, tube.dt);
+    const auto plaster = spatial::fitBoundaryAdmittance (preset ("plasterboard").absorption);
     REQUIRE (plaster.has_value());
     REQUIRE_FALSE (plaster->admittance.branches.empty());
 
@@ -758,7 +758,7 @@ TEST_CASE ("FDTD walls: plasterboard makes the 125 Hz band decay faster than the
 TEST_CASE ("FDTD walls: walls of different materials stay stable for longer than the longest IR", "[fdtd]")
 {
     const auto grid = smallRoom();
-    spatial::FdtdSolver solver (grid, mixedWalls (grid));
+    spatial::FdtdSolver solver (grid, mixedWalls());
     REQUIRE (solver.wallStateSize() > 0);
     const spatial::AcousticExcitation source (grid, { 0.3, 0.4, 0.5 }, spatial::differencedLowPassPulse (grid.sampleRateHz(), 240.0));
     const auto steps = static_cast<std::size_t> (10.5 * grid.sampleRateHz());
@@ -797,7 +797,7 @@ TEST_CASE ("FDTD walls: walls of different materials stay stable for longer than
 TEST_CASE ("FDTD walls: without excitation the field and the walls stay exactly at rest", "[fdtd]")
 {
     const auto grid = smallRoom();
-    spatial::FdtdSolver solver (grid, mixedWalls (grid));
+    spatial::FdtdSolver solver (grid, mixedWalls());
     for (std::size_t n = 0; n < 10000; ++n)
         solver.advance();
     REQUIRE (std::ranges::all_of (solver.current(), [] (double p) { return p == 0.0; }));
@@ -809,7 +809,7 @@ TEST_CASE ("FDTD walls: without excitation the field and the walls stay exactly 
 TEST_CASE ("FDTD walls: a random field loses energy at every step", "[fdtd]")
 {
     const auto grid = smallRoom();
-    requireEnergyNeverGrows (energiesFromRandomField (grid, mixedWalls (grid), 20000));
+    requireEnergyNeverGrows (energiesFromRandomField (grid, mixedWalls(), 20000));
 }
 
 TEST_CASE ("FDTD walls: lossless branches keep the total energy", "[fdtd]")
@@ -836,7 +836,7 @@ TEST_CASE ("FDTD walls: extreme absorption and degenerate branches stay stable",
     {
         spatial::MaterialBands bands {};
         bands.fill (alpha);
-        const auto fit = spatial::fitBoundaryAdmittance (bands, 200.0, grid.timeStepSeconds());
+        const auto fit = spatial::fitBoundaryAdmittance (bands);
         REQUIRE (fit.has_value());
         REQUIRE (fit->bands.front().clamped == (alpha > spatial::absorptionLimit));
         walls.emplace_back ("alpha " + std::to_string (alpha), fit->admittance);
@@ -876,7 +876,7 @@ TEST_CASE ("FDTD walls: swapping the source and the receiver near absorbing wall
     // test of the solver: 1e-9 of the peak.
     const auto grid = spatial::FdtdGrid::create ({ 2.3, 1.9, 1.7 }, soundSpeed, { 200.0, 8.0 });
     REQUIRE (grid.has_value());
-    auto walls = mixedWalls (*grid);
+    auto walls = mixedWalls();
     walls[static_cast<std::size_t> (spatial::Face::left)] = conductance (1.0 / spatial::realImpedanceForDiffuseAbsorption (0.951));
     walls[static_cast<std::size_t> (spatial::Face::back)] = {}; // one rigid wall
     REQUIRE_FALSE (walls[static_cast<std::size_t> (spatial::Face::left)].rigid());
@@ -912,7 +912,7 @@ TEST_CASE ("FDTD walls: rigid walls, given or fitted, give the rigid solver to t
     const spatial::AcousticExcitation source (*grid, { 0.61, 0.43, 0.37 }, spatial::differencedLowPassPulse (grid->sampleRateHz(), 300.0));
 
     spatial::MaterialBands zero {};
-    const auto fit = spatial::fitBoundaryAdmittance (zero, 250.0, grid->timeStepSeconds());
+    const auto fit = spatial::fitBoundaryAdmittance (zero);
     REQUIRE (fit.has_value());
     REQUIRE (fit->admittance.rigid());
     spatial::FdtdWalls fitted {};

@@ -53,6 +53,12 @@ inline constexpr double absorptionLimit = 0.951;
 // when alpha is not finite, is negative or is above absorptionLimit.
 [[nodiscard]] double realImpedanceForDiffuseAbsorption (double alpha) noexcept;
 
+// The real specific impedance xi_max at which the diffuse-incidence
+// absorption peaks (about 1.567; found once by golden-section search). No
+// complex impedance absorbs more (checked numerically in LF-Step 2b,
+// acoustic-boundary-conditions.md 6.3).
+[[nodiscard]] double peakAbsorptionImpedance() noexcept;
+
 // One series R-L-C branch of a wall admittance, divided by rho c (R25 eq.
 // (10) and (11); docs/acoustic-model.md 8.9):
 //   gamma_m(s) = s / (massSeconds s^2 + resistance s + stiffnessPerSecond),
@@ -91,8 +97,9 @@ struct BoundaryAdmittance
 
 // The angular frequency at which the continuous admittance must be evaluated
 // so that the trapezoidal (bilinear) discretisation of the wall (R25 eq.
-// (29)) has that value at frequencyHz: (2 / dt) tan(pi f dt). NaN when
-// pi f dt is not in [0, pi/2).
+// (29)) has that value at frequencyHz: (2 / dt) tan(pi f dt). The wall of a
+// grid with time step dt has, at f, the continuous admittance at this
+// frequency. NaN when pi f dt is not in [0, pi/2).
 [[nodiscard]] double prewarpedAngularFrequency (double frequencyHz, double timeStepSeconds) noexcept;
 
 // How the impedances were made. One method so far; recorded so that a
@@ -111,7 +118,7 @@ struct BoundaryFitBand
     double materialAbsorption = 0.0; // the material's coefficient
     double targetAbsorption = 0.0;   // after the clamp at absorptionLimit
     bool clamped = false;            // materialAbsorption > absorptionLimit
-    double fittedAbsorption = 0.0;   // diffuse absorption of the discretised wall at centreHz
+    double fittedAbsorption = 0.0;   // diffuse absorption of the (continuous) fitted wall at centreHz
 };
 
 // The wall admittance fitted to a material, with what it rests on.
@@ -123,6 +130,10 @@ struct BoundaryFit
     // decision, 2026-12-05). A fit beyond it is kept (the best one found)
     // and marked.
     static constexpr double tolerance = 0.10;
+    // The bands fitted: 125 Hz to 1 kHz, for every grid (owner's decision,
+    // 2026-12-06, LF-Step 2b: the low-frequency IR is used up to
+    // sqrt(2) f_c, at most 707 Hz).
+    static constexpr std::size_t bandCount = 4;
     // Below this frequency the 125 Hz coefficient is used.
     static constexpr double extrapolatedBelowHz = 125.0;
     // The lowest fit point (1/3 octave, base 2: 1000 * 2^(-15/3); the
@@ -134,7 +145,7 @@ struct BoundaryFit
 
     WallImpedanceConversion conversion = WallImpedanceConversion::diffuseIncidenceLocallyReacting;
     BoundaryAdmittance admittance;
-    // The octave bands used, from 125 Hz up.
+    // The octave bands used: the bandCount bands from 125 Hz.
     std::vector<BoundaryFitBand> bands;
     // The 1/3-octave points the circuit was fitted at (empty when the
     // targets are all the same and the conductance is exact).
@@ -146,29 +157,33 @@ struct BoundaryFit
     bool withinTolerance = true;
 };
 
-// Fits a wall admittance to a material's absorption coefficients for a
-// simulation with maximum frequency maximumFrequencyHz and time step
-// timeStepSeconds (docs/acoustic-model.md 8.10):
-//   - the bands used are 125 Hz and every band whose lower edge
-//     (centre / sqrt 2) is below the maximum frequency, as long as the
-//     centre is below a quarter of the sample rate;
+// Fits a continuous wall admittance to a material's absorption
+// coefficients (docs/acoustic-model.md 8.10). It depends on the
+// coefficients only, not on the grid: every maximum frequency and time step
+// gets the same wall (owner's decision, 2026-12-06, LF-Step 2b). The
+// trapezoidal rule then shifts it in frequency by tan(pi f dt) / (pi f dt)
+// (prewarpedAngularFrequency; at most about 1 % up to the flat band of the
+// low-frequency IR with 8 points per wavelength).
+//   - the bands used are the bandCount bands from 125 Hz (125 Hz to 1 kHz);
 //   - the targets are the coefficients clamped at absorptionLimit, at the
-//     1/3-octave points 1000 * 2^(i/3) Hz from 31.25 Hz to the highest band
-//     used: the 125 Hz value up to 125 Hz, and between two octave centres
-//     the straight line between them in log(absorption) against
-//     log(frequency) (in absorption against log(frequency) when either end
-//     is 0);
+//     1/3-octave points 1000 * 2^(i/3) Hz from 31.25 Hz to 1 kHz: the
+//     125 Hz value up to 125 Hz, and between two octave centres the
+//     straight line between them in log(absorption) against log(frequency)
+//     (in absorption against log(frequency) when either end is 0);
 //   - equal targets give a conductance only, exact (0 gives a rigid wall);
 //     otherwise a conductance with 0 to maxBranches R-L-C branches is
 //     fitted, minimising sum over the points of
-//     ln((alpha + 10^-4) / (target + 10^-4))^2 with alpha evaluated at the
-//     prewarped frequencies, so the discretised wall has it; the first
-//     branch count within the tolerance at the octave centres is taken, or
-//     the fit with the smallest error at the centres.
+//     ln((alpha + 10^-4) / (target + 10^-4))^2 with alpha evaluated at
+//     2 pi f; the first branch count within the tolerance at the octave
+//     centres is taken, or the fit with the smallest error at the centres;
+//   - the conductance plus the peak conductances 1 / r of the branches is
+//     at most 1 / peakAbsorptionImpedance() (about 0.638), so that
+//     |gamma(j w)| <= 1 / xi_max at every frequency: the wall is never
+//     softer than the impedance of the highest diffuse absorption (owner's
+//     decision, 2026-12-06; it keeps the fit off the soft solutions, which
+//     absorb a diffuse field about as much).
 // The fit is deterministic. Empty when a coefficient is not finite or is
-// negative, or when the frequency or the time step is not finite and
-// positive.
-[[nodiscard]] std::optional<BoundaryFit> fitBoundaryAdmittance (const MaterialBands& absorption, double maximumFrequencyHz,
-                                                                double timeStepSeconds);
+// negative.
+[[nodiscard]] std::optional<BoundaryFit> fitBoundaryAdmittance (const MaterialBands& absorption);
 
 } // namespace spatial

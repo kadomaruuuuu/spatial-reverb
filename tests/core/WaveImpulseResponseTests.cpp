@@ -30,6 +30,7 @@
 #include <limits>
 #include <numbers>
 #include <span>
+#include <utility>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -173,6 +174,46 @@ spatial::WaveFieldRequest freeFieldRequest (const Vec3& source, std::vector<Vec3
     request.durationSeconds = 0.005;
     request.freeFieldReference = true;
     return request;
+}
+
+// The sum of a series (the 0 Hz value of its spectrum) and its average
+// magnitude spectrum over the flat band, from 30 Hz in steps of 3 Hz: the
+// measure of tests 7, 7b and 7c.
+std::pair<double, double> sumAndAverageSpectrum (std::span<const double> series, double sampleRateHz, double flatUpperHz)
+{
+    double sum = 0.0;
+    for (const auto value : series)
+        sum += value;
+    double average = 0.0;
+    int count = 0;
+    for (double f = 30.0; f <= flatUpperHz; f += 3.0)
+    {
+        average += std::abs (spatial::test::dtft (series, sampleRateHz, f));
+        ++count;
+    }
+    return { sum, average / count };
+}
+
+// The pole of the uniform pressure through which the volume put in leaks out
+// of the walls, in 1/s (acoustic-model.md 8.11, weighted by the faces' areas):
+// p = -(c/V) sum A g0 / (1 + (c/V) sum A sum_m 1/k_m).
+double uniformPressureLeakPole (const spatial::SimulationScene& scene, const spatial::WaveImpulseResponse& response)
+{
+    const auto& size = scene.room.dimensions();
+    const auto volume = size.widthM * size.depthM * size.heightM;
+    const auto c = scene.medium.speedOfSound();
+    double conductance = 0.0;
+    double compliance = 0.0;
+    for (const auto face : spatial::allFaces)
+    {
+        const auto area = scene.room.faceArea (face);
+        const auto& admittance = response.walls[spatial::faceIndex (face)].fit.admittance;
+        conductance += area * admittance.conductance;
+        for (const auto& branch : admittance.branches)
+            if (branch.stiffnessPerSecond > 0.0)
+                compliance += area / branch.stiffnessPerSecond;
+    }
+    return -(c / volume) * conductance / (1.0 + (c / volume) * compliance);
 }
 } // namespace
 
@@ -421,7 +462,7 @@ TEST_CASE ("Wave IR: test 3: another excitation or zeros before it give the same
     const auto grid = spatial::FdtdGrid::create ({ 4.1, 3.3, 2.7 }, soundSpeed, { maximumFrequency, 8.0 });
     REQUIRE (grid.has_value());
     const auto fs = grid->sampleRateHz();
-    const auto fit = spatial::fitBoundaryAdmittance ({ 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8 }, maximumFrequency, grid->timeStepSeconds());
+    const auto fit = spatial::fitBoundaryAdmittance ({ 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8 });
     REQUIRE (fit.has_value());
     spatial::FdtdWalls walls;
     walls.fill (fit->admittance);
@@ -686,7 +727,16 @@ TEST_CASE ("Wave IR: test 7: with absorbing walls the IR has almost no DC", "[fd
     // 1 % of its average spectrum in the band. The IR from t_wet = 0 lacks
     // the part cut before 0, so its own sum is not 0; it is recorded
     // (validation 5.1).
-    const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, preset ("plasterboard"), { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
+    // The wall is the resistance of absorption 0.29 (plasterboard's 125 Hz
+    // value), the wall plasterboard got at this maximum frequency before
+    // LF-Step 2b. The single pole needs a wall that absorbs at 0 Hz: with
+    // plasterboard's fit since LF-Step 2b (g0 = 0.0047) the uniform pressure
+    // leaks out at about 2 /s, and the sum is 2.1 % after 2 s (validation
+    // 4.3, acoustic-model.md 8.11).
+    spatial::AcousticMaterial resistive;
+    resistive.id = "resistive_0_29";
+    resistive.absorption.fill (preset ("plasterboard").absorption[0]);
+    const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, resistive, { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
     const auto response = spatial::generateWaveImpulseResponse (scene, makeSettings (150.0, 1.0));
     REQUIRE (response.accepted);
     REQUIRE_FALSE (response.lengthTooShort);
@@ -709,6 +759,57 @@ TEST_CASE ("Wave IR: test 7: with absorbing walls the IR has almost no DC", "[fd
     const auto [cutDc, cutAverage] = sumAndAverage (mono, response.sampleRateHz);
     CAPTURE (dc / average, cutDc / cutAverage);
     CHECK (dc <= 0.01 * average);
+}
+
+TEST_CASE ("Wave IR: test 7b: with plasterboard's fitted walls the processed sum decays at the leak pole of the uniform pressure", "[fdtd]")
+{
+    // PR #21's review (regression test R1, owner's decision 2026-12-07).
+    // Plasterboard's fit since LF-Step 2b absorbs at 0 Hz (g0 = 0.0047), but
+    // the volume put in leaks out of the walls only through a pole near 0 Hz
+    // (about -2 /s here), so the sum of the whole processed series is not
+    // yet 0 after the IR's length: what is left is proportional to
+    // exp(p T) (hybrid-ir-design.md 3.3, acoustic-model.md 8.11). The sums
+    // of a 3 s and a 2 s run are compared with exp(p * 1 s), p from the
+    // fitted walls. Tolerance: relative difference 10 %, decided before the
+    // run (a throwaway calculation gave 0.138 against 0.137). It catches a
+    // change in plasterboard's fit at 0 Hz or in how the processing keeps
+    // the sum.
+    const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, preset ("plasterboard"), { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
+    const auto shorter = spatial::generateWaveImpulseResponse (scene, makeSettings (150.0, 2.0));
+    const auto longer = spatial::generateWaveImpulseResponse (scene, makeSettings (150.0, 3.0));
+    REQUIRE (shorter.accepted);
+    REQUIRE (longer.accepted);
+    const auto mono = spatial::channelIndex (IrChannel::mono);
+    const auto [shorterSum, shorterAverage] =
+        sumAndAverageSpectrum (shorter.internalSignals[mono], shorter.internalSampleRateHz, shorter.band.flatUpperHz);
+    const auto [longerSum, longerAverage] =
+        sumAndAverageSpectrum (longer.internalSignals[mono], longer.internalSampleRateHz, longer.band.flatUpperHz);
+    const auto pole = uniformPressureLeakPole (scene, longer);
+    const auto expected = std::exp (pole * 1.0);
+    const auto ratio = longerSum / shorterSum;
+    CAPTURE (pole, expected, ratio, shorterSum / shorterAverage, longerSum / longerAverage);
+    REQUIRE (pole < 0.0);
+    CHECK (std::abs (ratio / expected - 1.0) <= 0.10);
+}
+
+TEST_CASE ("Wave IR: test 7c: with absorber panel walls the processed sum stays within its average spectrum", "[fdtd]")
+{
+    // PR #21's review (regression test R2, owner's decision 2026-12-07).
+    // The absorber panel's fit since LF-Step 2b hardly absorbs at 0 Hz
+    // (g0 about 1e-12), so the sum of the whole processed series does not
+    // come near 0 (hybrid-ir-design.md 3.3). It must not exceed the average
+    // spectrum of
+    // the flat band. Tolerance: 1.00 times, decided before the run (a
+    // throwaway calculation gave 0.95). It catches a regression that makes
+    // the DC of walls with g0 near 0 larger.
+    const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, preset ("absorber_panel"), { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
+    const auto response = spatial::generateWaveImpulseResponse (scene, makeSettings (150.0, 2.0));
+    REQUIRE (response.accepted);
+    const auto mono = spatial::channelIndex (IrChannel::mono);
+    const auto [sum, average] = sumAndAverageSpectrum (response.internalSignals[mono], response.internalSampleRateHz, response.band.flatUpperHz);
+    CAPTURE (sum / average, uniformPressureLeakPole (scene, response));
+    REQUIRE (average > 0.0);
+    CHECK (std::abs (sum) <= 1.00 * average);
 }
 
 TEST_CASE ("Wave IR: test 8: only the end fade is applied, short IRs are flagged, and a longer run changes nothing", "[fdtd]")

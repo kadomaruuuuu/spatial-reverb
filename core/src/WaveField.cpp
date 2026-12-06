@@ -224,7 +224,8 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
 
     // The walls, after the cheap checks: a fit took up to about 0.1 s for
     // the shipped materials and does not ask keepGoing. A material that
-    // appears on several faces is fitted once.
+    // appears on several faces is fitted once. The fit does not depend on
+    // the grid (LF-Step 2b).
     std::array<WaveFieldWall, faceCount> walls;
     FdtdWalls admittances;
     for (std::size_t face = 0; face < faceCount; ++face)
@@ -235,7 +236,7 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
             if (request.materials[earlier].absorption == material.absorption)
                 fit = walls[earlier].fit;
         if (! fit)
-            fit = fitBoundaryAdmittance (material.absorption, request.maximumFrequencyHz, grid->timeStepSeconds());
+            fit = fitBoundaryAdmittance (material.absorption);
         if (! fit)
             return std::nullopt;
         walls[face] = { material.id, std::move (*fit) };
