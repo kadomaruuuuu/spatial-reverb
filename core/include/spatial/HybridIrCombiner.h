@@ -33,6 +33,16 @@ namespace spatial
 // so equal inputs give h_geo back, and above the transition band the result
 // is h_geo to l's stop band. The direct sound is not changed.
 //
+// With HybridLateWeight::energy (to compare; not the default), the late part
+// is instead
+//
+//   late = b * h_geo,late + w_l (a * h_wave)
+//        = h_geo,late + w_l (a * h_wave) - (delta - b) * h_geo,late,
+//
+// with a and b complementary in energy (crossoverEnergyWeightTaps). Equal
+// inputs then give back h_geo only outside the transition band; inside it
+// the late part gains up to sqrt(2).
+//
 // The correction term c = l * d (the parts l * ... above) reaches before
 // t_wet = 0 and past T_ir. Before 0 it is cut (as the low-frequency IR is;
 // hybrid-ir-design.md 5.6); past T_ir it is dropped; within the last 20 ms of
@@ -66,6 +76,41 @@ struct CrossoverWeightShape
 
 // The (real) frequency response of a symmetric FIR such as l.
 [[nodiscard]] double crossoverWeightResponse (std::span<const double> taps, double sampleRateHz, double frequencyHz) noexcept;
+
+// The late part's weights (owner's decision, 2026-12-06): complementary in
+// amplitude (l and delta - l, the default), or, to compare, in energy (a and
+// b, docs/hybrid-ir-design.md 5.8). The early part always uses l.
+enum class HybridLateWeight
+{
+    amplitude,
+    energy
+};
+
+// The shape of a and b.
+struct CrossoverEnergyWeightShape
+{
+    // H = lengthFactor M (M: l's half length). The largest difference from
+    // the ideal weights was 1.3e-4 at 2.5 M, 2.5e-5 at 3 M and 1.1e-6 at 4 M,
+    // at any rate and f_c (a one-off calculation, hybrid-ir-design.md 5.8).
+    static constexpr std::size_t lengthFactor = 3;
+    // The frequency grid has at least gridFactor (2H + 1) points.
+    static constexpr std::size_t gridFactor = 8;
+};
+
+// a and b: the ideal responses
+//   A = L / s,  B = (1 - L) / s,  s = sqrt(L^2 + (1 - L)^2),
+// with L the response of l (crossoverWeightTaps), computed on a grid of a
+// power of 2 at least gridFactor (2H + 1) points, transformed back and cut
+// to the 2H + 1 taps about the centre (no window). Both symmetric (zero
+// phase about sample H). Empty when l is, or when the grid would exceed
+// Fft::maxOrder.
+struct CrossoverEnergyWeights
+{
+    std::vector<double> low;  // a
+    std::vector<double> high; // b
+};
+
+[[nodiscard]] CrossoverEnergyWeights crossoverEnergyWeightTaps (double sampleRateHz, double crossoverHz);
 
 // The time window that splits the low band into early and late
 // (owner's decision, 2026-12-06).
@@ -137,6 +182,10 @@ struct HybridImpulseResponse
     double transitionUpperHz = 0.0;
     // M of l at the IR's rate.
     std::size_t weightHalfLengthSamples = 0;
+    // The weights of the late part, and their half length (M, or H of a
+    // and b).
+    HybridLateWeight lateWeight = HybridLateWeight::amplitude;
+    std::size_t lateWeightHalfLengthSamples = 0;
     // Host samples of the low-frequency input before t_wet = 0.
     std::size_t lowLeadSamples = 0;
 
@@ -175,12 +224,14 @@ struct HybridCutMark
 // (crossoverFitsWaveBand). Mono, left and right are combined channel by
 // channel. Runs on the calling thread.
 [[nodiscard]] HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geometric, const WaveImpulseResponse& wave,
-                                                                  double crossoverHz);
+                                                                  double crossoverHz,
+                                                                  HybridLateWeight lateWeight = HybridLateWeight::amplitude);
 
 // The same with the low-frequency input given directly (the tests use it to
 // put in other signals). Only the geometric IR's acceptance, the range of
 // f_c and the FFT's size are checked.
 [[nodiscard]] HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geometric, const HybridLowInput& low,
-                                                                  double crossoverHz);
+                                                                  double crossoverHz,
+                                                                  HybridLateWeight lateWeight = HybridLateWeight::amplitude);
 
 } // namespace spatial

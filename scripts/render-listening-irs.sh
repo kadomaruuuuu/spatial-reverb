@@ -33,17 +33,24 @@
 # The wave simulation runs on one thread and takes minutes for the large
 # rooms.
 #
+# With --energy-late as well (owner's decision, 2026-12-06), every room is
+# also rendered as NAME-hybrid-energy: the late part complementary in energy
+# (spatial_cli --late-weight energy; docs/hybrid-ir-design.md 5.8), to
+# compare. It is in the same group as NAME and NAME-hybrid. The wave
+# simulation runs again for it.
+#
 # The rooms are provisional: box rooms with the preset materials, chosen to
 # span small to very large and dry to live. They are not the Step 9 presets
 # and do not model any real building.
 #
-# Usage: scripts/render-listening-irs.sh [--sound FILE] [--downmix] [--playback MODE] [--crossover auto|HZ] [spatial_cli] [output folder]
+# Usage: scripts/render-listening-irs.sh [--sound FILE] [--downmix] [--playback MODE] [--crossover auto|HZ [--energy-late]] [spatial_cli] [output folder]
 set -euo pipefail
 
 sound=""
 downmix=0
 playback=()
 crossover=()
+energy_late=0
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
         --sound)
@@ -62,12 +69,20 @@ while [[ "${1:-}" == --* ]]; do
             crossover=(--crossover "${2:?--crossover needs auto or a frequency}")
             shift 2
             ;;
+        --energy-late)
+            energy_late=1
+            shift
+            ;;
         *)
             echo "unknown option $1" >&2
             exit 2
             ;;
     esac
 done
+if ((energy_late)) && ((${#crossover[@]} == 0)); then
+    echo "--energy-late needs --crossover" >&2
+    exit 2
+fi
 cli="${1:-build/release/cli/spatial_cli}"
 out="${2:-listening/step-5}"
 mkdir -p "$out"
@@ -104,13 +119,18 @@ convolve() {
         -c:a pcm_f32le "$3"
 }
 
-# One room: the geometric IR, and with --crossover also the hybrid IR.
+# One room: the geometric IR, and with --crossover also the hybrid IR (and
+# with --energy-late the hybrid IR with the late part complementary in
+# energy).
 render() {
     local name="$1"
     shift
     render_one "$name" "$@"
     if ((${#crossover[@]})); then
         render_one "$name-hybrid" "${crossover[@]}" "$@"
+    fi
+    if ((energy_late)); then
+        render_one "$name-hybrid-energy" "${crossover[@]}" --late-weight energy "$@"
     fi
 }
 
@@ -182,9 +202,11 @@ studio=(--seed 1 "${playback[@]}" --room 7.0,6.0,3.2 --material wood --left abso
     --source 2.0,2.0,1.5 --listener 5.0,4.2,1.5 --length 1.5)
 variants=("11-studio-live-room")
 if ((${#crossover[@]})); then variants+=("11-studio-live-room-hybrid"); fi
+if ((energy_late)); then variants+=("11-studio-live-room-hybrid-energy"); fi
 for variant in "${variants[@]}"; do
     extra=()
     if [[ "$variant" == *-hybrid ]]; then extra=("${crossover[@]}"); fi
+    if [[ "$variant" == *-hybrid-energy ]]; then extra=("${crossover[@]}" --late-weight energy); fi
     if [[ -z "$sound" ]]; then
         "$cli" --output "$out/$variant.wav" --split "${studio[@]}" "${extra[@]}" > "$out/$variant.txt"
         ls "$out/$variant"-{direct,early,late}.wav
@@ -211,7 +233,7 @@ for name in "${finished[@]}"; do
 done
 {
     echo "sound: $(basename "$sound") ($rate Hz, $duration s$( ((downmix)) && echo ", mixed to mono")). Files 01-10: the room part starts at $start s."
-    echo "Gain on each file (the loudest peak of its group at -1 dBFS; NAME and NAME-hybrid are in one group):"
+    echo "Gain on each file (the loudest peak of its group at -1 dBFS; NAME, NAME-hybrid and NAME-hybrid-energy are in one group):"
 } > "$out/gain.txt"
 for name in "${finished[@]}"; do
     gain=$(awk "BEGIN { printf \"%.2f\", -1 - ${loudest[${name%%-*}]} }")

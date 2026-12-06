@@ -52,6 +52,22 @@ double sampleOf (const std::vector<float>& waveform, std::size_t n) noexcept
     return n < waveform.size() ? static_cast<double> (waveform[n]) : 0.0;
 }
 
+// The response of symmetric taps centred on index 0 on an FFT grid: real.
+std::vector<double> centredResponse (std::span<const double> taps, const Fft& fft, std::size_t size)
+{
+    const auto half = taps.size() / 2;
+    std::vector<std::complex<double>> buffer (size);
+    for (std::size_t k = 0; k <= half; ++k)
+        buffer[k] = taps[half + k];
+    for (std::size_t k = 1; k <= half; ++k)
+        buffer[size - k] = taps[half - k];
+    fft.forward (buffer);
+    std::vector<double> response (size);
+    for (std::size_t k = 0; k < size; ++k)
+        response[k] = buffer[k].real();
+    return response;
+}
+
 // The sums of the records of one part.
 struct PartSums
 {
@@ -97,6 +113,55 @@ double crossoverWeightResponse (std::span<const double> taps, double sampleRateH
     return sum;
 }
 
+CrossoverEnergyWeights crossoverEnergyWeightTaps (double sampleRateHz, double crossoverHz)
+{
+    const auto taps = crossoverWeightTaps (sampleRateHz, crossoverHz);
+    if (taps.empty())
+        return {};
+    const auto half = taps.size() / 2;
+    const auto energyHalf = CrossoverEnergyWeightShape::lengthFactor * half;
+    const auto size = nextPowerOfTwo (CrossoverEnergyWeightShape::gridFactor * (2 * energyHalf + 1));
+    const auto order = static_cast<unsigned> (std::countr_zero (size));
+    if (order > Fft::maxOrder)
+        return {};
+    const Fft fft (order);
+
+    // L on the grid (l centred on index 0), then A + j B: both real and
+    // even, so the inverse is a + j b with a and b real and even.
+    std::vector<std::complex<double>> spectrum (size);
+    for (std::size_t k = 0; k <= half; ++k)
+        spectrum[k] = taps[half + k];
+    for (std::size_t k = 1; k <= half; ++k)
+        spectrum[size - k] = taps[half - k];
+    fft.forward (spectrum);
+    for (auto& value : spectrum)
+    {
+        const auto l = value.real();
+        const auto s = std::sqrt (l * l + (1.0 - l) * (1.0 - l));
+        value = { l / s, (1.0 - l) / s };
+    }
+    fft.inverse (spectrum);
+
+    CrossoverEnergyWeights weights;
+    weights.low.resize (2 * energyHalf + 1);
+    weights.high.resize (2 * energyHalf + 1);
+    for (std::size_t n = 0; n <= 2 * energyHalf; ++n)
+    {
+        const auto index = n >= energyHalf ? n - energyHalf : size - (energyHalf - n);
+        weights.low[n] = spectrum[index].real();
+        weights.high[n] = spectrum[index].imag();
+    }
+    // Exactly symmetric (the transform leaves rounding differences).
+    for (std::size_t k = 1; k <= energyHalf; ++k)
+    {
+        const auto low = 0.5 * (weights.low[energyHalf + k] + weights.low[energyHalf - k]);
+        const auto high = 0.5 * (weights.high[energyHalf + k] + weights.high[energyHalf - k]);
+        weights.low[energyHalf + k] = weights.low[energyHalf - k] = low;
+        weights.high[energyHalf + k] = weights.high[energyHalf - k] = high;
+    }
+    return weights;
+}
+
 double earlyWindowWeight (double timeSeconds) noexcept
 {
     constexpr auto start = EarlyLateWindowShape::startSeconds;
@@ -139,10 +204,12 @@ HybridLowInput makeHybridLowInput (const WaveImpulseResponse& wave)
     return input;
 }
 
-HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geometric, const HybridLowInput& low, double crossoverHz)
+HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geometric, const HybridLowInput& low, double crossoverHz,
+                                                    HybridLateWeight lateWeight)
 {
     HybridImpulseResponse result;
     result.crossoverHz = crossoverHz;
+    result.lateWeight = lateWeight;
     if (! geometric.accepted)
         return result;
     if (! (crossoverHz >= CrossoverSettings::minFrequencyHz && crossoverHz <= CrossoverSettings::maxFrequencyHz))
@@ -161,11 +228,20 @@ HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geome
     const auto half = taps.size() / 2;
     const auto samples = irSampleCount (geometric.timeFrame, rate);
     const auto lead = low.leadSamples;
+    const auto energy = lateWeight == HybridLateWeight::energy;
+    const auto energyWeights = energy ? crossoverEnergyWeightTaps (rate, crossoverHz) : CrossoverEnergyWeights {};
+    if (energy && energyWeights.low.empty())
+    {
+        result.status = HybridIrStatus::tooLong;
+        return result;
+    }
+    // The longest half length: M, or H of a and b.
+    const auto reach = energy ? energyWeights.low.size() / 2 : half;
 
-    // Buffer position b holds t_wet = (b - half - lead) / fs: the inputs
-    // cover [-lead, samples), their convolution with l [-lead - half,
-    // samples + half), with no wrap-around.
-    const auto support = half + lead + samples + half;
+    // Buffer position b holds t_wet = (b - reach - lead) / fs: the inputs
+    // cover [-lead, samples), their convolution with l (or a and b)
+    // [-lead - reach, samples + reach), with no wrap-around.
+    const auto support = reach + lead + samples + reach;
     const auto size = nextPowerOfTwo (support);
     const auto order = static_cast<unsigned> (std::countr_zero (size));
     if (order > Fft::maxOrder || size < support)
@@ -177,16 +253,25 @@ HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geome
 
     // l centred on index 0 (taps before the centre at the end): real and
     // even, so its transform is real.
-    std::vector<std::complex<double>> weight (size);
-    for (std::size_t k = 0; k <= half; ++k)
-        weight[k] = taps[half + k];
-    for (std::size_t k = 1; k <= half; ++k)
-        weight[size - k] = taps[half - k];
-    fft.forward (weight);
-    std::vector<double> weightResponse (size);
-    for (std::size_t k = 0; k < size; ++k)
-        weightResponse[k] = weight[k].real();
-    weight = {};
+    const auto weightResponse = centredResponse (taps, fft, size);
+    // With the energy weights, the late buffer holds h_geo,late + j h_wave
+    // and gets (1 - B) on the first and A on the second: with
+    // P = ((1 - B) + A) / 2 and Q = ((1 - B) - A) / 2, the output at k is
+    // P Z[k] + Q conj(Z[-k]) (both inputs are real).
+    std::vector<double> lateSum;
+    std::vector<double> lateDifference;
+    if (energy)
+    {
+        const auto lowResponse = centredResponse (energyWeights.low, fft, size);
+        const auto highResponse = centredResponse (energyWeights.high, fft, size);
+        lateSum.resize (size);
+        lateDifference.resize (size);
+        for (std::size_t k = 0; k < size; ++k)
+        {
+            lateSum[k] = 0.5 * ((1.0 - highResponse[k]) + lowResponse[k]);
+            lateDifference[k] = 0.5 * ((1.0 - highResponse[k]) - lowResponse[k]);
+        }
+    }
 
     // f: the end fade of the correction term.
     std::vector<double> fade (samples, 1.0);
@@ -209,18 +294,31 @@ HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geome
         const auto& wave = low.channels[c];
         for (std::size_t i = 0; i < lead + samples; ++i)
         {
-            const auto b = half + i;
+            const auto b = reach + i;
             const auto waveValue = i < wave.size() ? wave[i] : 0.0;
             const auto earlyValue = i >= lead ? sampleOf (geometricEarly, i - lead) : 0.0;
             waveAndEarly[b] = { waveValue, earlyValue };
-            late[b] = { i >= lead ? sampleOf (geometricLate, i - lead) : 0.0, 0.0 };
+            late[b] = { i >= lead ? sampleOf (geometricLate, i - lead) : 0.0, energy ? waveValue : 0.0 };
         }
         fft.forward (waveAndEarly);
         fft.forward (late);
         for (std::size_t k = 0; k < size; ++k)
-        {
             waveAndEarly[k] *= weightResponse[k];
-            late[k] *= weightResponse[k];
+        if (energy)
+        {
+            for (std::size_t k = 0; k <= size / 2; ++k)
+            {
+                const auto m = (size - k) % size;
+                const auto zk = late[k];
+                const auto zm = late[m];
+                late[k] = lateSum[k] * zk + lateDifference[k] * std::conj (zm);
+                late[m] = lateSum[m] * zm + lateDifference[m] * std::conj (zk);
+            }
+        }
+        else
+        {
+            for (std::size_t k = 0; k < size; ++k)
+                late[k] *= weightResponse[k];
         }
         fft.inverse (waveAndEarly);
         fft.inverse (late);
@@ -233,14 +331,16 @@ HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geome
         double lowEnergy = 0.0;
         for (std::size_t b = 0; b < support; ++b)
         {
-            const auto t = static_cast<std::ptrdiff_t> (b) - static_cast<std::ptrdiff_t> (half + lead);
+            const auto t = static_cast<std::ptrdiff_t> (b) - static_cast<std::ptrdiff_t> (reach + lead);
             const auto xLow = waveAndEarly[b].real();
             const auto lowEarly = waveAndEarly[b].imag();
             const auto lowLate = late[b].real();
+            // a * h_wave with the energy weights.
+            const auto xLate = energy ? late[b].imag() : xLow;
             const auto weightEarly = t < 0 ? 1.0 : earlyWindowWeight (static_cast<double> (t) / rate);
             const auto correctionEarly = weightEarly * xLow - lowEarly;
-            const auto correctionLate = (1.0 - weightEarly) * xLow - lowLate;
-            const auto correction = xLow - lowEarly - lowLate;
+            const auto correctionLate = (1.0 - weightEarly) * xLate - lowLate;
+            const auto correction = energy ? correctionEarly + correctionLate : xLow - lowEarly - lowLate;
             if (t < 0)
             {
                 sum.cut += correction * correction;
@@ -278,14 +378,17 @@ HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geome
     result.transitionLowerHz = crossoverTransitionLowerHz (crossoverHz);
     result.transitionUpperHz = crossoverTransitionUpperHz (crossoverHz);
     result.weightHalfLengthSamples = half;
+    result.lateWeightHalfLengthSamples = reach;
     result.lowLeadSamples = lead;
     return result;
 }
 
-HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geometric, const WaveImpulseResponse& wave, double crossoverHz)
+HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geometric, const WaveImpulseResponse& wave, double crossoverHz,
+                                                    HybridLateWeight lateWeight)
 {
     HybridImpulseResponse result;
     result.crossoverHz = crossoverHz;
+    result.lateWeight = lateWeight;
     if (! geometric.accepted)
         return result;
     if (! wave.accepted)
@@ -314,7 +417,7 @@ HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geome
         result.status = HybridIrStatus::crossoverAboveWaveBand;
         return result;
     }
-    return combineHybridImpulseResponse (geometric, makeHybridLowInput (wave), crossoverHz);
+    return combineHybridImpulseResponse (geometric, makeHybridLowInput (wave), crossoverHz, lateWeight);
 }
 
 } // namespace spatial

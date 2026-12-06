@@ -7,6 +7,7 @@
 #include <spatial/SimulationScene.h>
 #include <spatial/Vec3.h>
 #include <spatial/CrossoverFrequencyEstimator.h>
+#include <spatial/HybridIrCombiner.h>
 #include <spatial/WaveImpulseResponseGenerator.h>
 
 #include <array>
@@ -79,6 +80,9 @@ struct Options
     // and the JSON are those of the hybrid IR of the geometric IR and the
     // low-frequency IR (HybridIrCombiner.h, LF-Step 4).
     std::optional<CrossoverOption> crossover;
+    // --late-weight amplitude|energy: the weights of the late part of the
+    // hybrid IR (HybridLateWeight; unset: amplitude). Needs --crossover.
+    std::optional<HybridLateWeight> lateWeight;
     // Not empty: the low-frequency IR of the wave simulation
     // (WaveImpulseResponseGenerator.h, LF-Step 3) is also written to this
     // file, with the channels (--mono), the length and the sample rate of

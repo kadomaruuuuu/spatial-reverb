@@ -226,6 +226,15 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
             else
                 return badValue();
         }
+        else if (name == "--late-weight")
+        {
+            if (value == "amplitude")
+                options.lateWeight = HybridLateWeight::amplitude;
+            else if (value == "energy")
+                options.lateWeight = HybridLateWeight::energy;
+            else
+                return badValue();
+        }
         else if (parseDouble (value, number))
         {
             if (name == "--yaw")
@@ -281,6 +290,8 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
         return fail ("--output is required");
     if (options.help || options.listMaterials)
         return result;
+    if (options.lateWeight && ! options.crossover)
+        return fail ("--late-weight needs --crossover");
     // Above half the rate the low-frequency IR would fold back
     // (hybrid-ir-design.md 3.2). With --crossover and no
     // --wave-max-frequency, 2 f_c is at most 1000 Hz, below half of the
@@ -360,6 +371,10 @@ Low frequencies (wave simulation, docs/wave-acoustics-design.md)
                            analysis and the JSON are then those of the hybrid
                            IR. auto: 2 times the Schroeder frequency of the
                            room; either way 80..500 Hz
+  --late-weight amplitude|energy
+                           weights of the late part at the crossover
+                           (default amplitude; energy: complementary in
+                           energy, to compare; docs/hybrid-ir-design.md 5.8)
   --wave-ir FILE.wav       also write the low-frequency IR of the FDTD
                            simulation (direct sound removed, as it is, not
                            combined; channels, length and rate as above).

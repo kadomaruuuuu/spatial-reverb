@@ -134,7 +134,8 @@ TEST_CASE ("The CLI refuses bad arguments with a message", "[cli]")
                              { "--playback", "" }, { "--wave-max-frequency", "0" }, { "--wave-max-frequency", "-100" },
                              { "--wave-max-frequency", "nan" }, { "--wave-points-per-wavelength", "0" }, { "--wave-points-per-wavelength", "eight" },
                              { "--crossover", "Auto" }, { "--crossover", "" }, { "--crossover", "0" }, { "--crossover", "-200" },
-                             { "--crossover", "nan" }, { "--crossover", "inf" }, { "--crossover", "200Hz" } })
+                             { "--crossover", "nan" }, { "--crossover", "inf" }, { "--crossover", "200Hz" }, { "--late-weight", "Energy" },
+                             { "--late-weight", "" }, { "--late-weight", "power" } })
     {
         std::vector<std::string_view> arguments { "-o", "x.wav" };
         arguments.insert (arguments.end(), bad.begin(), bad.end());
@@ -200,6 +201,17 @@ TEST_CASE ("The CLI reads the crossover and derives the upper edge of the low-fr
     options = parse ({ "-o", "x.wav", "--crossover", "200", "--wave-max-frequency", "380" }).options;
     CHECK (spatial::cli::makeWaveSettings (options, 200.0).maximumFrequencyHz == 380.0);
     CHECK_FALSE (spatial::cli::chooseCrossover (parse ({ "-o", "x.wav" }).options, *built.scene).has_value());
+}
+
+TEST_CASE ("The CLI reads the late weight of the hybrid IR and needs the crossover for it", "[cli]")
+{
+    // LF-Step 4, owner's decision 2026-12-06: amplitude by default; energy
+    // to compare (hybrid-ir-design.md 5.8).
+    CHECK_FALSE (parse ({ "-o", "x.wav", "--crossover", "auto" }).options.lateWeight.has_value());
+    CHECK (parse ({ "-o", "x.wav", "--crossover", "auto", "--late-weight", "energy" }).options.lateWeight == spatial::HybridLateWeight::energy);
+    CHECK (parse ({ "-o", "x.wav", "--crossover", "200", "--late-weight", "amplitude" }).options.lateWeight
+           == spatial::HybridLateWeight::amplitude);
+    CHECK (parse ({ "-o", "x.wav", "--late-weight", "energy" }).error == "--late-weight needs --crossover");
 }
 
 TEST_CASE ("The CLI refuses an upper edge too low for the crossover or above half the sample rate", "[cli]")

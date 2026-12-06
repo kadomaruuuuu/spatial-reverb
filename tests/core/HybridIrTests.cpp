@@ -1028,8 +1028,8 @@ TEST_CASE ("Hybrid IR: tests 15 and 16: the final output stays within its bound 
     // 16: 1/3-octave bands whose lower edge is at least 2 f_c within 0.1 dB
     // of the geometric IR, for the sum and the late part; for the early part
     // from 4 f_c. Changed after the first run, and not passed under the
-    // original condition (validation 6.1; the owner decides whether to
-    // accept the change): from 2 f_c the early part differed by up to
+    // original condition (validation 6.1; the owner accepted the change on
+    // 2026-12-06 and keeps the failure as a limitation): from 2 f_c the early part differed by up to
     // 0.20 dB in the 198 Hz band, in 3 of the 12 scene-channel pairs, while
     // the early part before the cut and the end handling stayed within
     // 0.001 dB. The original condition is reported by the benchmark
@@ -1336,6 +1336,260 @@ TEST_CASE ("Hybrid IR: the cut mark is set when the largest cut of the sum over 
         CHECK (spatial::largestCutBeforeOrigin (hybrid) == hybrid.cutBeforeOrigin[0].sum);
         CHECK (spatial::hybridCutIsMarked (hybrid) == marked);
     }
+}
+
+// ---------------------------------------------------------------------------
+// The late part complementary in energy, to compare (owner's decision,
+// 2026-12-06; hybrid-ir-design.md 5.8, validation 6.2). Tolerances decided
+// before the first run.
+
+namespace
+{
+// The response of symmetric taps on an FFT grid of the given size (real).
+std::vector<double> gridResponse (std::span<const double> taps, std::size_t size)
+{
+    const auto half = taps.size() / 2;
+    std::vector<std::complex<double>> buffer (size);
+    for (std::size_t k = 0; k <= half; ++k)
+        buffer[k] = taps[half + k];
+    for (std::size_t k = 1; k <= half; ++k)
+        buffer[size - k] = taps[half - k];
+    const spatial::Fft fft (static_cast<unsigned> (std::countr_zero (size)));
+    fft.forward (buffer);
+    std::vector<double> response (size);
+    for (std::size_t k = 0; k < size; ++k)
+        response[k] = buffer[k].real();
+    return response;
+}
+} // namespace
+
+TEST_CASE ("Hybrid IR: E1: the energy weights are symmetric, within 1e-4 of the ideal a and b, and of 1 and 0 outside the transition band",
+           "[fdtd][hybrid]")
+{
+    std::vector<std::pair<double, double>> cases;
+    for (const auto fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        for (const auto fc : { 80.0, 500.0 })
+            cases.emplace_back (fs, fc);
+    for (const auto fc : { 125.0, 200.0, 315.0 })
+        cases.emplace_back (48000.0, fc);
+    for (const auto& [fs, fc] : cases)
+    {
+        CAPTURE (fs, fc);
+        const auto taps = spatial::crossoverWeightTaps (fs, fc);
+        const auto weights = spatial::crossoverEnergyWeightTaps (fs, fc);
+        const auto half = taps.size() / 2;
+        const auto energyHalf = 3 * half;
+        REQUIRE (weights.low.size() == 2 * energyHalf + 1);
+        REQUIRE (weights.high.size() == 2 * energyHalf + 1);
+        for (std::size_t n = 0; n < energyHalf; ++n)
+        {
+            CHECK (weights.low[n] == weights.low[weights.low.size() - 1 - n]);
+            CHECK (weights.high[n] == weights.high[weights.high.size() - 1 - n]);
+        }
+
+        const auto lower = spatial::crossoverTransitionLowerHz (fc);
+        const auto upper = spatial::crossoverTransitionUpperHz (fc);
+        double ideal = 0.0;
+        double outside = 0.0;
+        double energy = 0.0;
+        const auto check = [&] (double frequency, double l, double a, double b)
+        {
+            const auto s = std::sqrt (l * l + (1.0 - l) * (1.0 - l));
+            ideal = std::max ({ ideal, std::abs (a - l / s), std::abs (b - (1.0 - l) / s) });
+            if (frequency <= lower)
+                outside = std::max ({ outside, std::abs (a - 1.0), std::abs (b) });
+            if (frequency >= upper)
+                outside = std::max ({ outside, std::abs (a), std::abs (b - 1.0) });
+            energy = std::max (energy, std::abs (a * a + b * b - 1.0));
+        };
+        // Every point of a grid with a spacing of at most fs / (8 (2H + 1)).
+        const auto size = spatial::nextPowerOfTwo (8 * weights.low.size());
+        const auto l = gridResponse (taps, size);
+        const auto a = gridResponse (weights.low, size);
+        const auto b = gridResponse (weights.high, size);
+        for (std::size_t k = 0; k <= size / 2; ++k)
+            check (fs * static_cast<double> (k) / static_cast<double> (size), l[k], a[k], b[k]);
+        for (const auto frequency : { lower, fc, upper })
+            check (frequency, spatial::crossoverWeightResponse (taps, fs, frequency), spatial::crossoverWeightResponse (weights.low, fs, frequency),
+                   spatial::crossoverWeightResponse (weights.high, fs, frequency));
+        CAPTURE (ideal, outside, energy);
+        CHECK (ideal <= 1e-4);
+        CHECK (outside <= 1e-4);
+        CHECK (energy <= 3e-4);
+    }
+}
+
+TEST_CASE ("Hybrid IR: E2: with the energy weights the late part follows its formula and the early part is unchanged", "[fdtd][hybrid]")
+{
+    // Noise for the three inputs, the low-frequency one reaching before
+    // t_wet = 0; f_c = 200 Hz, 0.3 s. At every 7th sample
+    //   late = h_geo,late + f (w_l (a * h_wave) - (delta - b) * h_geo,late)
+    // by the sums of the definition within 1e-6 of the peak (as test 12);
+    // the records of the late part and of the sum as test 9 (relative 1e-6).
+    constexpr double crossoverHz = 200.0;
+    const std::size_t count = 14400;
+    const std::size_t lead = 3000;
+    std::mt19937 generator (11);
+    const auto geometricEarly = toDouble (toFloat (decayingNoise (generator, count, 0, 2000.0)), count);
+    const auto geometricLate = toDouble (toFloat (decayingNoise (generator, count, 1500, 6000.0)), count);
+    spatial::HybridLowInput low;
+    low.leadSamples = lead;
+    low.channels[0] = decayingNoise (generator, lead + count, 0, 8000.0);
+    const auto geometric = syntheticGeometric (count, toFloat (geometricEarly), toFloat (geometricLate));
+    const auto amplitude = spatial::combineHybridImpulseResponse (geometric, low, crossoverHz);
+    const auto hybrid = spatial::combineHybridImpulseResponse (geometric, low, crossoverHz, spatial::HybridLateWeight::energy);
+    REQUIRE (amplitude.accepted());
+    REQUIRE (hybrid.accepted());
+    CHECK (hybrid.lateWeight == spatial::HybridLateWeight::energy);
+    CHECK (amplitude.lateWeight == spatial::HybridLateWeight::amplitude);
+
+    // The early part does not change. Its records sum the longer support of
+    // a and b (3 M), whose extra terms are FFT rounding (about 1e-17): within
+    // 1e-12 relative (changed after the first run, validation 6.2).
+    CHECK (hybrid.response.early[0] == amplitude.response.early[0]);
+    CHECK_THAT (hybrid.cutBeforeOrigin[0].early, WithinRel (amplitude.cutBeforeOrigin[0].early, 1e-12));
+    CHECK_THAT (hybrid.endLoss[0].early, WithinRel (amplitude.endLoss[0].early, 1e-12));
+    CHECK (hybrid.lowEnergy[0] == amplitude.lowEnergy[0]);
+
+    const auto taps = spatial::crossoverWeightTaps (hostRate, crossoverHz);
+    const auto weights = spatial::crossoverEnergyWeightTaps (hostRate, crossoverHz);
+    auto highComplement = weights.high;
+    for (auto& tap : highComplement)
+        tap = -tap;
+    highComplement[highComplement.size() / 2] += 1.0;
+    const auto energyHalf = static_cast<std::ptrdiff_t> (weights.low.size() / 2);
+    CHECK (hybrid.lateWeightHalfLengthSamples == weights.low.size() / 2);
+    CHECK (amplitude.lateWeightHalfLengthSamples == taps.size() / 2);
+
+    const auto late = toDouble (hybrid.response.late[0], count);
+    const auto fade = fadeGains (count);
+    const auto peak = std::max ({ peakOf (geometricEarly), peakOf (geometricLate), peakOf (low.channels[0]) });
+    double lateError = 0.0;
+    for (std::size_t n = 0; n < count; n += 7)
+    {
+        const auto t = static_cast<std::ptrdiff_t> (n);
+        const auto x = weightedAt (low.channels[0], weights.low, t + static_cast<std::ptrdiff_t> (lead));
+        const auto g = weightedAt (geometricLate, highComplement, t);
+        const auto weight = spatial::earlyWindowWeight (static_cast<double> (n) / hostRate);
+        lateError = std::max (lateError, std::abs (late[n] - (geometricLate[n] + fade[n] * ((1.0 - weight) * x - g))));
+    }
+    CAPTURE (lateError / peak);
+    CHECK (lateError <= 1e-6 * peak);
+
+    // The records by the sums of the definition, over the whole support.
+    std::vector<double> earlyOnLowAxis (lead, 0.0);
+    earlyOnLowAxis.insert (earlyOnLowAxis.end(), geometricEarly.begin(), geometricEarly.end());
+    std::vector<double> lateOnLowAxis (lead, 0.0);
+    lateOnLowAxis.insert (lateOnLowAxis.end(), geometricLate.begin(), geometricLate.end());
+    std::array<double, 2> cut {};
+    std::array<double, 2> end {};
+    double lowEnergy = 0.0;
+    for (std::ptrdiff_t t = -static_cast<std::ptrdiff_t> (lead) - energyHalf; t < static_cast<std::ptrdiff_t> (count) + energyHalf; ++t)
+    {
+        const auto i = t + static_cast<std::ptrdiff_t> (lead);
+        const auto xLow = weightedAt (low.channels[0], taps, i);
+        const auto xLate = weightedAt (low.channels[0], weights.low, i);
+        const auto e = weightedAt (earlyOnLowAxis, taps, i);
+        const auto g = weightedAt (lateOnLowAxis, highComplement, i);
+        const auto weight = t < 0 ? 1.0 : spatial::earlyWindowWeight (static_cast<double> (t) / hostRate);
+        const auto correctionLate = (1.0 - weight) * xLate - g;
+        const std::array<double, 2> correction { weight * xLow - e + correctionLate, correctionLate };
+        for (std::size_t part = 0; part < 2; ++part)
+        {
+            const auto square = correction[part] * correction[part];
+            if (t < 0)
+                cut[part] += square;
+            else if (t < static_cast<std::ptrdiff_t> (count))
+            {
+                const auto removed = 1.0 - fade[static_cast<std::size_t> (t)];
+                end[part] += removed * removed * square;
+            }
+            else
+                end[part] += square;
+        }
+        if (t >= 0 && t < static_cast<std::ptrdiff_t> (count))
+            lowEnergy += xLow * xLow;
+    }
+    const auto near = [] (double actual, double expected) { return std::abs (actual - expected) <= 1e-6 * std::abs (expected) + 1e-20; };
+    CAPTURE (hybrid.cutBeforeOrigin[0].sum, hybrid.cutBeforeOrigin[0].late, hybrid.endLoss[0].sum, hybrid.endLoss[0].late);
+    CHECK (near (hybrid.lowEnergy[0], lowEnergy));
+    CHECK (near (hybrid.cutBeforeOrigin[0].sum, cut[0] / lowEnergy));
+    CHECK (near (hybrid.cutBeforeOrigin[0].late, cut[1] / lowEnergy));
+    CHECK (near (hybrid.endLoss[0].sum, end[0] / lowEnergy));
+    CHECK (near (hybrid.endLoss[0].late, end[1] / lowEnergy));
+}
+
+TEST_CASE ("Hybrid IR: E3: with the energy weights an impulse in both late inputs gives a + b, whose response is 1 / s", "[fdtd][hybrid]")
+{
+    // 48 kHz, f_c = 80 Hz, 1 s; both impulses at 0.5 s, beyond the window
+    // (100 ms) and the end fade by more than H. Within 2e-4 plus the float
+    // rounding of the output.
+    const std::size_t count = 48000;
+    const std::size_t at = 24000;
+    std::vector<float> late (count, 0.0f);
+    late[at] = 1.0f;
+    spatial::HybridLowInput low;
+    low.leadSamples = 0;
+    low.channels[0].assign (count, 0.0);
+    low.channels[0][at] = 1.0;
+    const auto hybrid = spatial::combineHybridImpulseResponse (syntheticGeometric (count, std::vector<float> (count, 0.0f), late), low,
+                                                               lowCrossoverHz, spatial::HybridLateWeight::energy);
+    REQUIRE (hybrid.accepted());
+    const auto output = toDouble (hybrid.response.late[0], count);
+    const auto taps = spatial::crossoverWeightTaps (hostRate, lowCrossoverHz);
+    const auto energyHalf = hybrid.lateWeightHalfLengthSamples;
+    REQUIRE (energyHalf == 3 * (taps.size() / 2));
+    REQUIRE (at >= static_cast<std::size_t> (0.1 * hostRate) + energyHalf);
+    REQUIRE (at + energyHalf < count - static_cast<std::size_t> (spatial::irFadeOutSeconds * hostRate));
+
+    // The part about the impulse, centred on index 0.
+    const auto size = spatial::nextPowerOfTwo (8 * (2 * energyHalf + 1));
+    std::vector<std::complex<double>> spectrum (size);
+    double absoluteSum = 0.0;
+    for (std::size_t k = 0; k <= 2 * energyHalf; ++k)
+    {
+        const auto value = output[at - energyHalf + k];
+        absoluteSum += std::abs (value);
+        spectrum[(k + size - energyHalf) % size] = value;
+    }
+    const spatial::Fft fft (static_cast<unsigned> (std::countr_zero (size)));
+    fft.forward (spectrum);
+    const auto l = gridResponse (taps, size);
+    double largest = 0.0;
+    for (std::size_t k = 0; k <= size / 2; ++k)
+    {
+        const auto s = std::sqrt (l[k] * l[k] + (1.0 - l[k]) * (1.0 - l[k]));
+        largest = std::max (largest, std::abs (spectrum[k] - std::complex<double> (1.0 / s, 0.0)));
+    }
+    // Nothing else in the late part but FFT rounding (changed after the
+    // first run from exactly 0, validation 6.2).
+    double elsewhere = 0.0;
+    for (std::size_t n = 0; n < count; ++n)
+        if (n + energyHalf < at || n > at + energyHalf)
+            elsewhere = std::max (elsewhere, std::abs (output[n]));
+    CAPTURE (largest, absoluteSum, elsewhere);
+    CHECK (largest <= 2e-4 + absoluteSum * std::ldexp (1.0, -24));
+    CHECK (elsewhere <= 1e-12);
+}
+
+TEST_CASE ("Hybrid IR: without a late weight the combination is the amplitude one, to the bit", "[fdtd][hybrid]")
+{
+    const std::size_t count = 9600;
+    std::mt19937 generator (13);
+    const auto geometric = syntheticGeometric (count, toFloat (decayingNoise (generator, count, 0, 2000.0)),
+                                               toFloat (decayingNoise (generator, count, 500, 4000.0)));
+    spatial::HybridLowInput low;
+    low.leadSamples = 1000;
+    low.channels[0] = decayingNoise (generator, 1000 + count, 0, 4000.0);
+    const auto byDefault = spatial::combineHybridImpulseResponse (geometric, low, lowCrossoverHz);
+    const auto amplitude = spatial::combineHybridImpulseResponse (geometric, low, lowCrossoverHz, spatial::HybridLateWeight::amplitude);
+    REQUIRE (byDefault.accepted());
+    CHECK (byDefault.lateWeight == spatial::HybridLateWeight::amplitude);
+    CHECK (byDefault.response.early[0] == amplitude.response.early[0]);
+    CHECK (byDefault.response.late[0] == amplitude.response.late[0]);
+    CHECK (byDefault.cutBeforeOrigin[0].sum == amplitude.cutBeforeOrigin[0].sum);
+    CHECK (byDefault.endLoss[0].sum == amplitude.endLoss[0].sum);
+    CHECK (byDefault.lateWeightHalfLengthSamples == byDefault.weightHalfLengthSamples);
 }
 
 // ---------------------------------------------------------------------------
