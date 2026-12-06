@@ -1251,3 +1251,296 @@ TEST_CASE ("Hybrid IR combination time report", "[report][hybrid]")
                 }
             }
 }
+
+// ---------------------------------------------------------------------------
+// 9.12 DC, below 20 Hz and the tail (PR #21 review, 2026-12-07;
+// wave-acoustics-benchmark.md 9.12). The method was written down before the
+// run. For the nine listening rooms and a 5 x 4 x 3 m room with all six faces
+// of one material (each shipped material, and the flat resistance of 0.29
+// that test 7 uses), mono, three IRs as they are made (time-0 cut and end
+// fade included): the geometric IR alone (direct + early + late; the
+// product's output so far), the low-frequency IR (channel from t_wet = 0)
+// and the hybrid IR with the default weights (direct + early + late).
+// - DC: the sum of the samples (the gain at 0 Hz; 1 m direct sound = 1),
+//   relative to the average |H| over 30 Hz..f_c (as test 7).
+// - Below 20 Hz: the average |H|^2 over (0, 17.8 Hz] (below the 20 Hz band)
+//   relative to that over [30 Hz, f_c], in dB; also with the plug-in's Low
+//   Cut at its default (2nd order Butterworth high-pass at 20 Hz,
+//   dsp-design.md) applied to both.
+// - Band levels at 5, 10, 16, 20 Hz (1/3 octave, average |H|^2) relative to
+//   the same reference, in dB.
+// - Tail: 50 ms windows counted back from the start of the 20 ms end fade;
+//   the energy of the last one relative to the strongest one, in dB: as it
+//   is, after the Low Cut (time domain, causal), and with everything below
+//   17.8 Hz removed (zero phase).
+// - For the low-frequency IR: the sum of the whole processed series (before
+//   time 0 included), of its part before time 0, and the slowest pole of the
+//   uniform pressure, s = -(c/V) sum A g0 / (1 + (c/V) sum A sum 1/k)
+//   (acoustic-model.md 8.11, area-weighted over the faces).
+
+namespace
+{
+constexpr double lowCutHz = 20.0;
+constexpr double subLowUpperHz = 17.817974362806785; // 20 * 2^(-1/6)
+
+std::vector<double> fullIr (const spatial::ImpulseResponse& response, std::size_t channel)
+{
+    const auto count = sampleCount (response);
+    auto sum = partsSum (response, channel);
+    const auto direct = toDouble (response.direct[channel], count);
+    for (std::size_t n = 0; n < count; ++n)
+        sum[n] += direct[n];
+    return sum;
+}
+
+struct SpectrumView
+{
+    std::vector<double> power; // |X[k]|^2, k = 0 .. size/2
+    double binHz = 0.0;
+
+    double averageOver (double lowHz, double highHz, bool withLowCut) const
+    {
+        double sum = 0.0;
+        std::size_t count = 0;
+        for (std::size_t k = 1; k < power.size(); ++k)
+        {
+            const auto f = static_cast<double> (k) * binHz;
+            if (f < lowHz || f > highHz)
+                continue;
+            const auto f4 = std::pow (f, 4.0);
+            sum += power[k] * (withLowCut ? f4 / (f4 + std::pow (lowCutHz, 4.0)) : 1.0);
+            ++count;
+        }
+        return count > 0 ? sum / static_cast<double> (count) : 0.0;
+    }
+
+    double averageMagnitude (double lowHz, double highHz) const
+    {
+        double sum = 0.0;
+        std::size_t count = 0;
+        for (std::size_t k = 1; k < power.size(); ++k)
+        {
+            const auto f = static_cast<double> (k) * binHz;
+            if (f >= lowHz && f <= highHz)
+            {
+                sum += std::sqrt (power[k]);
+                ++count;
+            }
+        }
+        return count > 0 ? sum / static_cast<double> (count) : 0.0;
+    }
+};
+
+SpectrumView spectrumView (std::span<const double> signal)
+{
+    const auto size = spatial::nextPowerOfTwo (std::max<std::size_t> (signal.size(), static_cast<std::size_t> (16.0 * hostRate)));
+    const auto spectrum = spectrumOf (signal, size);
+    SpectrumView view;
+    view.binHz = hostRate / static_cast<double> (size);
+    view.power.resize (size / 2 + 1);
+    for (std::size_t k = 0; k <= size / 2; ++k)
+        view.power[k] = std::norm (spectrum[k]);
+    return view;
+}
+
+// The plug-in's Low Cut at 20 Hz: a 2nd order Butterworth high-pass, by the
+// bilinear transform with the cut-off prewarped (the magnitude JUCE's
+// StateVariableTPTFilter has).
+std::vector<double> applyLowCut (std::span<const double> signal)
+{
+    const auto k = std::tan (std::numbers::pi * lowCutHz / hostRate);
+    const auto q = std::numbers::sqrt2 / 2.0;
+    const auto norm = 1.0 / (1.0 + k / q + k * k);
+    const auto b0 = norm;
+    const auto b1 = -2.0 * norm;
+    const auto b2 = norm;
+    const auto a1 = 2.0 * (k * k - 1.0) * norm;
+    const auto a2 = (1.0 - k / q + k * k) * norm;
+    std::vector<double> out (signal.size());
+    double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+    for (std::size_t n = 0; n < signal.size(); ++n)
+    {
+        const auto y = b0 * signal[n] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1;
+        x1 = signal[n];
+        y2 = y1;
+        y1 = y;
+        out[n] = y;
+    }
+    return out;
+}
+
+std::vector<double> withoutSubLow (std::span<const double> signal)
+{
+    const auto size = spatial::nextPowerOfTwo (std::max<std::size_t> (2 * signal.size(), static_cast<std::size_t> (16.0 * hostRate)));
+    auto spectrum = spectrumOf (signal, size);
+    for (std::size_t k = 0; k <= size / 2; ++k)
+        if (static_cast<double> (k) * hostRate / static_cast<double> (size) <= subLowUpperHz)
+        {
+            spectrum[k] = 0.0;
+            if (k > 0)
+                spectrum[size - k] = 0.0;
+        }
+    const spatial::Fft fft (static_cast<unsigned> (std::countr_zero (size)));
+    fft.inverse (spectrum);
+    std::vector<double> out (signal.size());
+    for (std::size_t n = 0; n < signal.size(); ++n)
+        out[n] = spectrum[n].real();
+    return out;
+}
+
+// The last 50 ms window before the 20 ms end fade against the strongest
+// window, windows counted back from the fade, in dB.
+double tailDb (std::span<const double> signal, std::size_t count)
+{
+    const auto window = static_cast<std::size_t> (spatial::WaveImpulseResponseSettings::tailWindowSeconds * hostRate);
+    const auto fade = static_cast<std::size_t> (0.02 * hostRate);
+    if (count < fade + window)
+        return 0.0;
+    const auto end = count - fade;
+    double last = 0.0;
+    double strongest = 0.0;
+    for (std::size_t stop = end; stop >= window; stop -= window)
+    {
+        const auto energy = energyBetween (signal, stop - window, stop);
+        if (stop == end)
+            last = energy;
+        strongest = std::max (strongest, energy);
+    }
+    return toDb (last / strongest);
+}
+
+double sumOf (std::span<const double> signal)
+{
+    double sum = 0.0;
+    for (const auto value : signal)
+        sum += value;
+    return sum;
+}
+
+double ratioDb (double ratio)
+{
+    return ratio > 0.0 ? 20.0 * std::log10 (ratio) : -999.0;
+}
+
+struct LowEndRow
+{
+    double dcRatio = 0.0;        // |sum| / average |H| over 30 Hz..f_c
+    double subLowDb = 0.0;       // average |H|^2 below 17.8 Hz against 30 Hz..f_c
+    double subLowCutDb = 0.0;    // the same after the Low Cut
+    std::array<double, 4> bandDb {}; // 5, 10, 16, 20 Hz
+    double tailDb = 0.0;
+    double tailLowCutDb = 0.0;
+    double tailNoSubLowDb = 0.0;
+};
+
+LowEndRow lowEndRow (std::span<const double> signal, std::size_t count, double crossoverHz)
+{
+    LowEndRow row;
+    const auto view = spectrumView (signal);
+    const auto reference = view.averageOver (30.0, crossoverHz, false);
+    row.dcRatio = std::abs (sumOf (signal)) / view.averageMagnitude (30.0, crossoverHz);
+    row.subLowDb = toDb (view.averageOver (0.0, subLowUpperHz, false) / reference);
+    row.subLowCutDb = toDb (view.averageOver (0.0, subLowUpperHz, true) / view.averageOver (30.0, crossoverHz, true));
+    const std::array<double, 4> centres { 5.0, 10.0, 16.0, 20.0 };
+    for (std::size_t b = 0; b < centres.size(); ++b)
+        row.bandDb[b] = toDb (view.averageOver (centres[b] * std::pow (2.0, -1.0 / 6.0), centres[b] * std::pow (2.0, 1.0 / 6.0), false) / reference);
+    row.tailDb = tailDb (signal, count);
+    row.tailLowCutDb = tailDb (applyLowCut (signal), count);
+    row.tailNoSubLowDb = tailDb (withoutSubLow (signal), count);
+    return row;
+}
+
+void printLowEndRow (const char* label, const LowEndRow& row)
+{
+    std::cout << "    " << std::setw (9) << std::left << label << std::right << " DC " << std::setprecision (3) << std::setw (7) << row.dcRatio << " ("
+              << std::setprecision (1) << std::setw (6) << ratioDb (row.dcRatio) << " dB); <17.8 Hz " << std::setw (6) << row.subLowDb
+              << " dB, with Low Cut " << std::setw (6) << row.subLowCutDb << " dB; 5/10/16/20 Hz";
+    for (const auto level : row.bandDb)
+        std::cout << " " << std::setw (6) << level;
+    std::cout << " dB; tail " << std::setw (6) << row.tailDb << " / Low Cut " << std::setw (6) << row.tailLowCutDb << " / no <17.8 Hz "
+              << std::setw (6) << row.tailNoSubLowDb << " dB\n";
+}
+
+// The slowest pole of the uniform pressure (acoustic-model.md 8.11), with
+// the walls the low-frequency IR used, area-weighted: 1/s.
+double uniformPressurePole (const spatial::SimulationScene& scene, const spatial::WaveImpulseResponse& wave)
+{
+    const auto& dims = scene.room.dimensions();
+    const auto volume = dims.widthM * dims.depthM * dims.heightM;
+    const auto c = scene.medium.speedOfSound();
+    double conductance = 0.0;
+    double compliance = 0.0;
+    for (const auto face : spatial::allFaces)
+    {
+        const auto area = scene.room.faceArea (face);
+        const auto& admittance = wave.walls[spatial::faceIndex (face)].fit.admittance;
+        conductance += area * admittance.conductance;
+        for (const auto& branch : admittance.branches)
+            if (branch.stiffnessPerSecond > 0.0)
+                compliance += area / branch.stiffnessPerSecond;
+    }
+    return -(c / volume) * conductance / (1.0 + (c / volume) * compliance);
+}
+} // namespace
+
+TEST_CASE ("Hybrid IR DC, sub-low and tail report", "[report][hybrid]")
+{
+    auto rooms = listeningRooms (false);
+    const std::string box = "--room 5.0,4.0,3.0 --source 1.2,1.1,1.3 --listener 3.6,2.7,1.5 --length 2.0 --material ";
+    for (const auto* material : { "concrete", "brick", "marble", "wood", "plasterboard", "glass", "carpet", "curtain", "absorber_panel" })
+        rooms.push_back (parseRoom (std::string ("box-") + material, split (box + material)));
+    {
+        auto flat = parseRoom ("box-flat-0.29", split (box + "plasterboard"));
+        spatial::AcousticMaterial resistive = flat.scene.room.material (spatial::Face::left);
+        resistive.id = "resistive_0_29";
+        resistive.absorption.fill (resistive.absorption[0]);
+        for (const auto face : spatial::allFaces)
+            flat.scene.room.setMaterial (face, resistive);
+        rooms.push_back (std::move (flat));
+    }
+
+    std::cout << std::fixed << "DC, below 20 Hz and tail (speakers, Normal quality, seed 1, 48 kHz, Auto m = 2, f_max = 2 f_c, energy weights); mono.\n"
+              << "DC: |sum| / average |H| over 30 Hz..f_c. Levels: average |H|^2 against 30 Hz..f_c. Tail: last 50 ms window before the fade "
+                 "against the strongest\n";
+    for (const auto& room : rooms)
+    {
+        const auto geometric = simulateGeometric (room.scene, spatial::cli::makeRayTracingSettings (room.options, room.scene));
+        const auto r = computeRoom (room, geometric, 2.0, 2.0);
+        const auto count = sampleCount (geometric);
+        const auto mono = spatial::channelIndex (spatial::IrChannel::mono);
+        double smallestConductance = 1.0e9;
+        for (const auto& wall : r.wave.walls)
+            smallestConductance = std::min (smallestConductance, wall.fit.admittance.conductance);
+        std::cout << "  " << room.name << ": IR " << std::setprecision (1) << room.options.lengthSeconds << " s, T60 " << std::setprecision (2)
+                  << r.estimate.reverberationTimeSeconds << " s, f_c " << std::setprecision (1) << r.crossoverHz << " Hz, f_max " << r.waveMaximumHz
+                  << " Hz; smallest g0 " << std::scientific << std::setprecision (2) << smallestConductance << std::fixed << ", slowest pole "
+                  << std::setprecision (3) << uniformPressurePole (room.scene, r.wave) << " /s; low-frequency IR tail " << std::setprecision (1)
+                  << r.wave.tailDecayDb << " dB" << (r.wave.lengthTooShort ? " (too short)" : "") << "\n";
+
+        const auto geometricMono = fullIr (geometric, mono);
+        const auto waveMono = toDouble (r.wave.channels[mono], count);
+        const auto hybridMono = fullIr (r.energyHybrid.response, mono);
+        printLowEndRow ("geometric", lowEndRow (geometricMono, count, r.crossoverHz));
+        printLowEndRow ("low IR", lowEndRow (waveMono, count, r.crossoverHz));
+        printLowEndRow ("hybrid E", lowEndRow (hybridMono, count, r.crossoverHz));
+
+        // Where the low-frequency IR's sum comes from: the whole processed
+        // series, the part before time 0 and the IR from time 0 before the
+        // fade, relative to the same average |H| (of the IR from time 0).
+        const auto pre = spatial::wavePreOriginSamples (r.wave);
+        const auto whole = sumOf (r.wave.internalSignals[mono]);
+        const auto before = sumOf (spatial::waveSamplesAtHostRate (r.wave, spatial::IrChannel::mono, -static_cast<std::ptrdiff_t> (pre), pre));
+        const auto fromZero = sumOf (spatial::waveSamplesAtHostRate (r.wave, spatial::IrChannel::mono, 0, count));
+        const auto average = spectrumView (waveMono).averageMagnitude (30.0, r.crossoverHz);
+        const auto hybridEarly = toDouble (r.energyHybrid.response.early[mono], count);
+        const auto hybridLate = toDouble (r.energyHybrid.response.late[mono], count);
+        const auto geometricEarly = toDouble (geometric.early[mono], count);
+        const auto geometricLate = toDouble (geometric.late[mono], count);
+        const auto direct = toDouble (geometric.direct[mono], count);
+        std::cout << "    low IR sums / average |H|: whole series " << std::showpos << std::setprecision (3) << whole / average << ", before 0 "
+                  << before / average << ", from 0 (not faded) " << fromZero / average << ", the IR (faded) " << sumOf (waveMono) / average
+                  << "; sums (1 m direct = 1): direct " << sumOf (direct) << ", geometric early " << sumOf (geometricEarly) << " late "
+                  << sumOf (geometricLate) << ", hybrid early " << sumOf (hybridEarly) << " late " << sumOf (hybridLate) << std::noshowpos << "\n";
+    }
+}
