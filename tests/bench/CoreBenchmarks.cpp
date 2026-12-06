@@ -4,6 +4,7 @@
 
 #include <spatial/AcousticAnalyzer.h>
 #include <spatial/AcousticExcitation.h>
+#include <spatial/AcousticImpedanceModel.h>
 #include <spatial/AcousticMaterial.h>
 #include <spatial/AcousticReceiver.h>
 #include <spatial/BandSplit.h>
@@ -694,6 +695,8 @@ TEST_CASE ("IR generation time report", "[report][ir]")
     const auto preset = spatial::qualityPreset (spatial::SimulationQuality::normal);
     const auto median = [] (std::vector<double> values) {
         std::sort (values.begin(), values.end());
+        if (values.empty())
+            return 0.0;
         return values[values.size() / 2];
     };
 
@@ -1505,5 +1508,626 @@ TEST_CASE ("FDTD interpolation spread report", "[report][fdtd]")
                 sourceNearWall.push_back (std::move (m.front()));
             }
         report ("source 0.1 m from a wall", sourceNearWall, wallGrid->sampleRateHz());
+    }
+}
+
+// Low-frequency wave simulation, LF-Step 2: absorbing walls
+// (docs/wave-acoustics-benchmark.md 7.1, docs/acoustic-boundary-conditions.md
+// 7.3, docs/wave-acoustics-validation.md 4.1).
+
+namespace
+{
+constexpr double wallSoundSpeed = 343.0; // as the tests of validation 4.1
+
+spatial::BoundaryAdmittance flatWall (double alpha)
+{
+    spatial::BoundaryAdmittance admittance;
+    admittance.conductance = 1.0 / spatial::realImpedanceForDiffuseAbsorption (alpha);
+    return admittance;
+}
+
+spatial::FdtdWalls fittedWalls (const std::array<std::string_view, spatial::faceCount>& ids, double maximumFrequencyHz, double dt)
+{
+    spatial::FdtdWalls walls {};
+    for (std::size_t face = 0; face < spatial::faceCount; ++face)
+    {
+        const auto* material = spatial::findPresetMaterial (ids[face]);
+        REQUIRE (material != nullptr);
+        const auto fit = spatial::fitBoundaryAdmittance (material->absorption, maximumFrequencyHz, dt);
+        REQUIRE (fit.has_value());
+        walls[face] = fit->admittance;
+    }
+    return walls;
+}
+
+// The 60 dB decay time from the least-squares line through the energy
+// between -5 and -35 dB (as the tests).
+double energyDecaySeconds (std::span<const double> energies, double dt)
+{
+    double st = 0.0, sl = 0.0, stt = 0.0, stl = 0.0, count = 0.0;
+    for (std::size_t n = 0; n < energies.size(); ++n)
+    {
+        const auto level = 10.0 * std::log10 (energies[n] / energies.front());
+        if (level > -5.0 || level < -35.0)
+            continue;
+        const auto t = static_cast<double> (n) * dt;
+        st += t;
+        sl += level;
+        stt += t * t;
+        stl += t * level;
+        count += 1.0;
+    }
+    REQUIRE (count >= 10.0);
+    return -60.0 / ((count * stl - st * sl) / (count * stt - st * st));
+}
+
+// The energy decay time of a room with the given walls, after a pulse at
+// source (the excitation of the tests, cutoff 1.2 f_max).
+double roomEnergyDecaySeconds (const spatial::FdtdGrid& grid, const spatial::FdtdWalls& walls, const spatial::Vec3& source, double maximumFrequencyHz)
+{
+    spatial::FdtdSolver solver (grid, walls);
+    const spatial::AcousticExcitation excitation (grid, source, spatial::differencedLowPassPulse (grid.sampleRateHz(), 1.2 * maximumFrequencyHz));
+    for (std::size_t n = 0; n < excitation.signal().size(); ++n)
+        solver.advance (excitation.weights(), excitation.gain() * excitation.value (n));
+    std::vector<double> energies { solver.energy() };
+    const auto limit = static_cast<std::size_t> (5.0 / grid.timeStepSeconds());
+    while (10.0 * std::log10 (energies.back() / energies.front()) > -36.0)
+    {
+        REQUIRE (energies.size() < limit);
+        solver.advance();
+        energies.push_back (solver.energy());
+    }
+    return energyDecaySeconds (energies, grid.timeStepSeconds());
+}
+
+// R_d of acoustic-model.md 8.9 for a real admittance g (the tests' formula).
+std::complex<double> discreteWallReflection (double kxh, double lambda, double wdt, double g)
+{
+    const auto s = lambda * std::sin (0.5 * kxh);
+    const auto q = 0.5 * g * std::sin (wdt);
+    const auto half = std::complex<double> { 0.0, 0.5 * kxh };
+    return (s - q * std::exp (half)) / (s + q * std::exp (-half));
+}
+} // namespace
+
+// The update speed with absorbing walls, against rigid walls (wave-
+// acoustics-benchmark.md 7.1). As "FDTD update speed report": about 2e8
+// cell updates per run, median of 5 runs, FdtdSolver::advance with the source.
+TEST_CASE ("FDTD absorbing wall update speed report", "[report][fdtd]")
+{
+    std::cout << std::fixed << "FDTD update speed with absorbing walls, 1 thread, double, 10 points per wavelength, c = " << fdtdSoundSpeed << " m/s\n";
+    for (const auto& entry : fdtdBenchGrids)
+    {
+        const auto grid = makeBenchGrid (entry);
+        const auto dt = grid.timeStepSeconds();
+        struct WallSet
+        {
+            const char* name;
+            spatial::FdtdWalls walls;
+        };
+        spatial::FdtdWalls resistive {};
+        resistive.fill (flatWall (0.29));
+        const std::array<WallSet, 4> sets { {
+            { "rigid", {} },
+            { "resistive (alpha 0.29) on 6 faces", resistive },
+            { "plasterboard on 6 faces", fittedWalls ({ "plasterboard", "plasterboard", "plasterboard", "plasterboard", "plasterboard", "plasterboard" },
+                                                     entry.maximumFrequencyHz, dt) },
+            { "6 materials", fittedWalls ({ "concrete", "wood", "plasterboard", "carpet", "curtain", "absorber_panel" }, entry.maximumFrequencyHz, dt) },
+        } };
+        const auto steps = std::max<std::size_t> (20, static_cast<std::size_t> (2e8 / static_cast<double> (grid.cellCount())));
+        const auto updates = static_cast<double> (steps) * static_cast<double> (grid.cellCount());
+        const spatial::AcousticExcitation source (grid, { 0.31 * entry.room.widthM, 0.37 * entry.room.depthM, 0.41 * entry.room.heightM },
+                                                  spatial::differencedLowPassPulse (grid.sampleRateHz(), 1.2 * entry.maximumFrequencyHz));
+        const auto nx = grid.cellCount (0), ny = grid.cellCount (1), nz = grid.cellCount (2);
+        const auto interior = (nx > 2 ? nx - 2 : 0) * (ny > 2 ? ny - 2 : 0) * (nz > 2 ? nz - 2 : 0);
+        std::cout << "  " << entry.name << ": " << gridText (grid) << " = " << grid.cellCount() << " cells, " << std::setprecision (1)
+                  << 100.0 * static_cast<double> (grid.cellCount() - interior) / static_cast<double> (grid.cellCount()) << " % on a wall, " << steps
+                  << " steps\n";
+        double rigidRate = 0.0;
+        for (const auto& set : sets)
+        {
+            std::array<double, 5> rates {};
+            std::size_t stateDoubles = 0;
+            for (auto& runRate : rates)
+            {
+                spatial::FdtdSolver solver (grid, set.walls);
+                stateDoubles = solver.wallStateSize();
+                const auto start = std::chrono::steady_clock::now();
+                for (std::size_t n = 0; n < steps; ++n)
+                    solver.advance (source.weights(), source.gain() * source.value (n));
+                runRate = updates / std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+                REQUIRE (std::isfinite (solver.current()[0]));
+            }
+            std::sort (rates.begin(), rates.end());
+            const auto rate = rates[2]; // the median
+            if (rigidRate == 0.0)
+                rigidRate = rate;
+            std::cout << "    " << set.name << ": " << std::setprecision (2) << rate / 1e9 << " x 1e9 updates/s (" << std::setprecision (3) << 1e9 / rate
+                      << " ns each, " << rate / rigidRate << " of rigid), wall state " << stateDoubles << " doubles (" << std::setprecision (2)
+                      << static_cast<double> (stateDoubles * sizeof (double)) / 1048576.0 << " MiB)\n";
+        }
+    }
+}
+
+// The fit of the 9 shipped materials (acoustic-boundary-conditions.md 6.1,
+// validation 4.1, item 7): branches, errors, fitted absorption per band and
+// the time of one fit (median of 3) for the time step of 5 x 4 x 3 m with 8
+// points per wavelength.
+TEST_CASE ("Wall impedance fit report", "[report][fdtd]")
+{
+    std::cout << std::fixed << "Wall impedance fit (diffuse incidence, 1/3-octave points, tolerance " << std::setprecision (0)
+              << 100.0 * spatial::BoundaryFit::tolerance << " %), dt of 5 x 4 x 3 m with 8 points, c = " << wallSoundSpeed << " m/s\n";
+    for (const auto maximum : { 200.0, 400.0, 800.0 })
+    {
+        const auto grid = spatial::FdtdGrid::create ({ 5.0, 4.0, 3.0 }, wallSoundSpeed, { maximum, 8.0 });
+        REQUIRE (grid.has_value());
+        std::cout << "  f_max " << std::setprecision (0) << maximum << " Hz, fs " << grid->sampleRateHz() << " Hz:\n";
+        double longest = 0.0;
+        for (const auto& material : spatial::presetMaterials())
+        {
+            std::array<double, 3> times {};
+            std::optional<spatial::BoundaryFit> fit;
+            for (auto& time : times)
+            {
+                const auto start = std::chrono::steady_clock::now();
+                fit = spatial::fitBoundaryAdmittance (material.absorption, maximum, grid->timeStepSeconds());
+                time = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+            }
+            REQUIRE (fit.has_value());
+            std::sort (times.begin(), times.end());
+            longest = std::max (longest, times[1]);
+            std::cout << "    " << material.id << ": " << fit->admittance.branches.size() << " branches, band error " << std::setprecision (2)
+                      << 100.0 * fit->maxBandError << " %, point error " << 100.0 * fit->maxPointError << " %" << (fit->withinTolerance ? "" : " (OVER)")
+                      << ", " << std::setprecision (1) << 1e3 * times[1] << " ms; target/fitted";
+            for (const auto& band : fit->bands)
+                std::cout << "  " << std::setprecision (0) << band.centreHz << " Hz " << std::setprecision (3) << band.targetAbsorption << "/"
+                          << band.fittedAbsorption << (band.clamped ? " (clamped)" : "");
+            std::cout << "\n";
+        }
+        std::cout << "    longest fit: " << std::setprecision (1) << 1e3 * longest << " ms\n";
+    }
+}
+
+// The reflection of a resistive wall against the continuous one, by grid
+// density, from the discrete formula (acoustic-model.md 8.9; validation 4.1,
+// item 2 checks the formula against the solver). Cubic cells, lambda =
+// 0.95 / sqrt(3), the wave in the plane of x and y.
+TEST_CASE ("FDTD wall reflection error by grid density report", "[report][fdtd]")
+{
+    const auto lambda = 0.95 / std::numbers::sqrt3;
+    std::cout << std::fixed << "Resistive wall: |R_d| - |R_c| and |R_d - R_c| by points per wavelength (cubic cells, lambda 0.95/sqrt 3)\n";
+    for (const auto xi : { 1.6, 2.0, 5.0, 20.0 })
+        for (const auto angle : { 0.0, 30.0, 60.0 })
+        {
+            const auto theta = angle * std::numbers::pi / 180.0;
+            const auto continuous = (xi * std::cos (theta) - 1.0) / (xi * std::cos (theta) + 1.0);
+            std::cout << "  xi " << std::setprecision (1) << xi << ", " << std::setprecision (0) << angle << " deg, R_c " << std::setprecision (4) << continuous
+                      << ":";
+            for (const auto points : { 6.0, 8.0, 10.0, 16.0, 40.0 })
+            {
+                const auto kh = 2.0 * std::numbers::pi / points;
+                const auto kxh = kh * std::cos (theta);
+                const auto kyh = kh * std::sin (theta);
+                const auto wdt = 2.0 * std::asin (lambda * std::sqrt (std::pow (std::sin (0.5 * kxh), 2) + std::pow (std::sin (0.5 * kyh), 2)));
+                const auto discrete = discreteWallReflection (kxh, lambda, wdt, 1.0 / xi);
+                std::cout << "  " << std::setprecision (0) << points << " pts " << std::showpos << std::setprecision (4) << std::abs (discrete) - std::abs (continuous)
+                          << std::noshowpos << " / " << std::abs (discrete - continuous);
+            }
+            std::cout << "\n";
+        }
+}
+
+// The energy decay of 5 x 4 x 3 m with six equal resistive walls
+// (acoustic-boundary-conditions.md 7.3): the condition of the LF-Step 0 probe
+// (400 Hz, 10 points), the condition of validation 4.1, item 4 (200 Hz, 8
+// points) and the same at 10 and 16 points.
+TEST_CASE ("FDTD room decay with absorbing walls report", "[report][fdtd]")
+{
+    constexpr double volume = 60.0;
+    constexpr double surface = 94.0;
+    const spatial::Vec3 source { 1.1, 0.9, 1.3 };
+    struct Condition
+    {
+        double maximumFrequencyHz;
+        double points;
+    };
+    std::cout << std::fixed << "Energy decay time (-5 to -35 dB) of 5 x 4 x 3 m, six equal resistive walls, c = " << wallSoundSpeed << " m/s, source (1.1, 0.9, 1.3) m\n";
+    for (const auto& condition : { Condition { 400.0, 10.0 }, Condition { 200.0, 8.0 }, Condition { 200.0, 10.0 }, Condition { 200.0, 16.0 } })
+    {
+        const auto grid = spatial::FdtdGrid::create ({ 5.0, 4.0, 3.0 }, wallSoundSpeed, { condition.maximumFrequencyHz, condition.points });
+        REQUIRE (grid.has_value());
+        std::cout << "  f_max " << std::setprecision (0) << condition.maximumFrequencyHz << " Hz, " << condition.points << " points (" << gridText (*grid)
+                  << "):\n";
+        for (const auto alpha : { 0.10, 0.29, 0.55 })
+        {
+            spatial::FdtdWalls walls {};
+            walls.fill (flatWall (alpha));
+            const auto t = roomEnergyDecaySeconds (*grid, walls, source, condition.maximumFrequencyHz);
+            const auto sabine = 24.0 * std::log (10.0) * volume / (wallSoundSpeed * surface * alpha);
+            const auto eyring = 24.0 * std::log (10.0) * volume / (wallSoundSpeed * surface * -std::log (1.0 - alpha));
+            std::cout << "    alpha " << std::setprecision (2) << alpha << " (xi " << std::setprecision (2) << spatial::realImpedanceForDiffuseAbsorption (alpha)
+                      << "): " << std::setprecision (3) << t << " s, Sabine " << sabine << " s (ratio " << t / sabine << "), Eyring " << eyring << " s (ratio "
+                      << t / eyring << ")\n";
+        }
+    }
+}
+
+// Low-frequency wave simulation, PR #17 review: sources and receivers within
+// half a cell of an absorbing wall (docs/wave-acoustics-validation.md 4.2).
+// A(f) = H_8(f) / H_32(f): the same scene on the default grid (8 points) and
+// on a 4 times finer one, H the windowed received spectrum over the
+// excitation spectrum. Each run records the cells around the points and
+// combines them with two sets of weights: the product's (FdtdGrid::
+// pointWeights, mirrored at every wall) and, for comparison, a linear
+// extrapolation from the two cells inside at the absorbing walls (the
+// fallback of design risk 8, tried after the review and not used by the
+// product). Everything is linear, so the combination equals a receiver with
+// those weights.
+
+namespace
+{
+struct NearWallScene
+{
+    const char* name;
+    std::vector<spatial::Face> absorbing; // among left (x = 0), front (y = 0), floor (z = 0)
+};
+
+struct NearWallWall
+{
+    std::string name;
+    std::function<spatial::BoundaryAdmittance (double maximumFrequencyHz, double dt)> make;
+};
+
+spatial::Vec3 mirroredAt (spatial::Vec3 point, spatial::Face face)
+{
+    if (face == spatial::Face::left)
+        point.x = -point.x;
+    else if (face == spatial::Face::front)
+        point.y = -point.y;
+    else
+        point.z = -point.z;
+    return point;
+}
+
+std::size_t nearWallAxis (spatial::Face face)
+{
+    return face == spatial::Face::left ? 0 : (face == spatial::Face::front ? 1 : 2);
+}
+
+using NearWallWeights = std::vector<spatial::FdtdCellWeight>;
+
+// The extrapolated weights: as FdtdGrid::pointWeights, but within half a cell
+// of a face marked in extrapolated, the straight line through the two cells
+// inside (one weight negative).
+NearWallWeights extrapolatedWeights (const spatial::FdtdGrid& grid, const spatial::Vec3& point, const std::array<bool, spatial::faceCount>& extrapolated)
+{
+    const auto room = grid.dimensions();
+    const std::array<double, 3> lengths { room.widthM, room.depthM, room.heightM };
+    const std::array<double, 3> coordinates { point.x, point.y, point.z };
+    std::array<std::array<std::size_t, 2>, 3> indices {};
+    std::array<double, 3> upper {};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        const auto count = grid.cellCount (axis);
+        const auto last = static_cast<double> (count) - 1.0;
+        const auto u = std::clamp (coordinates[axis], 0.0, lengths[axis]) / grid.spacingM (axis) - 0.5;
+        if (count >= 2 && extrapolated[2 * axis] && u < 0.0)
+        {
+            indices[axis] = { 0, 1 };
+            upper[axis] = u;
+        }
+        else if (count >= 2 && extrapolated[2 * axis + 1] && u > last)
+        {
+            indices[axis] = { count - 2, count - 1 };
+            upper[axis] = u - (last - 1.0);
+        }
+        else
+        {
+            const auto lower = std::floor (u);
+            const auto inside = [count] (double index)
+            { return index < 0.0 ? std::size_t { 0 } : std::min (static_cast<std::size_t> (index), count - 1); };
+            indices[axis] = { inside (lower), inside (lower + 1.0) };
+            upper[axis] = u - lower;
+        }
+    }
+    NearWallWeights weights;
+    for (std::size_t corner = 0; corner < 8; ++corner)
+    {
+        double weight = 1.0;
+        std::array<std::size_t, 3> ijk {};
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            const bool high = ((corner >> axis) & 1u) != 0;
+            ijk[axis] = indices[axis][high ? 1 : 0];
+            weight *= high ? upper[axis] : 1.0 - upper[axis];
+        }
+        weights.push_back ({ grid.cellIndex (ijk[0], ijk[1], ijk[2]), weight });
+    }
+    return weights;
+}
+
+// H per weighting (0: the product's, 1: extrapolated), receiver and
+// frequency. The window ends before the first reflection from a wall that is
+// not absorbing; it must hold the pulse and 10 samples after the last arrival
+// over the absorbing walls.
+std::array<std::vector<std::vector<std::complex<double>>>, 2> nearWallResponses (const spatial::FdtdGrid& grid, const spatial::FdtdWalls& walls,
+                                                                                const spatial::Vec3& source, const std::vector<spatial::Vec3>& receivers,
+                                                                                const std::vector<spatial::Face>& absorbing, double maximumFrequencyHz,
+                                                                                const std::vector<double>& frequencies)
+{
+    const auto fs = grid.sampleRateHz();
+    const auto c = grid.speedOfSound();
+    const auto pulse = spatial::lowPassPulse (fs, 1.2 * maximumFrequencyHz);
+    REQUIRE_FALSE (pulse.empty());
+    std::array<bool, spatial::faceCount> extrapolated {};
+    for (std::size_t face = 0; face < spatial::faceCount; ++face)
+        extrapolated[face] = ! walls[face].rigid();
+
+    std::array<std::vector<NearWallWeights>, 2> weightings;
+    std::vector<std::size_t> windows;
+    std::size_t longest = 0;
+    for (const auto& receiver : receivers)
+    {
+        const auto product = grid.pointWeights (receiver);
+        weightings[0].emplace_back (product.begin(), product.end());
+        weightings[1].push_back (extrapolatedWeights (grid, receiver, extrapolated));
+        const auto unwanted = firstUnwantedImageDistance (grid.dimensions(), source, receiver, absorbing);
+        const auto window = static_cast<std::size_t> (std::floor (unwanted / c * fs)) - 1;
+        double last = 0.0;
+        for (unsigned mask = 0; mask < (1u << absorbing.size()); ++mask)
+        {
+            auto image = source;
+            for (std::size_t a = 0; a < absorbing.size(); ++a)
+                if ((mask & (1u << a)) != 0)
+                    image = mirroredAt (image, absorbing[a]);
+            last = std::max (last, spatial::distance (image, receiver));
+        }
+        REQUIRE (static_cast<std::size_t> (std::ceil (last / c * fs)) + pulse.size() + 10 <= window);
+        windows.push_back (window);
+        longest = std::max (longest, window);
+    }
+
+    // One receiver at the centre of every cell the weights use.
+    std::vector<std::size_t> used;
+    for (const auto& weighting : weightings)
+        for (const auto& weights : weighting)
+            for (const auto& cellWeight : weights)
+                used.push_back (cellWeight.cell);
+    std::sort (used.begin(), used.end());
+    used.erase (std::unique (used.begin(), used.end()), used.end());
+    const auto slotOf = [&used] (std::size_t cell)
+    { return static_cast<std::size_t> (std::lower_bound (used.begin(), used.end(), cell) - used.begin()); };
+    std::vector<spatial::AcousticReceiver> cells;
+    const auto nx = grid.cellCount (0);
+    const auto ny = grid.cellCount (1);
+    for (const auto cell : used)
+        cells.emplace_back (grid, grid.cellCentreM (cell % nx, (cell / nx) % ny, cell / (nx * ny)));
+    const spatial::AcousticExcitation excitation (grid, source, pulse);
+    const auto run = spatial::runFdtd (grid, walls, excitation, cells, longest);
+    REQUIRE (run.completed);
+
+    std::array<std::vector<std::vector<std::complex<double>>>, 2> responses;
+    for (std::size_t w = 0; w < 2; ++w)
+        for (std::size_t r = 0; r < receivers.size(); ++r)
+        {
+            std::vector<double> signal (longest, 0.0);
+            for (const auto& [cell, weight] : weightings[w][r])
+            {
+                const auto& recorded = run.receiverSignals[slotOf (cell)];
+                for (std::size_t n = 0; n < longest; ++n)
+                    signal[n] += weight * recorded[n];
+            }
+            std::vector<std::complex<double>> perFrequency;
+            for (const auto f : frequencies)
+                perFrequency.push_back (fdtdDtft (signal, fs, f, windows[r]) / fdtdDtft (pulse, fs, f, pulse.size()));
+            responses[w].push_back (std::move (perFrequency));
+        }
+    return responses;
+}
+
+double nearWallDelay (std::complex<double> a, double frequencyHz)
+{
+    return -std::arg (a) / (2.0 * std::numbers::pi * frequencyHz);
+}
+
+struct NearWallSpread
+{
+    double lowDb = 1e9, highDb = -1e9, lowDelay = 1e9, highDelay = -1e9;
+
+    void add (std::complex<double> a, double frequencyHz)
+    {
+        const auto db = toDb (a);
+        const auto delay = nearWallDelay (a, frequencyHz);
+        lowDb = std::min (lowDb, db);
+        highDb = std::max (highDb, db);
+        lowDelay = std::min (lowDelay, delay);
+        highDelay = std::max (highDelay, delay);
+    }
+};
+} // namespace
+
+TEST_CASE ("FDTD interpolation near absorbing walls report", "[report][fdtd]")
+{
+    constexpr double coarsePoints = 8.0;
+    constexpr double referencePoints = 32.0;
+    constexpr double nearestM = 0.1; // the product's distance from the walls
+    const std::vector<NearWallScene> scenes { { "1 wall, source ahead", { spatial::Face::left } },
+                                              { "1 wall, source oblique", { spatial::Face::left } },
+                                              { "edge (2 walls)", { spatial::Face::left, spatial::Face::front } },
+                                              { "corner (3 walls)", { spatial::Face::left, spatial::Face::front, spatial::Face::floor } } };
+    std::vector<NearWallWall> walls { { "rigid", [] (double, double) { return spatial::BoundaryAdmittance {}; } },
+                                      { "resistive alpha 0.5", [] (double, double) { return flatWall (0.5); } },
+                                      { "resistive alpha 0.951", [] (double, double) { return flatWall (0.951); } } };
+    for (const auto& material : spatial::presetMaterials())
+    {
+        const auto absorption = material.absorption;
+        walls.push_back ({ std::string (material.id),
+                           [absorption] (double maximumFrequencyHz, double dt)
+                           {
+                               const auto fit = spatial::fitBoundaryAdmittance (absorption, maximumFrequencyHz, dt);
+                               REQUIRE (fit.has_value());
+                               return fit->admittance;
+                           } });
+    }
+
+    std::cout << std::fixed << "Interpolation near absorbing walls: A = H_8 / H_32 at 27 positions 0.1 m, 0.1 m + h/4, 0.1 m + h/2 from each absorbing wall"
+              << " (thirds of a cell along the other axes). 'mirrored': the product's weights; 'extrapolated': the line through the two cells inside at"
+              << " the absorbing walls (tried, not used). 'range': max - min over the 27 of |A| in dB and of the delay -arg(A) / (2 pi f) in dt of the"
+              << " 8-point grid (limit decided before running: 0.25 dB and 0.1 dt at f_max/4 and f_max/2); 'mean': the mean of the 27; 'step at 0.1 m': the"
+              << " largest change of A from 0.1 m to 0.1 m + h/4 along the first absorbing wall's normal (same lateral position); 'closer': the range with"
+              << " 0, 0.025, 0.05 m added. c = " << wallSoundSpeed << " m/s\n";
+    for (const auto maximum : { 160.0, 200.0 })
+    {
+        const std::vector<double> frequencies { 0.25 * maximum, 0.5 * maximum, maximum };
+        const auto sampleGrid = spatial::FdtdGrid::create ({ 4.0, 4.0, 4.0 }, wallSoundSpeed, { maximum, coarsePoints });
+        REQUIRE (sampleGrid.has_value());
+        const auto pulse = spatial::lowPassPulse (sampleGrid->sampleRateHz(), 1.2 * maximum);
+        const auto margin = static_cast<double> (pulse.size() + 11) * sampleGrid->timeStepSeconds() * wallSoundSpeed;
+        std::cout << "  f_max " << std::setprecision (0) << maximum << " Hz:\n";
+
+        for (std::size_t s = 0; s < scenes.size(); ++s)
+        {
+            const auto& scene = scenes[s];
+            const auto far = 0.5 * margin + 2.5;
+            spatial::RoomDimensions room {};
+            spatial::Vec3 source {};
+            spatial::Vec3 base {}; // receivers' coordinate along the axes without an absorbing wall
+            if (s < 2)
+            {
+                room = { far, 2.0 * far, 2.0 * (far - 0.5) };
+                base = { 0.0, far, far - 0.5 };
+                source = s == 0 ? spatial::Vec3 { 1.2, far - 0.4, far - 0.75 } : spatial::Vec3 { 1.0, far - 1.6, far - 0.8 };
+            }
+            else if (s == 2)
+            {
+                room = { far, far, 2.0 * (far - 0.5) };
+                base = { 0.0, 0.0, far - 0.5 };
+                source = { 1.2, 1.0, far - 0.8 };
+            }
+            else
+            {
+                room = { far, far, far };
+                source = { 1.2, 1.0, 0.8 };
+            }
+            const auto coarse = spatial::FdtdGrid::create (room, wallSoundSpeed, { maximum, coarsePoints });
+            const auto reference = spatial::FdtdGrid::create (room, wallSoundSpeed, { maximum, referencePoints });
+            REQUIRE (coarse.has_value());
+            REQUIRE (reference.has_value());
+            const auto h = coarse->spacingsM();
+            const auto fs = coarse->sampleRateHz();
+
+            std::array<bool, spatial::fdtdAxisCount> nearAxis {};
+            for (const auto face : scene.absorbing)
+                nearAxis[nearWallAxis (face)] = true;
+            std::vector<spatial::Vec3> receivers;
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b)
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        const std::array<int, 3> step { a, b, c };
+                        std::array<double, 3> xyz { base.x, base.y, base.z };
+                        for (std::size_t axis = 0; axis < 3; ++axis)
+                            xyz[axis] = nearAxis[axis] ? nearestM + 0.25 * step[axis] * h[axis] : xyz[axis] + step[axis] * h[axis] / 3.0;
+                        receivers.push_back ({ xyz[0], xyz[1], xyz[2] });
+                    }
+            // Closer than the product allows (recorded only): 0, 0.025, 0.05 m.
+            for (const auto closer : { 0.0, 0.025, 0.05 })
+            {
+                std::array<double, 3> xyz { base.x, base.y, base.z };
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    if (nearAxis[axis])
+                        xyz[axis] = closer;
+                receivers.push_back ({ xyz[0], xyz[1], xyz[2] });
+            }
+            std::cout << "    " << scene.name << ": room " << std::setprecision (1) << room.widthM << " x " << room.depthM << " x " << room.heightM
+                      << " m, 8-point grid " << gridText (*coarse) << " (h " << std::setprecision (4) << h[0] << " m, h/2 " << 0.5 * h[0] << " m, dt "
+                      << std::setprecision (3) << 1e3 * coarse->timeStepSeconds() << " ms), 32-point grid " << gridText (*reference) << ", source ("
+                      << std::setprecision (2) << source.x << ", " << source.y << ", " << source.z << ") m\n";
+
+            for (std::size_t w = 0; w < walls.size(); ++w)
+            {
+                // The materials only in the first scene; the others: rigid and the strongest wall.
+                if (s > 0 && w != 0 && w != 2)
+                    continue;
+                spatial::FdtdWalls coarseWalls {}, referenceWalls {};
+                for (const auto face : scene.absorbing)
+                {
+                    coarseWalls[static_cast<std::size_t> (face)] = walls[w].make (maximum, coarse->timeStepSeconds());
+                    referenceWalls[static_cast<std::size_t> (face)] = walls[w].make (maximum, reference->timeStepSeconds());
+                }
+                const auto start = std::chrono::steady_clock::now();
+                const auto h32 = nearWallResponses (*reference, referenceWalls, source, receivers, scene.absorbing, maximum, frequencies)[0];
+                const auto h8 = nearWallResponses (*coarse, coarseWalls, source, receivers, scene.absorbing, maximum, frequencies);
+                const auto seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+
+                const auto beta = coarseWalls[static_cast<std::size_t> (scene.absorbing.front())].at (2.0 * std::numbers::pi * 0.5 * maximum);
+                const auto estimate = 1.823 * std::abs (beta) * (0.5 - nearestM / h[0]);
+                std::cout << "      " << std::left << std::setw (22) << walls[w].name << std::right << " beta(f_max/2) " << std::setprecision (3) << beta.real()
+                          << (beta.imag() < 0.0 ? " - " : " + ") << std::abs (beta.imag()) << "j, first-order estimate of the mirroring per wall "
+                          << std::max (0.0, estimate) << " dt (" << std::setprecision (1) << seconds << " s)\n";
+                for (std::size_t method = 0; method < 2; ++method)
+                {
+                    if (w == 0 && method == 1)
+                        continue; // nothing to extrapolate at rigid walls
+                    for (std::size_t f = 0; f < frequencies.size(); ++f)
+                    {
+                        NearWallSpread product, all;
+                        double sumDb = 0.0, sumDelay = 0.0, stepDb = 0.0, stepDelay = 0.0;
+                        for (std::size_t r = 0; r < receivers.size(); ++r)
+                        {
+                            const auto a = h8[method][r][f] / h32[r][f];
+                            all.add (a, frequencies[f]);
+                            if (r < 27)
+                            {
+                                product.add (a, frequencies[f]);
+                                sumDb += toDb (a);
+                                sumDelay += nearWallDelay (a, frequencies[f]);
+                            }
+                            if (r < 9) // a = 0 (0.1 m along x) against a = 1 (0.1 m + h/4)
+                            {
+                                const auto next = h8[method][r + 9][f] / h32[r + 9][f];
+                                stepDb = std::max (stepDb, std::abs (toDb (a) - toDb (next)));
+                                stepDelay = std::max (stepDelay, std::abs (nearWallDelay (a, frequencies[f]) - nearWallDelay (next, frequencies[f])));
+                            }
+                        }
+                        const bool judged = f < 2;
+                        const bool within = (product.highDb - product.lowDb) <= 0.25 && (product.highDelay - product.lowDelay) * fs <= 0.1;
+                        std::cout << "        " << std::left << std::setw (12) << (method == 0 ? "mirrored" : "extrapolated") << std::right << std::setprecision (0)
+                                  << std::setw (4) << frequencies[f] << " Hz: range " << std::setprecision (3) << product.highDb - product.lowDb << " dB, "
+                                  << (product.highDelay - product.lowDelay) * fs << " dt" << (judged ? (within ? " (within)" : " (OVER)  ") : "          ")
+                                  << " mean " << std::showpos << sumDb / 27.0 << " dB, " << sumDelay / 27.0 * fs << " dt" << std::noshowpos
+                                  << "; step at 0.1 m " << stepDb << " dB, " << stepDelay * fs << " dt; closer " << all.highDb - all.lowDb << " dB, "
+                                  << (all.highDelay - all.lowDelay) * fs << " dt\n";
+                    }
+                }
+
+                // The reference itself: 16 against 32 points, for the strongest wall
+                // in the first scene.
+                if (s == 0 && w == 2)
+                {
+                    const auto middle = spatial::FdtdGrid::create (room, wallSoundSpeed, { maximum, 16.0 });
+                    REQUIRE (middle.has_value());
+                    spatial::FdtdWalls middleWalls {};
+                    middleWalls[static_cast<std::size_t> (spatial::Face::left)] = walls[w].make (maximum, middle->timeStepSeconds());
+                    const auto h16 = nearWallResponses (*middle, middleWalls, source, receivers, scene.absorbing, maximum, frequencies)[0];
+                    for (std::size_t f = 0; f < frequencies.size(); ++f)
+                    {
+                        NearWallSpread middleReference;
+                        double largestDelay = 0.0, largestDb = 0.0;
+                        for (std::size_t r = 0; r < 27; ++r)
+                        {
+                            const auto a = h16[r][f] / h32[r][f];
+                            middleReference.add (a, frequencies[f]);
+                            largestDelay = std::max (largestDelay, std::abs (nearWallDelay (a, frequencies[f])));
+                            largestDb = std::max (largestDb, std::abs (toDb (a)));
+                        }
+                        std::cout << "        reference check " << std::setprecision (0) << frequencies[f] << " Hz: H_16/H_32 range "
+                                  << std::setprecision (3) << middleReference.highDb - middleReference.lowDb << " dB, "
+                                  << (middleReference.highDelay - middleReference.lowDelay) * fs << " dt, largest " << largestDb << " dB, "
+                                  << largestDelay * fs << " dt\n";
+                    }
+                }
+            }
+        }
     }
 }

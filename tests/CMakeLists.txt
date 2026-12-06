@@ -3,8 +3,10 @@ include(Catch)
 # Tests for spatial_core. They must not depend on JUCE.
 add_executable(spatial_core_tests
     core/AcousticAnalyzerTests.cpp
+    core/AcousticImpedanceModelTests.cpp
     core/AcousticMaterialTests.cpp
     core/BandSplitTests.cpp
+    core/FdtdBoundaryTests.cpp
     core/FdtdFreeFieldTests.cpp
     core/FdtdGridTests.cpp
     core/FdtdSolverTests.cpp

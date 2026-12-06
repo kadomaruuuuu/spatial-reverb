@@ -80,11 +80,13 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `SimulationScene` | 上記の入力をまとめた値型（部屋、音源、聴取者、媒質、設定）。位置の制約を守る関数。JSON との変換 | Step 2 では部屋、音源、聴取者、媒質と位置の制約まで。設定と JSON は後の Step（Step 5 の CLI はコマンドの引数でシーンを受け取り、JSON は使わない） |
 | `WavWriter` | 32 bit float の WAV 書き出し（Step 5。CLI 用。数十行で書けるので外部ライブラリは使わない） | チャンネルの波形、サンプルレート → WAV のバイト列、ファイル |
 | `FdtdGrid` | 低域の FDTD の格子（LF-Step 1。acoustic-model.md 8.1 節）: 軸ごとの格子数と間隔、時間刻み、安定条件、セルの中心、点を囲む 8 セルの重み（壁の外は鏡像）、分散関係からの位相速度 | 部屋の寸法、音速、上限周波数、1 波長あたりの点数（または格子数と時間刻み）→ 格子（作れなければ空） |
-| `FdtdSolver` | 剛壁の 7 点の更新（LF-Step 1。倍精度、1 スレッド）、離散のエネルギー、`runFdtd`（音源を入れて受音点を記録する。中断と進捗は `RayTracingEngine` と同じ形） | 格子、音源、受音点、ステップ数 → 受音点ごとの時系列 |
+| `FdtdSolver` | 7 点の更新（LF-Step 1。倍精度、1 スレッド）、吸音の壁（LF-Step 2）、離散のエネルギー（壁に蓄えた分を含む）、`runFdtd`（音源を入れて受音点を記録する。中断と進捗は `RayTracingEngine` と同じ形） | 格子、6 面のアドミタンス（既定は剛壁）、音源、受音点、ステップ数 → 受音点ごとの時系列 |
+| `FdtdBoundaryCondition` | 吸音の壁に接するセルの更新、枝の状態、壁に蓄えたエネルギー（LF-Step 2。acoustic-model.md 8.9 節）。`FdtdSolver` の中で使う | 格子、6 面のアドミタンス、音圧の場 → 壁際のセルの音圧 |
+| `AcousticImpedanceModel` | 拡散入射の吸音率、その逆算、材質の吸音率への回路の当てはめと、前提と誤差の記録（LF-Step 2。acoustic-model.md 8.10 節） | 材質の吸音率、上限周波数、時間刻み → アドミタンスと当てはめの記録（作れなければ空） |
 | `AcousticExcitation` | 点音源の係数 `4πc²Δt²/V`、8 セルへの配分、仮の励振（直流のない帯域制限パルス） | 格子、位置、`s^n` の列 |
 | `AcousticReceiver` | 受音点の線形補間の重みと読み出し | 格子、位置、音圧の場 → 音圧 |
 | `ModalAnalyzer` | 剛壁の直方体の連続系と離散系のモードの周波数、モードの一覧、スペクトルのピークの検出 | 格子（部屋）、モードの番号 → 周波数。時系列 → ピークの周波数 |
-| `WaveField` | 低域の波動音響の入口（6 節の 4。LF-Step 1） | `WaveFieldRequest` → `WaveFieldResult`（作れない要求では空） |
+| `WaveField` | 低域の波動音響の入口（6 節の 4。LF-Step 1。LF-Step 2 で 6 面の材質と壁の作り方の記録を足した） | `WaveFieldRequest` → `WaveFieldResult`（作れない要求では空） |
 
 `RoomModel` の交差判定は「レイ → 最も近い衝突（点、面の番号、法線、材質）」という関数 1 つにまとめる。ISM だけは直方体専用の列挙を使う。
 

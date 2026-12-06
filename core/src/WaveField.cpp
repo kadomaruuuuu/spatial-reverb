@@ -61,13 +61,33 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
         return std::nullopt;
     const auto sampleCount = pulse.size() + static_cast<std::size_t> (afterExcitationSamples);
 
+    // The walls, after the cheap checks: a fit took up to about 0.1 s for
+    // the shipped materials and does not ask keepGoing. A material that
+    // appears on several faces is fitted once.
+    std::array<WaveFieldWall, faceCount> walls;
+    FdtdWalls admittances;
+    for (std::size_t face = 0; face < faceCount; ++face)
+    {
+        const auto& material = request.materials[face];
+        std::optional<BoundaryFit> fit;
+        for (std::size_t earlier = 0; earlier < face && ! fit; ++earlier)
+            if (request.materials[earlier].absorption == material.absorption)
+                fit = walls[earlier].fit;
+        if (! fit)
+            fit = fitBoundaryAdmittance (material.absorption, request.maximumFrequencyHz, grid->timeStepSeconds());
+        if (! fit)
+            return std::nullopt;
+        walls[face] = { material.id, std::move (*fit) };
+        admittances[face] = walls[face].fit.admittance;
+    }
+
     const AcousticExcitation source (*grid, request.sourcePositionM, std::move (pulse));
     std::vector<AcousticReceiver> receivers;
     receivers.reserve (request.receiverPositionsM.size());
     for (const auto& position : request.receiverPositionsM)
         receivers.emplace_back (*grid, position);
 
-    auto run = runFdtd (*grid, source, receivers, sampleCount, keepGoing, progress);
+    auto run = runFdtd (*grid, admittances, source, receivers, sampleCount, keepGoing, progress);
 
     WaveFieldResult result;
     result.receiverSignals = std::move (run.receiverSignals);
@@ -76,6 +96,7 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
     result.timeOriginSeconds = 0.0;
     result.excitation = source.signal();
     result.grid = { grid->cellCounts(), grid->spacingsM(), grid->cellCount(), grid->pressureMemoryBytes() };
+    result.walls = std::move (walls);
     result.completed = run.completed;
     return result;
 }
