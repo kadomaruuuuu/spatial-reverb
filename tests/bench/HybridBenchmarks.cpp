@@ -167,9 +167,14 @@ struct RoomResult
     double waveMaximumHz = 0.0;
     spatial::ImpulseResponse geometric;
     spatial::WaveImpulseResponse wave;
+    // From the same low-frequency IR: with the amplitude weights (A), and
+    // with the energy weights (E, the default; owner's decisions,
+    // 2026-12-06).
     spatial::HybridImpulseResponse hybrid;
+    spatial::HybridImpulseResponse energyHybrid;
     double waveSeconds = 0.0;
     double hybridSeconds = 0.0;
+    double energyHybridSeconds = 0.0;
 };
 
 spatial::WaveImpulseResponse makeWave (const spatial::SimulationScene& scene, double maximumHz, double lengthSeconds, double* seconds = nullptr)
@@ -195,9 +200,13 @@ RoomResult computeRoom (const RoomCase& room, const spatial::ImpulseResponse& ge
     result.geometric = geometric;
     result.wave = makeWave (room.scene, result.waveMaximumHz, room.options.lengthSeconds, &result.waveSeconds);
     const auto start = std::chrono::steady_clock::now();
-    result.hybrid = spatial::combineHybridImpulseResponse (geometric, result.wave, result.crossoverHz);
+    result.hybrid = spatial::combineHybridImpulseResponse (geometric, result.wave, result.crossoverHz, spatial::HybridLateWeight::amplitude);
     result.hybridSeconds = secondsSince (start);
     REQUIRE (result.hybrid.accepted());
+    const auto energyStart = std::chrono::steady_clock::now();
+    result.energyHybrid = spatial::combineHybridImpulseResponse (geometric, result.wave, result.crossoverHz, spatial::HybridLateWeight::energy);
+    result.energyHybridSeconds = secondsSince (energyStart);
+    REQUIRE (result.energyHybrid.accepted());
     return result;
 }
 
@@ -340,7 +349,8 @@ TEST_CASE ("Hybrid IR room report", "[report][hybrid]")
 {
     const auto rooms = listeningRooms (true);
     std::vector<RoomResult> results;
-    std::cout << std::fixed << "Hybrid IR on the listening rooms (speakers, Normal quality, seed 1, 48 kHz, Auto m = 2, f_max = 2 f_c)\n";
+    std::cout << std::fixed << "Hybrid IR on the listening rooms (speakers, Normal quality, seed 1, 48 kHz, Auto m = 2, f_max = 2 f_c); "
+                 "A: late part complementary in amplitude, E: in energy (the default), from one low-frequency IR\n";
     for (const auto& room : rooms)
     {
         const auto geometric = simulateGeometric (room.scene, spatial::cli::makeRayTracingSettings (room.options, room.scene));
@@ -349,8 +359,8 @@ TEST_CASE ("Hybrid IR room report", "[report][hybrid]")
         std::cout << "  " << std::setw (28) << std::left << room.name << std::right << " IR " << std::setprecision (1) << room.options.lengthSeconds
                   << " s; V " << std::setprecision (0) << r.estimate.volumeM3 << " m3, T60 " << std::setprecision (3) << r.estimate.reverberationTimeSeconds
                   << " s, f_S " << std::setprecision (1) << r.estimate.schroederFrequencyHz << " Hz, f_c " << r.crossoverHz << " Hz, f_max "
-                  << r.waveMaximumHz << " Hz; FDTD " << std::setprecision (2) << r.waveSeconds << " s, combination " << std::setprecision (3)
-                  << r.hybridSeconds << " s\n";
+                  << r.waveMaximumHz << " Hz; FDTD " << std::setprecision (2) << r.waveSeconds << " s, combination A " << std::setprecision (3)
+                  << r.hybridSeconds << " s, E " << r.energyHybridSeconds << " s\n";
     }
 
     // 3.2: the energy cut before 0 and lost at the end (percent of the low
@@ -358,19 +368,20 @@ TEST_CASE ("Hybrid IR room report", "[report][hybrid]")
     // (l at the same f_c) before 1 ms ahead of the first reflection,
     // relative to that of the first 80 ms, for the hybrid IR, the geometric
     // IR alone and the low-frequency IR alone (mono).
-    std::cout << "\n3.2 Cut before 0 and lost at the end, % of the low band's energy from 0 (sum / early / late), and pre-ring in dB (mono)\n";
+    std::cout << "\n3.2 Cut before 0 and lost at the end, % of the low band's energy from 0 (sum / early / late), and pre-ring in dB (mono); A, E\n";
     for (std::size_t i = 0; i < rooms.size(); ++i)
     {
         const auto& r = results[i];
         std::cout << "  " << rooms[i].name << "\n";
-        for (std::size_t c = 0; c < spatial::irChannelCount; ++c)
-        {
-            const auto& cut = r.hybrid.cutBeforeOrigin[c];
-            const auto& end = r.hybrid.endLoss[c];
-            std::cout << "    " << std::setw (5) << std::left << channelNames[c] << std::right << " cut " << std::scientific << std::setprecision (2)
-                      << 100.0 * cut.sum << " / " << 100.0 * cut.early << " / " << 100.0 * cut.late << "; end " << 100.0 * end.sum << " / "
-                      << 100.0 * end.early << " / " << 100.0 * end.late << std::fixed << "\n";
-        }
+        for (const auto* hybrid : { &r.hybrid, &r.energyHybrid })
+            for (std::size_t c = 0; c < spatial::irChannelCount; ++c)
+            {
+                const auto& cut = hybrid->cutBeforeOrigin[c];
+                const auto& end = hybrid->endLoss[c];
+                std::cout << "    " << (hybrid == &r.hybrid ? "A " : "E ") << std::setw (5) << std::left << channelNames[c] << std::right << " cut "
+                          << std::scientific << std::setprecision (2) << 100.0 * cut.sum << " / " << 100.0 * cut.early << " / " << 100.0 * cut.late
+                          << "; end " << 100.0 * end.sum << " / " << 100.0 * end.early << " / " << 100.0 * end.late << std::fixed << "\n";
+            }
         const auto taps = spatial::crossoverWeightTaps (hostRate, r.crossoverHz);
         const auto count = sampleCount (r.geometric);
         if (! r.geometric.firstReflectionSeconds || *r.geometric.firstReflectionSeconds < 0.001)
@@ -386,52 +397,54 @@ TEST_CASE ("Hybrid IR room report", "[report][hybrid]")
             const auto low = lowBand (signal, taps);
             return toDb (energyBetween (low, 0, before) / energyBetween (low, 0, first80));
         };
-        std::cout << "    pre-ring before " << std::setprecision (2) << 1e3 * *r.geometric.firstReflectionSeconds - 1.0 << " ms: hybrid "
-                  << std::setprecision (1) << preRing (partsSum (r.hybrid.response, 0)) << " dB, geometric " << preRing (partsSum (r.geometric, 0))
-                  << " dB, low-frequency IR " << preRing (toDouble (r.wave.channels[0], count)) << " dB\n";
+        std::cout << "    pre-ring before " << std::setprecision (2) << 1e3 * *r.geometric.firstReflectionSeconds - 1.0 << " ms: hybrid A "
+                  << std::setprecision (1) << preRing (partsSum (r.hybrid.response, 0)) << " dB, E " << preRing (partsSum (r.energyHybrid.response, 0))
+                  << " dB, geometric " << preRing (partsSum (r.geometric, 0)) << " dB, low-frequency IR " << preRing (toDouble (r.wave.channels[0], count))
+                  << " dB\n";
     }
 
     // 3.3: the largest level difference between the final output and the
     // geometric IR in the 1/3-octave bands whose lower edge is at least
     // 2 f_c (sum, early, late); bands over 0.1 dB are listed with "!".
-    std::cout << "\n3.3 Final output against the geometric IR, 1/3-octave bands from 2 f_c: largest |dB| (sum / early / late); ! = over 0.1 dB\n";
+    std::cout << "\n3.3 Final output against the geometric IR, 1/3-octave bands from 2 f_c: largest |dB| (sum / early / late); ! = over 0.1 dB; A, E\n";
     for (std::size_t i = 0; i < rooms.size(); ++i)
     {
         const auto& r = results[i];
         const auto count = sampleCount (r.geometric);
         std::cout << "  " << rooms[i].name << "\n";
-        for (std::size_t c = 0; c < spatial::irChannelCount; ++c)
-        {
-            const auto geometricEarly = toDouble (r.geometric.early[c], count);
-            const auto geometricLate = toDouble (r.geometric.late[c], count);
-            const auto finalEarly = toDouble (r.hybrid.response.early[c], count);
-            const auto finalLate = toDouble (r.hybrid.response.late[c], count);
-            const std::vector<double> zeros (count, 0.0);
-            const std::array<std::pair<std::vector<double>, std::vector<double>>, 3> results3 { levelsOf (finalEarly, finalLate),
-                                                                                                levelsOf (finalEarly, zeros), levelsOf (finalLate, zeros) };
-            const std::array<std::pair<std::vector<double>, std::vector<double>>, 3> references { levelsOf (geometricEarly, geometricLate),
-                                                                                                  levelsOf (geometricEarly, zeros),
-                                                                                                  levelsOf (geometricLate, zeros) };
-            std::ostringstream flagged;
-            std::cout << "    " << std::setw (5) << std::left << channelNames[c] << std::right;
-            for (std::size_t part = 0; part < 3; ++part)
+        for (const auto* hybrid : { &r.hybrid, &r.energyHybrid })
+            for (std::size_t c = 0; c < spatial::irChannelCount; ++c)
             {
-                const auto& frequencies = results3[part].first;
-                double largest = 0.0;
-                for (std::size_t band = 0; band < frequencies.size(); ++band)
+                const auto geometricEarly = toDouble (r.geometric.early[c], count);
+                const auto geometricLate = toDouble (r.geometric.late[c], count);
+                const auto finalEarly = toDouble (hybrid->response.early[c], count);
+                const auto finalLate = toDouble (hybrid->response.late[c], count);
+                const std::vector<double> zeros (count, 0.0);
+                const std::array<std::pair<std::vector<double>, std::vector<double>>, 3> results3 { levelsOf (finalEarly, finalLate),
+                                                                                                    levelsOf (finalEarly, zeros), levelsOf (finalLate, zeros) };
+                const std::array<std::pair<std::vector<double>, std::vector<double>>, 3> references { levelsOf (geometricEarly, geometricLate),
+                                                                                                      levelsOf (geometricEarly, zeros),
+                                                                                                      levelsOf (geometricLate, zeros) };
+                std::ostringstream flagged;
+                std::cout << "    " << (hybrid == &r.hybrid ? "A " : "E ") << std::setw (5) << std::left << channelNames[c] << std::right;
+                for (std::size_t part = 0; part < 3; ++part)
                 {
-                    if (frequencies[band] * std::pow (2.0, -1.0 / 6.0) < 2.0 * r.crossoverHz)
-                        continue;
-                    const auto difference = results3[part].second[band] - references[part].second[band];
-                    largest = std::max (largest, std::abs (difference));
-                    if (std::abs (difference) > 0.1)
-                        flagged << " !" << (part == 0 ? "sum" : part == 1 ? "early" : "late") << " " << std::setprecision (0) << frequencies[band] << " Hz "
-                                << std::showpos << std::setprecision (2) << difference << std::noshowpos;
+                    const auto& frequencies = results3[part].first;
+                    double largest = 0.0;
+                    for (std::size_t band = 0; band < frequencies.size(); ++band)
+                    {
+                        if (frequencies[band] * std::pow (2.0, -1.0 / 6.0) < 2.0 * r.crossoverHz)
+                            continue;
+                        const auto difference = results3[part].second[band] - references[part].second[band];
+                        largest = std::max (largest, std::abs (difference));
+                        if (std::abs (difference) > 0.1)
+                            flagged << " !" << (part == 0 ? "sum" : part == 1 ? "early" : "late") << " " << std::setprecision (0) << frequencies[band] << " Hz "
+                                    << std::showpos << std::setprecision (2) << difference << std::noshowpos;
+                    }
+                    std::cout << (part == 0 ? " " : " / ") << std::setprecision (3) << largest;
                 }
-                std::cout << (part == 0 ? " " : " / ") << std::setprecision (3) << largest;
+                std::cout << flagged.str() << "\n";
             }
-            std::cout << flagged.str() << "\n";
-        }
     }
 
     // 3.4: the dip in the transition band. The late output (mono, equal
@@ -440,8 +453,11 @@ TEST_CASE ("Hybrid IR room report", "[report][hybrid]")
     // sum (l^2 |W|^2 + (1 - l)^2 |G|^2) / (l^2 + (1 - l)^2) with W and G the
     // spectra of the low-frequency IR and the geometric part in the same
     // window; the same for weights made complementary in energy (a = l / s,
-    // b = (1 - l) / s, s = sqrt(l^2 + (1 - l)^2); for the measurement only).
-    std::cout << "\n3.4 Dip in the transition band, dB against the energy-complementary reference (amplitude weights | energy weights); ! = below -1 dB\n";
+    // b = (1 - l) / s, s = sqrt(l^2 + (1 - l)^2); computed in the frequency
+    // domain), and for the output with the energy weights (E, the FIRs a and
+    // b; the early output is the same with both).
+    std::cout << "\n3.4 Dip in the transition band, dB against the energy-complementary reference "
+                 "(amplitude output | energy weights in the frequency domain | energy output); ! = amplitude below -1 dB\n";
     for (std::size_t i = 0; i < rooms.size(); ++i)
     {
         const auto& r = results[i];
@@ -463,11 +479,13 @@ TEST_CASE ("Hybrid IR room report", "[report][hybrid]")
             const auto first = late ? static_cast<std::size_t> (0.1 * hostRate) : 0;
             const auto last = late ? count - static_cast<std::size_t> (spatial::irFadeOutSeconds * hostRate) : static_cast<std::size_t> (0.06 * hostRate);
             const auto output = toDouble (late ? r.hybrid.response.late[0] : r.hybrid.response.early[0], count);
+            const auto energyOutput = toDouble (late ? r.energyHybrid.response.late[0] : r.energyHybrid.response.early[0], count);
             const auto geometric = toDouble (late ? r.geometric.late[0] : r.geometric.early[0], count);
             const auto cut = [&] (const std::vector<double>& v)
             { return std::vector<double> (v.begin() + static_cast<std::ptrdiff_t> (first), v.begin() + static_cast<std::ptrdiff_t> (last)); };
             const auto size = spatial::nextPowerOfTwo (std::max<std::size_t> (last - first, static_cast<std::size_t> (hostRate)));
             const auto y = spectrumOf (cut (output), size);
+            const auto yEnergy = spectrumOf (cut (energyOutput), size);
             const auto w = spectrumOf (cut (wave), size);
             const auto g = spectrumOf (cut (geometric), size);
             std::cout << "    " << (late ? "late  100 ms .. T - 20 ms:" : "early 0 .. 60 ms:         ");
@@ -475,6 +493,7 @@ TEST_CASE ("Hybrid IR room report", "[report][hybrid]")
             {
                 double amplitude = 0.0;
                 double energyWeighted = 0.0;
+                double energyActual = 0.0;
                 double reference = 0.0;
                 for (std::size_t k = 1; k < size / 2; ++k)
                 {
@@ -484,12 +503,14 @@ TEST_CASE ("Hybrid IR room report", "[report][hybrid]")
                     const auto l = spatial::crossoverWeightResponse (taps, hostRate, f);
                     const auto s = std::sqrt (l * l + (1.0 - l) * (1.0 - l));
                     amplitude += std::norm (y[k]);
+                    energyActual += std::norm (yEnergy[k]);
                     energyWeighted += std::norm (l / s * w[k] + (1.0 - l) / s * g[k]);
                     reference += (l * l * std::norm (w[k]) + (1.0 - l) * (1.0 - l) * std::norm (g[k])) / (s * s);
                 }
                 const auto dip = toDb (amplitude / reference);
                 std::cout << "  " << std::setprecision (0) << centre << " Hz " << std::showpos << std::setprecision (2) << dip << " | "
-                          << toDb (energyWeighted / reference) << std::noshowpos << (late && dip < -1.0 ? " !" : "");
+                          << toDb (energyWeighted / reference) << " | " << toDb (energyActual / reference) << std::noshowpos
+                          << (late && dip < -1.0 ? " !" : "");
             }
             std::cout << "\n";
         }
@@ -518,6 +539,9 @@ TEST_CASE ("Hybrid IR fine FDTD comparison report", "[report][hybrid]")
     // absorber panel, which takes a different solution at 1.6 and 2 kHz
     // than at 1.4 kHz and below, so the booth cannot be compared
     // (wave-acoustics-benchmark.md 9.5, known-limitations.md 2.12).
+    //
+    // Each combination: with the amplitude weights, then with the energy
+    // weights (the default) from the same low-frequency IR.
     const auto commonTaps = spatial::waveTopWeightTaps (hostRate, 1150.0);
     auto rooms = listeningRooms (false);
     struct Fine
@@ -623,6 +647,7 @@ TEST_CASE ("Hybrid IR fine FDTD comparison report", "[report][hybrid]")
                 std::ostringstream extra;
                 extra << std::fixed << "; FDTD " << std::setprecision (2) << r.waveSeconds << " s";
                 report (label.str(), partsSum (r.hybrid.response, 0), extra.str());
+                report ("  the same, late part in energy (E)", partsSum (r.energyHybrid.response, 0), "");
                 if (ratio == 2.0)
                     report ("  its low-frequency IR alone", toDouble (r.wave.channels[0], count), "");
             }
@@ -777,10 +802,8 @@ TEST_CASE ("Hybrid IR late energy weight room report", "[report][hybrid]")
         const auto geometric = simulateGeometric (room.scene, spatial::cli::makeRayTracingSettings (room.options, room.scene));
         Pair pair;
         pair.amplitude = computeRoom (room, geometric, 2.0, 2.0);
-        const auto start = std::chrono::steady_clock::now();
-        pair.energy = spatial::combineHybridImpulseResponse (geometric, pair.amplitude.wave, pair.amplitude.crossoverHz, spatial::HybridLateWeight::energy);
-        pair.energySeconds = secondsSince (start);
-        REQUIRE (pair.energy.accepted());
+        pair.energy = pair.amplitude.energyHybrid;
+        pair.energySeconds = pair.amplitude.energyHybridSeconds;
         const auto& r = pair.amplitude;
         std::cout << "  " << std::setw (28) << std::left << room.name << std::right << " IR " << std::setprecision (1) << room.options.lengthSeconds
                   << " s; f_c " << r.crossoverHz << " Hz, M " << std::setprecision (1)
@@ -1079,9 +1102,18 @@ TEST_CASE ("Hybrid IR test 16 original condition report", "[report][hybrid]")
     const auto print = [] (std::pair<double, double> value)
     { std::cout << "  " << std::setw (6) << std::setprecision (3) << value.first << " (" << std::setw (4) << std::setprecision (0) << value.second << ")"; };
 
+    // The early part follows the same formula with both weights (validation
+    // 6.2, E2), but the buffers place it H in place of M after their start,
+    // and their length can differ, so the float outputs can differ in the
+    // last bits: the largest |E - A| over the early peak with A (changed
+    // after the first run, which gave only whether they are equal to the
+    // bit: validation 6.3). The sum and the late part are given with the
+    // amplitude weights (A) and with the energy weights (E, the default).
     std::cout << std::fixed << "Test 16 under the original condition: largest |level difference| against the geometric IR, dB (band Hz), f_c = 80 Hz\n"
-              << "  early from 2 f_c: final, before the cut and the fade; early from 4 f_c: final (the test's condition); sum and late from 2 f_c: final\n";
-    std::cout << "  scene               channel  early 2fc final     early 2fc uncut     early 4fc final     sum 2fc            late 2fc\n";
+              << "  early from 2 f_c: final, before the cut and the fade; early from 4 f_c: final (the test's condition); sum and late from 2 f_c: final;\n"
+              << "  A: late part complementary in amplitude, E: in energy; early E - A: largest |difference| of the early outputs over the early peak with A (0: equal to the bit)\n";
+    std::cout << "  scene               channel  early 2fc final     early 2fc uncut     early 4fc final     sum 2fc A          late 2fc A"
+                 "         sum 2fc E          late 2fc E         early E - A\n";
     double largestEarly = 0.0;
     for (const auto& [name, scene] : cases)
     {
@@ -1091,8 +1123,10 @@ TEST_CASE ("Hybrid IR test 16 original condition report", "[report][hybrid]")
         rayTracing.timeFrame = spatial::wetTimeFrame (scene, lengthSeconds);
         const auto geometric = simulateGeometric (scene, rayTracing);
         const auto wave = makeWave (scene, 160.0, lengthSeconds);
-        const auto hybrid = spatial::combineHybridImpulseResponse (geometric, wave, crossoverHz);
+        const auto hybrid = spatial::combineHybridImpulseResponse (geometric, wave, crossoverHz, spatial::HybridLateWeight::amplitude);
         REQUIRE (hybrid.accepted());
+        const auto energyHybrid = spatial::combineHybridImpulseResponse (geometric, wave, crossoverHz, spatial::HybridLateWeight::energy);
+        REQUIRE (energyHybrid.accepted());
         const auto low = spatial::makeHybridLowInput (wave);
         const auto count = sampleCount (geometric);
         const auto lead = low.leadSamples;
@@ -1139,7 +1173,18 @@ TEST_CASE ("Hybrid IR test 16 original condition report", "[report][hybrid]")
             print (largest (earlyFinal, earlyReference, 4.0 * crossoverHz));
             print (largest (levelsOf (finalEarly, finalLate), sumReference, 2.0 * crossoverHz));
             print (largest (levelsOf (finalLate, zeros), lateReference, 2.0 * crossoverHz));
-            std::cout << "\n";
+            const auto energyEarly = toDouble (energyHybrid.response.early[c], count);
+            const auto energyLate = toDouble (energyHybrid.response.late[c], count);
+            print (largest (levelsOf (energyEarly, energyLate), sumReference, 2.0 * crossoverHz));
+            print (largest (levelsOf (energyLate, zeros), lateReference, 2.0 * crossoverHz));
+            double earlyPeak = 0.0;
+            double earlyDifference = 0.0;
+            for (std::size_t n = 0; n < count; ++n)
+            {
+                earlyPeak = std::max (earlyPeak, std::abs (finalEarly[n]));
+                earlyDifference = std::max (earlyDifference, std::abs (energyEarly[n] - finalEarly[n]));
+            }
+            std::cout << "  " << std::scientific << std::setprecision (1) << (earlyPeak > 0.0 ? earlyDifference / earlyPeak : 0.0) << std::fixed << "\n";
         }
     }
     // The limitation the owner kept (2026-12-06): a later change should not
@@ -1154,8 +1199,10 @@ TEST_CASE ("Hybrid IR combination time report", "[report][hybrid]")
     // input, which reaches 0.1 s before 0. Memory: the two complex FFT
     // buffers and the real spectrum of l (F samples each) and three arrays of
     // N doubles, computed from the sizes (not measured), besides the inputs
-    // and the result.
-    std::cout << std::fixed << "Hybrid IR combination: time (median of 3) and working memory (computed from the buffer sizes)\n";
+    // and the result; with the energy weights (E, the default) also the two
+    // real spectra P and Q of the late part, over a longer F (2 H in place
+    // of 2 M). A: the amplitude weights.
+    std::cout << std::fixed << "Hybrid IR combination: time (median of 3) and working memory (computed from the buffer sizes); A, E\n";
     std::mt19937 generator (1);
     const auto noise = [&] (std::size_t count)
     {
@@ -1182,21 +1229,25 @@ TEST_CASE ("Hybrid IR combination time report", "[report][hybrid]")
                     geometric.late[c] = toFloat (noise (count));
                     low.channels[c] = noise (low.leadSamples + count);
                 }
-                std::vector<double> times;
-                std::size_t half = 0;
-                for (int run = 0; run < 3; ++run)
+                for (const auto weight : { spatial::HybridLateWeight::amplitude, spatial::HybridLateWeight::energy })
                 {
-                    const auto start = std::chrono::steady_clock::now();
-                    const auto hybrid = spatial::combineHybridImpulseResponse (geometric, low, fc);
-                    times.push_back (secondsSince (start));
-                    REQUIRE (hybrid.accepted());
-                    half = hybrid.weightHalfLengthSamples;
+                    std::vector<double> times;
+                    std::size_t reach = 0;
+                    for (int run = 0; run < 3; ++run)
+                    {
+                        const auto start = std::chrono::steady_clock::now();
+                        const auto hybrid = spatial::combineHybridImpulseResponse (geometric, low, fc, weight);
+                        times.push_back (secondsSince (start));
+                        REQUIRE (hybrid.accepted());
+                        reach = hybrid.lateWeightHalfLengthSamples;
+                    }
+                    std::sort (times.begin(), times.end());
+                    const auto energy = weight == spatial::HybridLateWeight::energy;
+                    const auto size = spatial::nextPowerOfTwo (2 * reach + low.leadSamples + count);
+                    const auto bytes = static_cast<double> (size) * (2.0 * 16.0 + 8.0 + (energy ? 2.0 * 8.0 : 0.0)) + static_cast<double> (count) * 3.0 * 8.0;
+                    std::cout << "  " << (energy ? "E " : "A ") << std::setw (4) << std::setprecision (0) << lengthSeconds << " s, " << std::setw (6) << rate
+                              << " Hz, f_c " << std::setw (3) << fc << " Hz: N " << std::setw (7) << count << ", FFT " << std::setw (7) << size << ", "
+                              << std::setprecision (3) << std::setw (7) << times[1] << " s, " << std::setprecision (1) << bytes / 1048576.0 << " MiB\n";
                 }
-                std::sort (times.begin(), times.end());
-                const auto size = spatial::nextPowerOfTwo (2 * half + low.leadSamples + count);
-                const auto bytes = static_cast<double> (size) * (2.0 * 16.0 + 8.0) + static_cast<double> (count) * 3.0 * 8.0;
-                std::cout << "  " << std::setw (4) << std::setprecision (0) << lengthSeconds << " s, " << std::setw (6) << rate << " Hz, f_c "
-                          << std::setw (3) << fc << " Hz: N " << std::setw (7) << count << ", FFT " << std::setw (7) << size << ", "
-                          << std::setprecision (3) << std::setw (7) << times[1] << " s, " << std::setprecision (1) << bytes / 1048576.0 << " MiB\n";
             }
 }

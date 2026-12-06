@@ -180,11 +180,12 @@ void printHybridReport (const spatial::cli::CrossoverChoice& choice, const spati
         std::printf ("hybrid      crossover %.1f Hz (manual%s)\n", choice.crossoverHz, choice.clamped ? ", held within 80..500 Hz" : "");
     std::printf ("            transition band %.1f .. %.1f Hz, weight half length %.2f ms, combined in %.3f s\n", hybrid.transitionLowerHz,
                  hybrid.transitionUpperHz, 1e3 * static_cast<double> (hybrid.weightHalfLengthSamples) / hybrid.response.sampleRateHz, seconds);
+    const auto* lateDefault = hybrid.lateWeight == spatial::defaultHybridLateWeight ? "the default" : "to compare";
     if (hybrid.lateWeight == spatial::HybridLateWeight::energy)
-        std::printf ("            late part complementary in energy (to compare; weight half length %.2f ms)\n",
+        std::printf ("            late part complementary in energy (%s; weight half length %.2f ms)\n", lateDefault,
                      1e3 * static_cast<double> (hybrid.lateWeightHalfLengthSamples) / hybrid.response.sampleRateHz);
     else
-        std::printf ("            late part complementary in amplitude (the default)\n");
+        std::printf ("            late part complementary in amplitude (%s)\n", lateDefault);
     const char* names[] = { "mono", "left", "right" };
     for (std::size_t c = 0; c < spatial::irChannelCount; ++c)
     {
@@ -335,7 +336,7 @@ int main (int argc, char** argv)
     {
         const auto hybridStart = std::chrono::steady_clock::now();
         hybrid = spatial::combineHybridImpulseResponse (geometric, *wave, crossover->crossoverHz,
-                                                        options.lateWeight.value_or (spatial::HybridLateWeight::amplitude));
+                                                        options.lateWeight.value_or (spatial::defaultHybridLateWeight));
         hybridSeconds = secondsSince (hybridStart);
         if (! hybrid->accepted())
         {
