@@ -905,11 +905,11 @@ Eyring : T60 = 0.161·V / (−S·ln(1 − ᾱ) + 4·m·V)
 - 吸音率の入射角依存、壁の厚みや共鳴による位相の変化
 - 音源と受音点の指向性（初期バージョンではどちらも無指向性。左右の重み付けだけ行う）
 
-## 8. 低域の波動音響シミュレーション: FDTD（LF-Step 1、2）
+## 8. 低域の波動音響シミュレーション: FDTD（LF-Step 1〜3）
 
-低い周波数を 3 次元の FDTD で計算する部分の、LF-Step 1（剛壁）と LF-Step 2（吸音の壁、8.9、8.10 節）で実装した式をまとめる。設計と導き方は [fdtd-numerical-scheme.md](fdtd-numerical-scheme.md) と [acoustic-boundary-conditions.md](acoustic-boundary-conditions.md)、検証は [wave-acoustics-validation.md](wave-acoustics-validation.md) にある。出典の R22〜R36 は references.md 5 節。空気の吸収はない。結果は製品の IR にまだ使っていない（低域 IR の生成は LF-Step 3、合成は LF-Step 4）。
+低い周波数を 3 次元の FDTD で計算する部分の、LF-Step 1（剛壁）、LF-Step 2（吸音の壁、8.9、8.10 節）、LF-Step 3（低域 IR、8.11 節）で実装した式をまとめる。設計と導き方は [fdtd-numerical-scheme.md](fdtd-numerical-scheme.md)、[acoustic-boundary-conditions.md](acoustic-boundary-conditions.md)、[hybrid-ir-design.md](hybrid-ir-design.md)、検証は [wave-acoustics-validation.md](wave-acoustics-validation.md) にある。出典の R22〜R36 は references.md 5 節。空気の吸収はない。低域 IR は `spatial_cli` の `--wave-ir` で WAV に書けるが、プラグインの IR にはまだ使っていない（合成は LF-Step 4）。
 
-コード: `core/include/spatial/FdtdGrid.h`、`FdtdSolver.h`、`FdtdBoundaryCondition.h`、`AcousticImpedanceModel.h`、`AcousticExcitation.h`、`AcousticReceiver.h`、`ModalAnalyzer.h`、`WaveField.h`。
+コード: `core/include/spatial/FdtdGrid.h`、`FdtdSolver.h`、`FdtdBoundaryCondition.h`、`AcousticImpedanceModel.h`、`AcousticExcitation.h`、`AcousticReceiver.h`、`ModalAnalyzer.h`、`WaveField.h`、`WaveImpulseResponseGenerator.h`。
 
 ### 8.1 格子と時間刻み（`FdtdGrid`）
 
@@ -943,7 +943,9 @@ p^{n+1}_j = 2·p^n_j − p^{n−1}_j + Σ_a λ_a²·[(p^n_{j+a} − p^n_j) + (p^
 
 - 係数 `G = 4π·c²·Δt²/V`（単位 1/m。`s` は Pa·m なので、`G·s` は Pa）。R30 の式 (47)、R27 の式 (7)、(14) に `ρ·Q' = 4π·s` を入れた形（fdtd-numerical-scheme.md 6.2 節）。自由音場の応答は `s(t − r/c)/r` になる（1 m で振幅 1。既存の基準と同じ）。
 - 重み `w_k`: 音源を囲む 8 つのセルの中心への線形補間（3 軸の積）。和は 1（R29 の式 (37) の整合性の条件）。壁から半セルより近いとき、壁の外のセルの重みは、壁で折り返した内側のセルに足す（剛壁で厳密。吸音の壁では近似で、誤差は wave-acoustics-validation.md 4.2 節、known-limitations.md 2.12 節）。部屋の外の点は部屋の中に収め、NaN は 0 にする。
-- 仮の励振（`differencedLowPassPulse`。正式な形は LF-Step 3）: 遮断 `f_c` の sinc `2·(f_c/fs)·sinc(2·(f_c/fs)·m)`（`sinc(x) = sin(πx)/(πx)`、`m` は中心からのサンプル数）に Kaiser 窓 `I₀(β·sqrt(1 − (m/M)²))/I₀(β)`（`β = 9`、`M = ceil(4·fs/f_c)`）を掛け、和を 1 にそろえ、全長のまま 2 回差分したもの。和と、2 回足し上げた和が 0（直流に零点 2 つ。R27 の式 (15) の条件）。`M` が `2²⁰` を超えるとき（`fs/f_c` が約 `2¹⁸` を超えるとき）は作らない（整数に変える前に確かめる。長さの上限で、物理の式ではない）。`WaveField` は `f_c = 1.2·f_max` を使う。Kaiser 窓は広く知られた形で、原文とは照合していない（Step 5b の HRTF の変換と同じ窓）。
+- 励振（`differencedLowPassPulse`。LF-Step 1 の仮の形を、LF-Step 3 で阻止域だけ深くして正式にした）: 遮断 `f_c` の sinc `2·(f_c/fs)·sinc(2·(f_c/fs)·m)`（`sinc(x) = sin(πx)/(πx)`、`m` は中心からのサンプル数）に Kaiser 窓 `I₀(β·sqrt(1 − (m/M)²))/I₀(β)`（`β = 15`、`M = ceil(4·fs/f_c)`）を掛け、和を 1 にそろえ、全長のまま 2 回差分したもの。和と、2 回足し上げた和が 0（直流に零点 2 つ。R27 の式 (15) の条件）。`M` が `2²⁰` を超えるとき（`fs/f_c` が約 `2¹⁸` を超えるとき）は作らない（整数に変える前に確かめる。長さの上限で、物理の式ではない）。`WaveField` は `f_c = 1.2·f_max` を使う。Kaiser 窓は広く知られた形で、原文とは照合していない（Step 5b の HRTF の変換と同じ窓）。
+  - 1 波長 8 点で差分する前の低域通過の部分は、`f_max·2^(−1/3)` で −0.094 dB、`f_max` で −1.29 dB、`2.2·f_max` から `fs/2` まで最大値の −146 dB 以下（計算値。割り算で戻すので、帯域の中の低下は結果に残らない）。励振の上端（8.8 節。スペクトルが最大値の −80 dB 未満にとどまり始める周波数）は約 `1.84·f_max` である。
+  - LF-Step 1 と 2 は `β = 9`（窓の側帯波は約 −90 dB。上端は約 `1.62·f_max`）だった。LF-Step 3 の計測で、上端より上の遅い成分が参照解の終わりのあとに届き、割り算の低域の増幅を通って、13.42 m で直接音の残りの見積もりが −80.1 dB まで上がり、収束の条件を満たさない条件があったので、`β` を上げた（`M` は変えていない。wave-acoustics-benchmark.md 8.1 節）。
 
 ### 8.4 受音点（`AcousticReceiver`）
 
@@ -969,9 +971,18 @@ E^{n−1/2} = (V/2)·[ Σ_j (p^n_j − p^{n−1}_j)²/(c·Δt)² + Σ_a (1/Δ_a�
 
 `sin²(ω·Δt/2) = Σ_a λ_a²·sin²(k·n_a·Δ_a/2)`（`n` は進む方向の単位ベクトル。R22 の式 (23)、R26 の式 (3.61) を軸ごとに一般化。fdtd-numerical-scheme.md 5.1 節）。周波数から `k` を二分法で求め、`ω/k` を返す。`ω·Δt/2 ≥ π/2` や、その方向で格子が表せない周波数では、値を返さない（NaN）。
 
+群速度（`FdtdGrid::groupVelocity`。LF-Step 3）: 上の分散関係を波数で微分した `∂ω/∂k_a = c²·Δt·sin(k_a·Δ_a)/(Δ_a·sin(ω·Δt))`（`k_a = k·n_a`）の大きさ `|v_g| = sqrt(Σ_a (∂ω/∂k_a)²)`（m/s）。軸方向では `c·cos(k·Δ/2)/cos(ω·Δt/2)` になる。`slowestAxialGroupVelocity` は 3 つの軸の向きの最小値で、参照解の長さ（8.8 節）に使う。式はこの設計で導いた（fdtd-numerical-scheme.md 5.5、12 節）。テストで、位相速度から数値微分した値と、軸方向の閉じた式と一致すること、軸の向きが最も遅いこと（立方体と直方体のセル、`2·f_max` まで）を確かめた。
+
 ### 8.8 入口（`WaveField`）
 
 `simulateWaveField(WaveFieldRequest)` が、部屋の寸法、6 面の材質（既定は吸音率 0 の剛壁。使うのは吸音率だけ）、音速、音源、受音点の列、上限周波数、1 波長あたりの点数、計算する長さ（0 より長く 60 秒以下）から、受音点ごとの時系列（内部サンプルレート）、内部サンプルレート、有効帯域の上端（`f_max`）、時刻の原点（0。ステップ 0 の時刻）、入れた励振、格子の要約、面ごとの壁の作り方（材質の識別子と 8.10 節の当てはめの記録）、最後まで計算したかを返す。吸音率が NaN か負の材質があれば、結果を返さない。同じ吸音率の材質は 1 回だけ当てはめる。型は数値解法から切り離してある（architecture.md 6 節の 4 つ目の拡張の口）。サンプル数は `L + ceil((T + d_max/c)·fs)`。`L` は励振のサンプル数、`T` は要求の長さ、`d_max` は音源からいちばん遠い受音点までの距離（m）で、wave-acoustics-design.md 6.1 節のステップ数の式 `ceil((T + d_direct/c + 励振の長さ)/Δt)` と同じである。要求の長さが励振より短くても、励振を途中で切らない。サンプル数が `2²⁴` を超える要求は受け付けない（予算の管理を入れる LF-Step 5 までの仮の上限）。
+
+自由音場の参照解（`WaveFieldRequest::freeFieldReference`。LF-Step 3。既定は偽で、偽なら参照解を計算せず、部屋の計算は参照解を足す前と同じ手順で行う）:
+
+- 長さ: `T_ref = d_max/c + T_exc + k·T_tail`、`T_tail = d_max·(1/v_g,min − 1/c) + T_fade + T_margin`（s）。`T_exc = L/fs` は励振の長さ、`k` は `freeFieldTailMultiple`（1〜16。低域 IR は 1）、`T_fade = 2 ms`、`T_margin = 1 ms`。`v_g,min` は励振の上端での 3 つの軸の向きの群速度の最小値（8.7 節）。上端は、励振のスペクトル（`16384` 点以上、励振の長さの 16 倍以上の 2 のべきの FFT）が最大値の `10⁻⁴`（−80 dB）以上になる最後のビンの次のビンの周波数である。式は hybrid-ir-design.md 4.3 節の案をこの設計で決めたもので、文献の式ではない。
+- 領域: 音源と各受音点を焦点とし、長軸を `c·T_ref` とする回転楕円体の外接箱をすべて含む箱に、各面 8 セル（`freeFieldMarginCells`）を足したもの。セルの境は部屋の格子にそろえ、格子間隔と時間刻みは部屋の格子のものをそのまま使う（`FdtdGrid::withCellCounts`）。領域の壁は剛壁。音源と受音点は、部屋と同じセルの中の位置に置かれる。8 セルにした理由は WaveField.h のコメントと wave-acoustics-validation.md 5.1 節。
+- 返すもの: 受音点ごとの時系列（閉じていない。`ceil(T_ref·fs)` サンプル）、`d_max/c + T_exc`、`T_tail`、`T_ref`、励振の上端、`v_g,min`、領域の格子の要約。閉じるのは `closeFreeFieldReference`: `N = ceil(T_ref·fs)` サンプルを残し、最後の `F = max(1, round(T_fade·fs))` サンプルに `(1 + cos(π·(i + 1)/F))/2`（`i = 0 … F − 1`）を掛ける（サンプル `N − 1` で 0）。
+- 中断と進捗は、部屋と参照の 2 つの計算の更新回数で重みを付けて 1 つにまとめる。
 
 
 
@@ -1067,3 +1078,34 @@ E_壁 = (1/(2c))·Σ_{壁の面} S·Σ_m [ l_m·((u_m^n − u_m^{n−1})/Δt)² 
 
 - Nelder–Mead 法での制約つきの当てはめは R25 VI 節の方法にならった（R25 が当てはめた相手は複素アドミタンスで、吸音率ではない）。目標の作り方、枝の表し方、範囲、選び方はこの設計で決めた。探索の設定は、出荷時の 9 材質で決めた（acoustic-boundary-conditions.md 6.1 節）。
 - 出荷時の材質の当てはめの誤差は acoustic-boundary-conditions.md 6.1 節と known-limitations.md 2.12 節。
+### 8.11 低域 IR（`WaveImpulseResponseGenerator`。LF-Step 3）
+
+FDTD の結果から、ホストのサンプルレートの低域 IR（`h_wave`。mono、left、right の 3 チャンネル）を作る。手順は hybrid-ir-design.md 3.1 節、決めた値は所有者の決定（2026-12-06。development-plan.md 6.4 節）。設定は、上限周波数 `f_max`（既定 400 Hz）、1 波長あたりの点数（8）、ホストのサンプルレート（`clampSampleRate` で収める。`f_max` の 2 倍以上であること。下の 5）、IR の長さ `T_ir`（`wetTimeFrame` と同じく収める）、左右の間隔（0.17 m）、下端 `f_low`（20 Hz）。
+
+1. 受音点: mono は聴取者の位置。left と right は、聴取者の左の向き（`leftDirection`。Orientation.h）に `±0.085 m`（間隔の半分）ずらした点。壁から `0.1 m`（`minDistanceFromFaceM`）より近い座標は、軸ごとに `0.1 m` に収め、収めたことを結果に記録する。
+2. 入口（8.8 節）を、場面の部屋、材質、音速、音源、3 つの受音点、`f_max`、点数、参照解あり（`k = 1`）で呼ぶ。長さは `T_ir + (M + Q + 64)/fs`（`M` は下の `W_top` の長さの半分、`Q` は補間の半分の幅。いずれもサンプル数）。計算の終わりが IR の範囲に影響しないための余裕で、テストで確かめた（wave-acoustics-validation.md 5.1 節の 8）。
+3. 部屋の時系列から、`T_ref` で閉じた参照解を引く（参照解のない時刻は引かない）。
+4. 励振を取り除く（`WaveExcitationRemoval`）。`N` 点の FFT（`N` は「時系列の長さ + `L + M + 64` + `ceil(10·fs/f_low)`」以上の 2 のべき）で
+
+   ```text
+   Y[k] = X[k]·W_top[k]·W_hp[k] / S[k]     （0 ≤ f_k ≤ f_max）、それ以外は 0
+   ```
+
+   `X` は 3 の結果、`S` は入れた励振の数列の複素スペクトル（どちらも計算の最初のステップを `n = 0` とする）。逆変換の `i` 番目のサンプルは、ステップ 0 から `(i − (L + M + 64))/fs` 秒の時刻に当たる。`ceil(10·fs/f_low)` サンプルの 0 は `W_hp` の尾の回り込みを防ぐ（20 Hz で 0.5 秒。尾は約 0.4 秒で `10⁻¹⁶` 以下になる計算）。
+   - `W_top`: 長さ `2M + 1` の対称な FIR（Kaiser 窓の sinc）の周波数特性。遮断は `f_max·2^(−1/3)` と `f_max` の中点、`β = 9`、窓の減衰 `A = β/0.1102 + 8.7`（dB）、`M = ceil((A − 7.95)/(2.285·2π·(f_max − f_max·2^(−1/3))/fs)/2)`。`f_max·2^(−1/3)` まで 1（リプルは `10⁻⁴` 未満、計算値で約 `3×10⁻⁵`）、`f_max` から上は `10⁻⁴` 未満（テストで確かめた）。1 波長 8 点では `M = 203`。Kaiser の長さの式は広く知られた形で、原文とは照合していない。
+   - `W_hp`: 2 次の Butterworth の高域通過を、周波数を前もって歪ませた双一次変換で離散にしたもの。`K = tan(π·f_low/fs)`、`b0 = 1/(1 + √2·K + K²)`、`a1 = 2·(K² − 1)·b0`、`a2 = (1 − √2·K + K²)·b0`、`W_hp(z) = b0·(1 − z⁻¹)²/(1 + a1·z⁻¹ + a2·z⁻²)`（`z = exp(j·2π·f/fs)`）。`f_low` で −3 dB、どの周波数でも大きさは 1 以下、単体では因果的（テストで確かめた）。広く知られた形で、原文とは照合していない。
+   - 直流の近くの桁落ちを避ける形: 励振は直流に零点を 2 つ持つので、`S(z) = (1 − z⁻¹)²·Λ(z)`（`Λ` は励振を 2 回足し上げた数列のスペクトル）と書ける。`W_hp/S = b0/(A(z)·Λ(z))`（`A(z) = 1 + a1·z⁻¹ + a2·z⁻²`）として計算する。0 Hz のビンは `X[0]·W_top[0]·b0/(A(1)·Λ(1))`（`A(1) = 4·K²·b0`）で、0 にはしない。2 回の足し上げの終わりが、最大の値の `10⁻⁹` 以下のときだけこの形を使う（この設計で導いた形）。
+5. 時刻をそろえ、ホストのサンプルレートへ変換する。`t_wet = n·Δt − d_direct/c`（`d_direct` は聴取者までの距離で、3 チャンネルに同じ値）。ホストの `j` 番目のサンプルは、4 の結果の位置 `(j/fs_host + d_direct/c)·fs + L + M + 64`（サンプル）の値を、帯域制限の補間 `k(x) = sinc(x)·I₀(β·sqrt(1 − (x/Q)²))/I₀(β)`（`|x| < Q`、`Q = 6`、`β = 16`）で求め、`fs/fs_host` を掛ける。`k` は 1 サンプルあたり 4096 点の表から線形補間で読む。補間の幅と窓は計測で決めた（wave-acoustics-benchmark.md 8 節の報告 3）。
+   - 振幅: 4 の結果 `y[i]` の離散時間フーリエ変換 `Y(f) = Σ_i y[i]·exp(−j·2π·f·i/fs)` は、帯域の中で、場面の伝達関数（直接音 1 本なら `exp(−j·2π·f·r/c)/r`。単位 1/m）に帯域の重みを掛けたものである（wave-acoustics-validation.md 5.1 節の 1、2）。既存の IR と同じく、1 m の直接音で 1 になる基準である。補間した連続の信号 `y_c(t) = Σ_i y[i]·k(t·fs − i)` のフーリエ変換は、帯域の中で `Y(f)/fs`（補間の誤差を除く）で、それを `fs_host` で標本化した列の離散時間フーリエ変換は `(fs_host/fs)·Y(f)` になる（`y_c` の成分が `fs_host/2` より下にあるとき）。そこで `fs/fs_host`（無次元）を掛け、ホストのレートの IR の離散時間フーリエ変換、つまりその標本をそのまま畳み込んだときの利得を `Y(f)` にそろえる。サンプルレートによらず同じ利得になる。標本化した列の離散時間フーリエ変換と連続の信号のフーリエ変換の関係は、広く知られた標本化の関係で、原文とは照合していない。初めの実装は掛けておらず、利得が `fs_host/fs` 倍（48 kHz と 96 kHz で 6 dB 違う）になっていた（PR #18 のレビュー。テストは wave-acoustics-validation.md 5.1 節の 16）。
+   - 折り返し: 4 の結果は `f_max` より上のビンが 0 なので、`f_max ≤ fs_host/2` なら、変換で折り返すのは、補間の像（`fs` の倍数の付近。最大値の約 `10⁻⁶`）と、4 の結果を有限の長さで切ったことによる漏れだけである。`f_max > fs_host/2`（`fs_host` は収めたあとの値）の設定は受け付けない。要求を作らず、FDTD も計算しない（`waveBandFitsSampleRate`。PR #18 のレビュー。テストは同 5.1 節の 17）。
+6. 末尾の 20 ms を既存の半コサイン（`applyIrFadeOut`）で閉じる。正規化しない。
+
+結果に記録するもの（どれも決まりの計算で、補正には使わない）:
+
+- 時刻 0 より前に切ったエネルギーの比: 4 の結果の `t_wet < 0` の部分のエネルギーと、`0 ≤ t_wet < T_ir` の部分のエネルギーの比（チャンネルごと）。処理全体が因果的でないので出る（hybrid-ir-design.md 3.4 節）。
+- 末尾の減衰: mono を 50 ms の区間に分け、末尾のフェードの直前の区間と最も強い区間のエネルギーの比（dB）。−60 dB に届かなければ「IR の長さが足りない」の印を立てる（hybrid-ir-design.md 3.3 節）。
+- 受音点の位置と収めたかどうか、有効帯域（`f_low`、`f_max·2^(−1/3)`、`f_max`）、部屋と参照解の格子の要約、壁の作り方、`T_ref`、`T_tail`、励振の上端。
+
+場面ごとの直接音の残りの見積もりは記録しない。計画の見積もり（参照解の最後の `T_fade` の区間を、フェードを掛けずに 4 に通したエネルギーの、閉じた参照解を 4 に通したエネルギーに対する比）は、計測で、実際の残りの上限の見積もり `R̂(1)` を下回る条件があったためである（wave-acoustics-benchmark.md 8.1 節、wave-acoustics-validation.md 5.1 節）。
+
+直流: 剛壁の部屋では、音圧だけの更新が入れた体積を保つので（8.5 節）、部屋の応答は 0 Hz に 2 重の極を持つ。励振の 2 重の零点とで打ち消し合い、`W_hp` の 2 重の零点が残っても、IR の和（0 Hz の値）は 0 にならない。吸音の壁の部屋では、一様な静圧だけが残る 1 重の極になり、IR の 0 Hz の値は 0 になる。テストは吸音の壁で行った（wave-acoustics-validation.md 5.1 節の 7）。

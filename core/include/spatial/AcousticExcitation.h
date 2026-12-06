@@ -28,8 +28,16 @@ struct LowPassPulseShape
 {
     // Half the pulse length, in periods of the cutoff frequency.
     static constexpr double halfWidthPeriods = 4.0;
-    // Kaiser window parameter (side lobes about -90 dB).
-    static constexpr double kaiserBeta = 9.0;
+    // Kaiser window parameter. With 15 the side lobes are about -145 dB:
+    // with the cutoff at 1.2 f_max, the pulse is below -146 dB of its gain at
+    // 0 Hz from 2.2 f_max to fs / 2 (8 points per wavelength), and above
+    // -1.3 dB up to f_max. LF-Step 1 used 9 (side lobes about -90 dB);
+    // LF-Step 3 raised it: the slow components above the top of the
+    // excitation arrive after the free-field reference ends, and the
+    // division by the excitation's spectrum lifts what they leak into the
+    // lowest frequencies, so with 9 the residual direct sound reached
+    // -80 dB 13 m away (docs/wave-acoustics-validation.md 5.1).
+    static constexpr double kaiserBeta = 15.0;
     // Longest half length accepted, in samples (2^20; the pulse then has at
     // most 2^21 + 1 samples, 16 MiB). It is reached only when the cutoff is
     // a tiny fraction of the sample rate (fs / fc above 2^18), far from any
@@ -50,8 +58,10 @@ struct LowPassPulseShape
 // samples): d[n] = g[n] - 2 g[n-1] + g[n-2]. Its sum and the sum of its
 // running sums are 0, so it puts no net volume into a closed room and leaves
 // no constant pressure (fdtd-numerical-scheme.md 6.4). Its centre is sample
-// m + 1. Empty when lowPassPulse is. This is the provisional excitation of
-// LF-Step 1; the final band-limited excitation is decided in LF-Step 3.
+// m + 1. Empty when lowPassPulse is. With the cutoff at 1.2 times the
+// maximum frequency it is the excitation of the wave simulation
+// (simulateWaveField): the provisional choice of LF-Step 1, kept in LF-Step 3
+// with its two zeros at DC and a deeper stop band (acoustic-model.md 8.3).
 [[nodiscard]] std::vector<double> differencedLowPassPulse (double sampleRateHz, double cutoffHz);
 
 // A point source on a grid: its position, its eight cells and its signal.

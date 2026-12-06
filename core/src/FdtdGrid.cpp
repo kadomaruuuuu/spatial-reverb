@@ -87,6 +87,20 @@ FdtdGrid::FdtdGrid (const RoomDimensions& roomSize, std::array<std::size_t, fdtd
     }
 }
 
+FdtdGrid::FdtdGrid (std::array<std::size_t, fdtdAxisCount> cellCounts, std::array<double, fdtdAxisCount> spacing, double speed, double step) noexcept
+    : room { static_cast<double> (cellCounts[0]) * spacing[0], static_cast<double> (cellCounts[1]) * spacing[1],
+             static_cast<double> (cellCounts[2]) * spacing[2] },
+      soundSpeed (speed), counts (cellCounts), spacings (spacing), timeStep (step)
+{
+    // The same expression as the other constructor, so that equal spacings
+    // and time steps give equal Courant numbers to the bit.
+    for (std::size_t axis = 0; axis < fdtdAxisCount; ++axis)
+    {
+        const auto courant = soundSpeed * timeStep / spacings[axis];
+        courant2[axis] = courant * courant;
+    }
+}
+
 std::optional<FdtdGrid> FdtdGrid::create (const RoomDimensions& room, double speedOfSoundMetresPerSecond, const FdtdGridSettings& settings)
 {
     if (! validRoom (room) || ! isPositiveFinite (speedOfSoundMetresPerSecond) || ! isPositiveFinite (settings.maximumFrequencyHz)
@@ -133,6 +147,13 @@ std::optional<FdtdGrid> FdtdGrid::withTimeStep (const RoomDimensions& room, std:
     if (! (grid.stabilityNumber() <= 1.0 + stabilityTolerance))
         return std::nullopt;
     return grid;
+}
+
+std::optional<FdtdGrid> FdtdGrid::withCellCounts (std::array<std::size_t, fdtdAxisCount> cellCounts) const
+{
+    if (! withinCellLimit (cellCounts))
+        return std::nullopt;
+    return FdtdGrid (cellCounts, spacings, soundSpeed, timeStep);
 }
 
 double FdtdGrid::stabilityNumber() const noexcept
@@ -182,20 +203,14 @@ FdtdPointWeights FdtdGrid::pointWeights (const Vec3& positionM) const noexcept
     return weights;
 }
 
-double FdtdGrid::phaseVelocity (double frequencyHz, const Vec3& direction) const noexcept
+double FdtdGrid::waveNumber (double omega, const std::array<double, fdtdAxisCount>& unit) const noexcept
 {
     const auto nan = std::numeric_limits<double>::quiet_NaN();
-    const auto norm = length (direction);
-    if (! isPositiveFinite (frequencyHz) || ! isPositiveFinite (norm))
-        return nan;
-
-    const auto omega = 2.0 * std::numbers::pi * frequencyHz;
     const auto halfPhase = 0.5 * omega * timeStep;
     if (halfPhase >= 0.5 * std::numbers::pi)
         return nan;
     const auto target = std::sin (halfPhase) * std::sin (halfPhase);
 
-    const std::array<double, fdtdAxisCount> unit { std::abs (direction.x) / norm, std::abs (direction.y) / norm, std::abs (direction.z) / norm };
     const auto dispersion = [this, &unit] (double k) noexcept
     {
         double sum = 0.0;
@@ -227,7 +242,67 @@ double FdtdGrid::phaseVelocity (double frequencyHz, const Vec3& direction) const
         else
             high = middle;
     }
-    return omega / (0.5 * (low + high));
+    return 0.5 * (low + high);
+}
+
+namespace
+{
+// |direction| / norm per axis, or empty when the direction is zero or not
+// finite.
+std::optional<std::array<double, fdtdAxisCount>> unitComponents (const Vec3& direction) noexcept
+{
+    const auto norm = length (direction);
+    if (! isPositiveFinite (norm))
+        return std::nullopt;
+    return std::array<double, fdtdAxisCount> { std::abs (direction.x) / norm, std::abs (direction.y) / norm, std::abs (direction.z) / norm };
+}
+} // namespace
+
+double FdtdGrid::phaseVelocity (double frequencyHz, const Vec3& direction) const noexcept
+{
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto unit = unitComponents (direction);
+    if (! isPositiveFinite (frequencyHz) || ! unit)
+        return nan;
+
+    const auto omega = 2.0 * std::numbers::pi * frequencyHz;
+    const auto k = waveNumber (omega, *unit);
+    return std::isnan (k) ? nan : omega / k;
+}
+
+double FdtdGrid::groupVelocity (double frequencyHz, const Vec3& direction) const noexcept
+{
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto unit = unitComponents (direction);
+    if (! isPositiveFinite (frequencyHz) || ! unit)
+        return nan;
+
+    const auto omega = 2.0 * std::numbers::pi * frequencyHz;
+    const auto k = waveNumber (omega, *unit);
+    if (std::isnan (k))
+        return nan;
+
+    const auto denominator = std::sin (omega * timeStep);
+    double sum = 0.0;
+    for (std::size_t axis = 0; axis < fdtdAxisCount; ++axis)
+    {
+        const auto component = soundSpeed * soundSpeed * timeStep * std::sin (k * (*unit)[axis] * spacings[axis]) / (spacings[axis] * denominator);
+        sum += component * component;
+    }
+    return std::sqrt (sum);
+}
+
+double FdtdGrid::slowestAxialGroupVelocity (double frequencyHz) const noexcept
+{
+    auto slowest = std::numeric_limits<double>::infinity();
+    for (const auto& axis : { Vec3 { 1.0, 0.0, 0.0 }, Vec3 { 0.0, 1.0, 0.0 }, Vec3 { 0.0, 0.0, 1.0 } })
+    {
+        const auto velocity = groupVelocity (frequencyHz, axis);
+        if (! (velocity > 0.0))
+            return std::numeric_limits<double>::quiet_NaN();
+        slowest = std::min (slowest, velocity);
+    }
+    return slowest;
 }
 
 } // namespace spatial

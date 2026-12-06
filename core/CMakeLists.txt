@@ -30,6 +30,7 @@ add_library(spatial_core STATIC
     src/SimulationScene.cpp
     src/Version.cpp
     src/WaveField.cpp
+    src/WaveImpulseResponseGenerator.cpp
     src/WavWriter.cpp)
 add_library(spatial::core ALIAS spatial_core)
 

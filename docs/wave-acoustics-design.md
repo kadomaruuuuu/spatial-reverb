@@ -1,6 +1,6 @@
 # 低域の波動音響シミュレーション 全体設計
 
-状態: LF-Step 0（現状調査と基本設計）は承認された（2026-12-05、Pull Request #13）。LF-Step 1 で、剛壁の FDTD の参照実装（4.2 節の表の上から 5 つと、4.3 節の入口 `WaveField`）を作った（2026-12-05、Pull Request #14 でマージ）。LF-Step 2 で、吸音の壁（`FdtdBoundaryCondition`）と、吸音率からアドミタンスへの変換（`AcousticImpedanceModel`）を作り、入口に 6 面の材質を足した（2026-12-06 に承認、Pull Request #17）。それ以外の機能（低域 IR、合成、予算、キャッシュ、プラグインと画面）は、まだ計画であり、実装していない。数値のうち「試算」「使い捨ての確認」と書いたものは、製品のコードの結果ではない。製品のコードの結果は fdtd-numerical-scheme.md 14 節、acoustic-boundary-conditions.md 6.1、7.3 節、wave-acoustics-validation.md 2.1、3.1、4.1 節、wave-acoustics-benchmark.md 7 節にある。
+状態: LF-Step 0（現状調査と基本設計）は承認された（2026-12-05、Pull Request #13）。LF-Step 1 で、剛壁の FDTD の参照実装（4.2 節の表の上から 5 つと、4.3 節の入口 `WaveField`）を作った（2026-12-05、Pull Request #14 でマージ）。LF-Step 2 で、吸音の壁（`FdtdBoundaryCondition`）と、吸音率からアドミタンスへの変換（`AcousticImpedanceModel`）を作り、入口に 6 面の材質を足した（2026-12-06 に承認、Pull Request #17）。LF-Step 3 で、低域 IR の生成（`WaveImpulseResponseGenerator`）、入口の自由音場の参照解、CLI の `--wave-ir` を作った（レビュー待ち）。それ以外の機能（合成、予算、キャッシュ、プラグインと画面）は、まだ計画であり、実装していない。数値のうち「試算」「使い捨ての確認」と書いたものは、製品のコードの結果ではない。製品のコードの結果は fdtd-numerical-scheme.md 14 節、acoustic-boundary-conditions.md 6.1、7.3 節、wave-acoustics-validation.md 2.1、3.1、4.1、4.2、5.1 節、wave-acoustics-benchmark.md 7、8 節にある。
 
 ## 0. 文書の一覧
 
@@ -116,13 +116,13 @@ SimulationSettings（部屋、材質、音源、聴取者、空気、IR の長�
 |---|---|---|
 | `FdtdGrid` | 部屋の寸法、上限周波数、1 波長あたりの点数から、格子間隔（軸ごと）、格子数、時間刻みを決める。CFL 条件を確かめる | 1（実装済み） |
 | `FdtdSolver` | 1 スレッドの参照実装。内部の更新、剛壁、音源の加算、受音点の読み出し。中断と進捗は関数で受け取る | 1（実装済み） |
-| `AcousticExcitation` | 励振の波形、点音源の強さ、8 セルへの配分 | 1（実装済み。仮の励振。帯域制限の正式な形は 3） |
+| `AcousticExcitation` | 励振の波形、点音源の強さ、8 セルへの配分 | 1（実装済み。3 で窓の `β` を 15 にして正式な形にした） |
 | `AcousticReceiver` | 受音点の補間（モノラル 1 点、ステレオ 2 点。点の数は可変） | 1（実装済み） |
 | `ModalAnalyzer` | 剛壁の直方体のモードの解析値、離散系の固有周波数、スペクトルのピークの検出 | 1（実装済み。画面用は 7） |
-| `WaveField` | 4.3 節の入口の型（`WaveFieldRequest`、`WaveFieldResult`）と関数 `simulateWaveField`。LF-Step 1 では剛壁の FDTD を呼ぶだけ | 1（実装済み。材質は 2、低域 IR は 3 で足す） |
+| `WaveField` | 4.3 節の入口の型（`WaveFieldRequest`、`WaveFieldResult`）と関数 `simulateWaveField`。LF-Step 1 では剛壁の FDTD を呼ぶだけ | 1（実装済み。材質は 2、自由音場の参照解は 3 で足した） |
 | `FdtdBoundaryCondition` | 境界のセルの更新（抵抗、RLC の枝） | 2 |
 | `AcousticImpedanceModel` | `AcousticMaterial` の吸音率から境界の係数を作る。前提と外挿の記録 | 2 |
-| `WaveImpulseResponseGenerator` | 直接音の分離、励振の除去、サンプルレート変換、末尾の処理、低域 IR | 3 |
+| `WaveImpulseResponseGenerator` | 直接音の分離、励振の除去、サンプルレート変換、末尾の処理、低域 IR | 3（実装済み） |
 | `HybridIrCombiner` | 低域 IR と幾何音響の IR の合成。Early / Late への配分 | 4 |
 | `CrossoverFrequencyEstimator` | Auto のクロスオーバー周波数（シュレーダー周波数、部屋、予算から） | 4 |
 | `SimulationBudgetEstimator` | セル数、メモリ、ステップ数、更新回数、推定時間。上限との比較 | 5（式は 1 から使う） |
@@ -263,8 +263,8 @@ FDTD をオーディオスレッドで実行しない。`SimulationManager` の�
 |---|---|---|---|
 | 1 | 「拡張の口は 3 つだけ」に、波動音響の入口を 4 つ目として足してよいか | 足す。CLAUDE.md と architecture.md 6 節を、実装する LF-Step で直す | 決定（2026-12-05。推す案のとおり） |
 | 2 | クロスオーバーの位相の扱い（12 節の 2） | ゼロ位相の重み（遅延なし、時刻 0 より前は切る）。試聴でだめなら替える | 4 |
-| 3 | 低域のステレオ（12 節の 3） | 仕様どおり 2 点の受音点。モノラルは中央の 1 点で、方式によらず同じ。モノラルへ足したときの低域の減り方を測って書く | 3 |
-| 4 | 2 点の間隔（仕様は 0.18 m、既存の後期残響は 0.17 m） | 既存の 0.17 m にそろえる。同じ量に 2 つの値を持たないため | 3 |
+| 3 | 低域のステレオ（12 節の 3） | 仕様どおり 2 点の受音点。モノラルは中央の 1 点で、方式によらず同じ。モノラルへ足したときの低域の減り方を測って書く | 決定（2026-12-06。推す案のとおり。減り方は 315 Hz までで最大 −0.65 dB。known-limitations.md 2.13 節） |
+| 4 | 2 点の間隔（仕様は 0.18 m、既存の後期残響は 0.17 m） | 既存の 0.17 m にそろえる。同じ量に 2 つの値を持たないため | 決定（2026-12-06。推す案のとおり） |
 | 5 | 低域の Early / Late の分け方（12 節の 4） | 時間の窓で分ける。境目は 80 ms を候補にして LF-Step 4 で決める | 4 |
 | 6 | 吸音率からインピーダンスへの変換（12 節の 5） | 拡散入射で合わせる実数のインピーダンスから始める。吸音率が約 0.95 を超える値は 0.95 として扱い、画面に出す | 決定（2026-12-05。推す案のとおり。0.951 で頭打ちにし、結果に記録する。画面に出すのは LF-Step 7。development-plan.md 6.3 節） |
 | 7 | 125 Hz より下の吸音率 | 125 Hz の値をそのまま使い、外挿と表示する。材質の形式は変えない | 決定（2026-12-05。推す案のとおり。当てはめの目標で 31.25 Hz から 125 Hz までを同じ値にし、結果に外挿の境を記録する。development-plan.md 6.3 節） |
@@ -279,6 +279,8 @@ FDTD をオーディオスレッドで実行しない。`SimulationManager` の�
 - 経緯: LF-Step 0 の完了報告で、この 3 項目の判断を所有者に求めた。所有者は同じ日に、作業のセッションの中で「3 つとも推す案で」と答えた。そのあとで、決定をこの文書、development-plan.md 6.1 節、architecture.md 6 節、CLAUDE.md、Pull Request #13 の説明に書いた。
 - Pull Request #13 のレビュー（2026-12-05）は、決定の経緯が Pull Request の中から確かめられないことを指摘した。上の経緯は、その指摘を受けて書き足したものである。レビューも、3 項目の扱いそのものには賛成している。
 - ほかの 8 項目（11 は済み）は、それぞれの期限の LF-Step までに決める。
+
+所有者の決定（2026-12-06）: 3、4 は推す案のとおりにする。LF-Step 3 の計画で、ほかに 2 つを決めた（直接音の残りの基準と、低域の下端。hybrid-ir-design.md 3.4、4.3 節。development-plan.md 6.4 節）。
 
 わかっていないこと:
 

@@ -46,6 +46,9 @@ TEST_CASE ("Without options the CLI uses its defaults", "[cli]")
     CHECK_FALSE (options.source.has_value());
     CHECK_FALSE (options.yawDegrees.has_value());
     CHECK_FALSE (options.scattering.has_value());
+    CHECK (options.waveIr.empty());
+    CHECK (options.waveMaximumFrequencyHz == 400.0);
+    CHECK (options.wavePointsPerWavelength == 8.0);
 }
 
 TEST_CASE ("The CLI reads every option", "[cli]")
@@ -54,7 +57,7 @@ TEST_CASE ("The CLI reads every option", "[cli]")
                                  "--listener", "6,5,1.2", "--yaw", "-45", "--pitch", "10", "--temperature", "25", "--humidity", "70", "--quality",
                                  "draft", "--rays", "1000", "--max-reflections", "64", "--seed", "7", "--ism-order", "5", "--playback", "speakers", "--separation", "0.5",
                                  "--receiver-radius", "0.2", "--scattering", "0.4", "--threads", "4", "--length", "3.5", "--rate", "96000", "--mono", "--split", "--quiet",
-                                 "-o", "out/hall.wav" });
+                                 "--wave-ir", "out/hall-low.wav", "--wave-max-frequency", "250", "--wave-points-per-wavelength", "10", "-o", "out/hall.wav" });
     REQUIRE (result.error.empty());
     const auto& options = result.options;
     CHECK (options.room.widthM == 12.0);
@@ -88,6 +91,18 @@ TEST_CASE ("The CLI reads every option", "[cli]")
     CHECK (options.parts == OutputParts::split);
     CHECK (options.quiet);
     CHECK (options.output == "out/hall.wav");
+    CHECK (options.waveIr == "out/hall-low.wav");
+    CHECK (options.waveMaximumFrequencyHz == 250.0);
+    CHECK (options.wavePointsPerWavelength == 10.0);
+
+    // The low-frequency IR takes the main output's rate and length.
+    const auto wave = spatial::cli::makeWaveSettings (options);
+    CHECK (wave.maximumFrequencyHz == 250.0);
+    CHECK (wave.pointsPerWavelength == 10.0);
+    CHECK (wave.sampleRateHz == 96000.0);
+    CHECK (wave.lengthSeconds == 3.5);
+    CHECK (wave.earDistanceM == spatial::WaveImpulseResponseSettings().earDistanceM);
+    CHECK (wave.lowerEdgeHz == spatial::WaveImpulseResponseSettings::defaultLowerEdgeHz);
 
     const auto paths = spatial::cli::outputPaths (options);
     REQUIRE (paths.size() == 3);
@@ -112,7 +127,8 @@ TEST_CASE ("The CLI refuses bad arguments with a message", "[cli]")
                              { "--quality", "best" }, { "--rays", "0" }, { "--rays", "-5" }, { "--max-reflections", "-1" },
                              { "--ism-order", "7" }, { "--ism-order", "-1" }, { "--seed", "1.5" }, { "--threads", "two" },
                              { "--scattering", "1.5" }, { "--scattering", "-0.1" }, { "--playback", "binaural" }, { "--playback", "Speakers" },
-                             { "--playback", "" } })
+                             { "--playback", "" }, { "--wave-max-frequency", "0" }, { "--wave-max-frequency", "-100" },
+                             { "--wave-max-frequency", "nan" }, { "--wave-points-per-wavelength", "0" }, { "--wave-points-per-wavelength", "eight" } })
     {
         std::vector<std::string_view> arguments { "-o", "x.wav" };
         arguments.insert (arguments.end(), bad.begin(), bad.end());
@@ -120,6 +136,19 @@ TEST_CASE ("The CLI refuses bad arguments with a message", "[cli]")
         CAPTURE (std::string (*bad.begin()), std::string (*(bad.begin() + 1)));
         CHECK (result.error.starts_with ("invalid value for "));
     }
+}
+
+TEST_CASE ("The CLI refuses a low-frequency band above half the sample rate", "[cli]")
+{
+    // Above half the rate the low-frequency IR would fold back
+    // (hybrid-ir-design.md 3.2; PR #18's review). Checked only with --wave-ir.
+    const auto message = std::string ("--wave-max-frequency must be at most half of the sample rate (--rate)");
+    CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "8000", "--wave-max-frequency", "5000" }).error == message);
+    CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "8000", "--wave-max-frequency", "4000.5" }).error == message);
+    CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "8000", "--wave-max-frequency", "4000" }).error.empty());
+    CHECK (parse ({ "-o", "x.wav", "--rate", "8000", "--wave-max-frequency", "5000" }).error.empty());
+    // The rate is clamped as the IR's is (8 kHz at least).
+    CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "1000", "--wave-max-frequency", "4000" }).error.empty());
 }
 
 TEST_CASE ("The CLI scene places source and listener and faces the listener to the source", "[cli]")

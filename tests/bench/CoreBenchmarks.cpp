@@ -25,6 +25,8 @@
 #include <spatial/RiecKemar080.h>
 #include <spatial/RoomModel.h>
 #include <spatial/SimulationScene.h>
+#include <spatial/WaveField.h>
+#include <spatial/WaveImpulseResponseGenerator.h>
 
 #include "CliOptions.h"
 
@@ -43,6 +45,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -2129,5 +2132,381 @@ TEST_CASE ("FDTD interpolation near absorbing walls report", "[report][fdtd]")
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Low-frequency IR, LF-Step 3 (docs/wave-acoustics-benchmark.md 8,
+// docs/wave-acoustics-validation.md 5.1).
+
+namespace
+{
+double waveDb (double ratio)
+{
+    return ratio > 0.0 ? 10.0 * std::log10 (ratio) : -std::numeric_limits<double>::infinity();
+}
+
+std::vector<double> waveDifference (std::vector<double> a, std::span<const double> b)
+{
+    a.resize (std::max (a.size(), b.size()), 0.0);
+    for (std::size_t n = 0; n < b.size(); ++n)
+        a[n] -= b[n];
+    return a;
+}
+
+spatial::WaveBand waveBenchBand (double maximumFrequencyHz)
+{
+    return { spatial::WaveImpulseResponseSettings::defaultLowerEdgeHz, spatial::WaveTopWeightShape::flatUpperRatio * maximumFrequencyHz,
+             maximumFrequencyHz };
+}
+
+double secondsFrom (std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+}
+} // namespace
+
+// Validation 5, item 4b, in full: the criterion of the LF-Step 3 plan
+// (owner's decision 2026-12-06, hybrid-ir-design.md 4.3). With ref_k the
+// reference closed at d_max / c + T_exc + k T_tail and E() the energy after
+// the excitation removal and the weights, relative to that of ref_1:
+//   R^(1) = (sqrt(E(ref_8 - ref_1)) + sqrt(Delta(4)))^2 <= -80 dB,
+//   Delta(1) >= Delta(2) >= Delta(4), unless the earlier one is <= -100 dB,
+//   Delta(4) <= -90 dB,
+// with Delta(k) = E(ref_2k - ref_k). The candidate estimate per scene (the
+// reference's last freeFieldFadeSeconds, not faded, through the same chain)
+// could be used as an estimate only if it were at least R^(1) in every
+// condition here; it was not, so the generator does not record it.
+TEST_CASE ("Wave IR reference length convergence report", "[report][fdtd]")
+{
+    constexpr double multiple = 8.0;
+    struct Direction
+    {
+        const char* name;
+        spatial::Vec3 vector;
+    };
+    const std::array<Direction, 4> directions { { { "axis", { 1.0, 0.0, 0.0 } },
+                                                  { "face diagonal", { 1.0, 1.0, 0.0 } },
+                                                  { "space diagonal", { 1.0, 1.0, 1.0 } },
+                                                  { "oblique", { 0.8, 0.5, 0.33 } } } };
+    // The source's place in its cell (fractions of a cell); the receivers
+    // fall where the distances put them.
+    const std::array<spatial::Vec3, 2> offsets { { { 0.5, 0.5, 0.5 }, { 0.13, 0.71, 0.38 } } };
+    struct Band
+    {
+        double maximumFrequencyHz;
+        std::vector<double> distancesM;
+    };
+    // Up to the diagonal of the CLI's default room (10 x 8 x 4 m) at 200 Hz;
+    // up to 4 m at 400 Hz (memory: the box grows with the distance).
+    const auto roomDiagonalM = std::sqrt (10.0 * 10.0 + 8.0 * 8.0 + 4.0 * 4.0);
+    const std::array<Band, 2> bands { { { 200.0, { 0.2, 0.5, 1.0, 2.0, 4.0, 8.0, roomDiagonalM } }, { 400.0, { 0.2, 0.5, 1.0, 2.0, 4.0 } } } };
+    const spatial::RoomDimensions room { 15.0, 15.0, 15.0 };
+
+    std::cout << std::fixed << "Wave IR reference length convergence, L = " << multiple << ", 8 points per wavelength, c = " << fdtdSoundSpeed
+              << " m/s (energies in dB of the direct sound's, after the removal and the weights)\n";
+    int conditions = 0;
+    int failed = 0;
+    int estimateBelow = 0;
+    double worstBound = -std::numeric_limits<double>::infinity();
+    for (const auto& band : bands)
+        for (std::size_t o = 0; o < offsets.size(); ++o)
+            for (const auto& direction : directions)
+            {
+                const auto grid = spatial::FdtdGrid::create (room, fdtdSoundSpeed, { band.maximumFrequencyHz, 8.0 });
+                REQUIRE (grid.has_value());
+                const spatial::Vec3 source { (4.0 + offsets[o].x) * grid->spacingM (0), (4.0 + offsets[o].y) * grid->spacingM (1),
+                                             (4.0 + offsets[o].z) * grid->spacingM (2) };
+                spatial::WaveFieldRequest request;
+                request.room = room;
+                request.speedOfSoundMetresPerSecond = fdtdSoundSpeed;
+                request.sourcePositionM = source;
+                for (const auto d : band.distancesM)
+                    request.receiverPositionsM.push_back (source + spatial::normalized (direction.vector) * d);
+                request.maximumFrequencyHz = band.maximumFrequencyHz;
+                request.pointsPerWavelength = 8.0;
+                request.durationSeconds = 0.002;
+                request.freeFieldReference = true;
+                request.freeFieldTailMultiple = multiple;
+                const auto start = std::chrono::steady_clock::now();
+                const auto result = spatial::simulateWaveField (request);
+                REQUIRE (result.has_value());
+                REQUIRE (result->completed);
+                const auto fs = result->sampleRateHz;
+                const spatial::WaveExcitationRemoval removal (result->excitation, fs, waveBenchBand (band.maximumFrequencyHz));
+                REQUIRE (removal.valid());
+                const auto& box = result->freeFieldGrid;
+                std::cout << "  " << std::setprecision (0) << band.maximumFrequencyHz << " Hz, " << direction.name << ", source offset ("
+                          << std::setprecision (2) << offsets[o].x << ", " << offsets[o].y << ", " << offsets[o].z << ") cell: reference "
+                          << box.cellCounts[0] << " x " << box.cellCounts[1] << " x " << box.cellCounts[2] << ", T_tail " << std::setprecision (4)
+                          << result->freeFieldTailSeconds << " s, T_ref(8) " << result->freeFieldReferenceSeconds << " s, " << std::setprecision (1)
+                          << secondsFrom (start) << " s\n"
+                          << "      d m   E(8-1)   D(1)    D(2)    D(4)    R^(1)  1 2 3  estimate  >= R^\n";
+                for (std::size_t r = 0; r < band.distancesM.size(); ++r)
+                {
+                    const auto& open = result->freeFieldSignals[r];
+                    const auto reference = [&] (double k)
+                    { return spatial::closeFreeFieldReference (open, fs, result->freeFieldBaseSeconds + k * result->freeFieldTailSeconds); };
+                    const auto ref1 = reference (1.0);
+                    const auto ref2 = reference (2.0);
+                    const auto ref4 = reference (4.0);
+                    const auto ref8 = reference (multiple);
+                    const auto direct = removal.processedEnergy (ref1);
+                    const auto e = [&] (const std::vector<double>& a, const std::vector<double>& b) { return removal.processedEnergy (waveDifference (a, b)) / direct; };
+                    const auto toLongest = e (ref8, ref1);
+                    const auto delta1 = e (ref2, ref1);
+                    const auto delta2 = e (ref4, ref2);
+                    const auto delta4 = e (ref8, ref4);
+                    const auto bound = std::pow (std::sqrt (toLongest) + std::sqrt (delta4), 2.0);
+                    const auto first = waveDb (bound) <= -80.0;
+                    const auto second = (waveDb (delta1) <= -100.0 || delta1 >= delta2) && (waveDb (delta2) <= -100.0 || delta2 >= delta4);
+                    const auto third = waveDb (delta4) <= -90.0;
+                    // The candidate estimate: the reference's fade part, not
+                    // faded, through the same chain.
+                    const auto fadeSamples = std::min (ref1.size(), static_cast<std::size_t> (std::max (1.0, std::round (spatial::freeFieldFadeSeconds * fs))));
+                    std::vector<double> fadePart (ref1.size(), 0.0);
+                    for (std::size_t n = ref1.size() - fadeSamples; n < ref1.size(); ++n)
+                        fadePart[n] = open[n];
+                    const auto estimate = removal.processedEnergy (fadePart) / direct;
+                    ++conditions;
+                    failed += first && second && third ? 0 : 1;
+                    estimateBelow += estimate >= bound ? 0 : 1;
+                    worstBound = std::max (worstBound, waveDb (bound));
+                    std::cout << "    " << std::setw (6) << std::setprecision (2) << band.distancesM[r] << std::setprecision (1) << std::setw (8)
+                              << waveDb (toLongest) << std::setw (8) << waveDb (delta1) << std::setw (8) << waveDb (delta2) << std::setw (8)
+                              << waveDb (delta4) << std::setw (8) << waveDb (bound) << "  " << (first ? "o" : "x") << " " << (second ? "o" : "x") << " "
+                              << (third ? "o" : "x") << std::setw (9) << waveDb (estimate) << "   " << (estimate >= bound ? "yes" : "no") << "\n";
+                }
+            }
+    std::cout << "  " << conditions << " conditions, " << failed << " failing the criterion, worst R^(1) " << std::setprecision (1) << worstBound
+              << " dB; the estimate below R^(1) in " << estimateBelow << "\n";
+}
+
+// The three low edges (hybrid-ir-design.md 3.4): the gain of the division
+// |W_low / S| (against 1 / max |S|: what the division multiplies noise by,
+// relative to the band's peak) and the energy before the arrival in the
+// weights' own impulse responses (W_top alone, and W_top times each low
+// edge), so that the part of W_top and that of the low edge are apart.
+TEST_CASE ("Wave IR low edge report", "[report][fdtd]")
+{
+    std::cout << std::fixed << "Wave IR low edges, 8 points per wavelength, lower edge "
+              << spatial::WaveImpulseResponseSettings::defaultLowerEdgeHz << " Hz\n";
+    for (const auto maximumFrequency : { 200.0, 400.0 })
+    {
+        const auto grid = spatial::FdtdGrid::create ({ 10.0, 8.0, 4.0 }, fdtdSoundSpeed, { maximumFrequency, 8.0 });
+        REQUIRE (grid.has_value());
+        const auto fs = grid->sampleRateHz();
+        const auto excitation = spatial::differencedLowPassPulse (fs, 1.2 * maximumFrequency);
+        const auto band = waveBenchBand (maximumFrequency);
+        double largestS = 0.0;
+        for (double f = 0.5; f <= maximumFrequency; f += 0.5)
+            largestS = std::max (largestS, std::abs (fdtdDtft (excitation, fs, f, excitation.size())));
+        std::cout << "  f_max " << std::setprecision (0) << maximumFrequency << " Hz, fs " << std::setprecision (1) << fs
+                  << " Hz; division gain in dB (high-pass: causal and zero-phase have the same magnitude)\n"
+                  << "      f Hz   |S| dB   high-pass   none\n";
+        for (const auto f : { 1.0, 2.0, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0 })
+        {
+            if (f > maximumFrequency)
+                break;
+            const auto s = std::abs (fdtdDtft (excitation, fs, f, excitation.size()));
+            const auto highPass = std::abs (spatial::waveHighPassResponse (f, fs, band.lowerHz));
+            std::cout << "    " << std::setw (6) << std::setprecision (0) << f << std::setprecision (1) << std::setw (9)
+                      << 20.0 * std::log10 (s / largestS) << std::setw (11) << 20.0 * std::log10 (highPass * largestS / s) << std::setw (8)
+                      << 20.0 * std::log10 (largestS / s) << "\n";
+        }
+
+        // W_top alone, from its taps (centre at time 0).
+        const auto taps = spatial::waveTopWeightTaps (fs, maximumFrequency);
+        const auto half = taps.size() / 2;
+        double topBefore = 0.0;
+        double topTotal = 0.0;
+        for (std::size_t n = 0; n < taps.size(); ++n)
+        {
+            topTotal += taps[n] * taps[n];
+            if (n < half)
+                topBefore += taps[n] * taps[n];
+        }
+        std::cout << "    energy before the arrival: W_top alone " << std::setprecision (4) << 100.0 * topBefore / topTotal << " %\n";
+        for (const auto& [edge, name] : { std::pair { spatial::WaveLowEdge::causalHighPass, "causal high-pass" },
+                                          std::pair { spatial::WaveLowEdge::zeroPhaseHighPass, "zero-phase high-pass" },
+                                          std::pair { spatial::WaveLowEdge::none, "none" } })
+        {
+            const spatial::WaveExcitationRemoval removal (excitation, fs, band, edge);
+            const auto y = removal.process (excitation, excitation.size() + removal.leadSamples() + removal.tailSamples());
+            double before = 0.0;
+            double total = 0.0;
+            for (std::size_t i = 0; i < y.size(); ++i)
+            {
+                total += y[i] * y[i];
+                if (i < removal.leadSamples())
+                    before += y[i] * y[i];
+            }
+            std::cout << "      W_top x " << std::setw (21) << std::left << name << std::right << std::setprecision (4) << 100.0 * before / total
+                      << " %, of which the low edge " << std::showpos << 100.0 * (before / total - topBefore / topTotal) << std::noshowpos << " %\n";
+        }
+    }
+}
+
+// The interpolation to the host's rate (step 5): the largest error of
+// interpolated sinusoids in the band (f_max / fs = 0.95 / (N sqrt(3)) for N
+// points per wavelength: 0.0686 at 8, 0.0914 at 6), and the kernel's
+// spectrum at the first two images. The default (6, 16) was chosen from
+// this report: the error below 1e-4 at 6 points per wavelength.
+TEST_CASE ("Wave IR resampling accuracy report", "[report][fdtd]")
+{
+    std::cout << std::scientific << std::setprecision (2) << "Wave IR resampling: Kaiser-windowed sinc, table of "
+              << spatial::BandLimitedInterpolator::tableResolution << " points per sample\n"
+              << "     Q   beta   error to 0.0686 fs   to 0.0914 fs   |K| at images (1 and 2) to 0.0914\n";
+    const std::array<std::pair<std::size_t, double>, 7> kernels { { { 4, 12.0 }, { 4, 16.0 }, { 6, 12.0 }, { 6, 16.0 }, { 6, 20.0 }, { 8, 16.0 }, { 8, 20.0 } } };
+    for (const auto& [width, beta] : kernels)
+    {
+        const spatial::BandLimitedInterpolator interpolator (width, beta);
+        std::array<double, 2> errors {};
+        const std::array<double, 2> edges { 0.95 / (8.0 * std::sqrt (3.0)), 0.95 / (6.0 * std::sqrt (3.0)) };
+        std::vector<double> signal (400);
+        for (std::size_t e = 0; e < edges.size(); ++e)
+            for (int k = 0; k <= 40; ++k)
+            {
+                const auto nu = edges[e] * k / 40.0;
+                for (std::size_t n = 0; n < signal.size(); ++n)
+                    signal[n] = std::cos (2.0 * std::numbers::pi * nu * static_cast<double> (n) + 0.3);
+                for (double position = 150.0; position < 250.0; position += 1.0 / 97.0)
+                    errors[e] = std::max (errors[e], std::abs (interpolator.at (signal, position) - std::cos (2.0 * std::numbers::pi * nu * position + 0.3)));
+            }
+        // The kernel, read through at() on a unit impulse.
+        std::vector<double> impulse (64, 0.0);
+        impulse[32] = 1.0;
+        const auto step = 1.0 / 512.0;
+        const auto spectrum = [&] (double nu)
+        {
+            double sum = 0.0;
+            for (double x = -static_cast<double> (width); x <= static_cast<double> (width); x += step)
+                sum += interpolator.at (impulse, 32.0 + x) * std::cos (2.0 * std::numbers::pi * nu * x) * step;
+            return sum;
+        };
+        double image = 0.0;
+        for (const auto centre : { 1.0, 2.0 })
+            for (double nu = centre - edges[1]; nu <= centre + edges[1]; nu += edges[1] / 20.0)
+                image = std::max (image, std::abs (spectrum (nu)));
+        std::cout << "    " << std::setw (2) << width << "  " << std::fixed << std::setprecision (0) << std::setw (4) << beta << std::scientific
+                  << std::setprecision (2) << std::setw (18) << errors[0] << std::setw (15) << errors[1] << std::setw (18) << image << "\n";
+    }
+    std::cout << std::fixed;
+}
+
+// Time and memory of the low-frequency IR: the room's run, the free-field
+// reference's run (the difference of a run with it and one without) and
+// the rest (the removal, the interpolation), for three rooms of
+// plasterboard with the CLI's default positions, a 2 s IR at 48 kHz.
+TEST_CASE ("Wave IR time and memory report", "[report][fdtd]")
+{
+    struct Room
+    {
+        const char* name;
+        spatial::RoomDimensions size;
+    };
+    const std::array<Room, 3> rooms { { { "5 x 4 x 3 m", { 5.0, 4.0, 3.0 } }, { "10 x 8 x 4 m (CLI default)", { 10.0, 8.0, 4.0 } }, { "20 x 15 x 8 m", { 20.0, 15.0, 8.0 } } } };
+    std::cout << std::fixed << "Wave IR time and memory, 1 thread, double, 8 points per wavelength, 2 s IR, plasterboard\n";
+    for (const auto& room : rooms)
+        for (const auto maximumFrequency : { 200.0, 400.0 })
+        {
+            spatial::cli::Options options;
+            options.room = room.size;
+            const auto built = spatial::cli::makeScene (options);
+            REQUIRE (built.scene.has_value());
+            const auto& scene = *built.scene;
+            spatial::WaveImpulseResponseSettings settings;
+            settings.maximumFrequencyHz = maximumFrequency;
+            settings.lengthSeconds = 2.0;
+            auto request = spatial::makeWaveFieldRequest (scene, settings);
+            REQUIRE (request.has_value());
+
+            request->freeFieldReference = false;
+            auto start = std::chrono::steady_clock::now();
+            const auto roomOnly = spatial::simulateWaveField (*request);
+            const auto roomSeconds = secondsFrom (start);
+            REQUIRE (roomOnly.has_value());
+
+            request->freeFieldReference = true;
+            start = std::chrono::steady_clock::now();
+            const auto both = spatial::simulateWaveField (*request);
+            const auto bothSeconds = secondsFrom (start);
+            REQUIRE (both.has_value());
+
+            start = std::chrono::steady_clock::now();
+            const auto response = spatial::buildWaveImpulseResponse (scene, settings, *request, *both);
+            const auto buildSeconds = secondsFrom (start);
+            REQUIRE (response.accepted);
+
+            const auto roomUpdates = static_cast<double> (both->grid.cellCount) * static_cast<double> (both->receiverSignals[0].size());
+            const auto referenceUpdates = static_cast<double> (both->freeFieldGrid.cellCount) * static_cast<double> (both->freeFieldSamples);
+            std::cout << "  " << room.name << ", " << std::setprecision (0) << maximumFrequency << " Hz: room " << both->grid.cellCounts[0] << " x "
+                      << both->grid.cellCounts[1] << " x " << both->grid.cellCounts[2] << " (" << std::setprecision (1)
+                      << static_cast<double> (both->grid.memoryBytes) / 1048576.0 << " MiB), " << std::scientific << std::setprecision (2) << roomUpdates
+                      << " updates, " << std::fixed << std::setprecision (2) << roomSeconds << " s; reference " << both->freeFieldGrid.cellCounts[0]
+                      << " x " << both->freeFieldGrid.cellCounts[1] << " x " << both->freeFieldGrid.cellCounts[2] << " (" << std::setprecision (1)
+                      << static_cast<double> (both->freeFieldGrid.memoryBytes) / 1048576.0 << " MiB), " << std::scientific << std::setprecision (2)
+                      << referenceUpdates << " updates, " << std::fixed << std::setprecision (2) << bothSeconds - roomSeconds << " s; the rest "
+                      << std::setprecision (3) << buildSeconds << " s; distance " << spatial::distance (scene.source.positionM, scene.listener.positionM)
+                      << " m\n";
+        }
+}
+
+// Validation 5, item 11: what summing left and right to one channel loses,
+// 10 log10(E((L + R) / 2) / E(mono)) in 1/3-octave bands, at four places of
+// the listener (facing the source) in the CLI's default room.
+TEST_CASE ("Wave IR mono sum report", "[report][fdtd]")
+{
+    const std::array<std::pair<const char*, spatial::Vec3>, 4> places { { { "CLI default", { 6.5, 4.8, 1.5 } },
+                                                                          { "centre", { 5.0, 4.0, 2.0 } },
+                                                                          { "1 m from a side wall", { 9.0, 4.4, 1.5 } },
+                                                                          { "near a corner", { 9.2, 7.2, 1.2 } } } };
+    std::vector<double> centres;
+    for (int k = -16; k <= -5; ++k) // 25 .. 315 Hz (1000 Hz 2^(k/3), base 2)
+        centres.push_back (1000.0 * std::pow (2.0, k / 3.0));
+    std::cout << std::fixed << "Wave IR mono sum, 10 x 8 x 4 m plasterboard, 400 Hz, 8 points per wavelength, 1 s IR, ear distance "
+              << spatial::WaveImpulseResponseSettings().earDistanceM << " m; dB per 1/3 octave\n    place                 ";
+    for (const auto c : centres)
+        std::cout << std::setw (6) << std::setprecision (0) << c;
+    std::cout << "\n";
+    for (const auto& [name, listener] : places)
+    {
+        spatial::cli::Options options;
+        options.listener = listener;
+        const auto built = spatial::cli::makeScene (options);
+        REQUIRE (built.scene.has_value());
+        spatial::WaveImpulseResponseSettings settings;
+        settings.lengthSeconds = 1.0;
+        const auto response = spatial::generateWaveImpulseResponse (*built.scene, settings);
+        REQUIRE (response.accepted);
+        const auto n = spatial::nextPowerOfTwo (response.channels[0].size());
+        const spatial::Fft fft (static_cast<unsigned> (std::countr_zero (n)));
+        const auto spectrum = [&] (spatial::IrChannel channel)
+        {
+            const auto& samples = response.channels[spatial::channelIndex (channel)];
+            std::vector<std::complex<double>> bins (n);
+            std::copy (samples.begin(), samples.end(), bins.begin());
+            fft.forward (bins);
+            return bins;
+        };
+        const auto mono = spectrum (spatial::IrChannel::mono);
+        const auto left = spectrum (spatial::IrChannel::left);
+        const auto right = spectrum (spatial::IrChannel::right);
+        std::cout << "    " << std::setw (22) << std::left << name << std::right;
+        for (const auto c : centres)
+        {
+            double sum = 0.0;
+            double centre = 0.0;
+            for (std::size_t k = 1; k < n / 2; ++k)
+            {
+                const auto f = static_cast<double> (k) * response.sampleRateHz / static_cast<double> (n);
+                if (f < c * std::pow (2.0, -1.0 / 6.0) || f >= c * std::pow (2.0, 1.0 / 6.0))
+                    continue;
+                sum += std::norm (0.5 * (left[k] + right[k]));
+                centre += std::norm (mono[k]);
+            }
+            std::cout << std::setw (6) << std::setprecision (2) << waveDb (sum / centre);
+        }
+        std::cout << (response.receivers[1].clamped || response.receivers[2].clamped ? "  (a side point kept 0.1 m from the walls)" : "") << "\n";
     }
 }
