@@ -50,13 +50,6 @@ spatial::MaterialBands flat (double alpha)
     return bands;
 }
 
-double timeStepFor (double maximumFrequencyHz)
-{
-    const auto grid = spatial::FdtdGrid::create ({ 5.0, 4.0, 3.0 }, soundSpeed, { maximumFrequencyHz, 8.0 });
-    REQUIRE (grid.has_value());
-    return grid->timeStepSeconds();
-}
-
 void requireSameFit (const spatial::BoundaryFit& a, const spatial::BoundaryFit& b)
 {
     REQUIRE (a.admittance == b.admittance);
@@ -148,10 +141,38 @@ TEST_CASE ("Wall impedance: a locally reacting wall absorbs at most about 0.9512
     REQUIRE_THAT (peak, WithinAbs (0.9512, 5e-5));
     REQUIRE_THAT (peakImpedance, WithinAbs (1.567, 1e-3));
     REQUIRE (spatial::absorptionLimit < peak);
+    // The impedance the fit's admittance limit is made from (LF-Step 2b).
+    REQUIRE_THAT (spatial::peakAbsorptionImpedance(), WithinAbs (peakImpedance, 2e-4));
+    REQUIRE (spatial::diffuseAbsorption (spatial::peakAbsorptionImpedance()) >= peak - 1e-12);
 
     // A reactive part only lowers it.
     for (const auto zi : { -2.0, -0.5, 0.5, 2.0 })
         REQUIRE (spatial::diffuseAbsorption ({ peakImpedance, zi }) < peak);
+}
+
+// The fit's admittance limit |gamma| <= 1 / xi_max keeps every absorption
+// reachable only if no complex impedance absorbs more than the real peak
+// (acoustic-boundary-conditions.md 6.3). A grid of resistances 0.01 .. 100
+// and reactances -100 .. 100 (logarithmic steps of 1/50 decade, both signs
+// and 0).
+TEST_CASE ("Wall impedance: no complex impedance absorbs more than the real peak", "[fdtd]")
+{
+    const auto peak = spatial::diffuseAbsorption (spatial::peakAbsorptionImpedance());
+    std::vector<double> reactances { 0.0 };
+    for (int i = -100; i <= 100; ++i)
+    {
+        reactances.push_back (std::pow (10.0, i / 50.0));
+        reactances.push_back (-std::pow (10.0, i / 50.0));
+    }
+    double largest = 0.0;
+    for (int i = -100; i <= 100; ++i)
+    {
+        const auto resistance = std::pow (10.0, i / 50.0);
+        for (const auto reactance : reactances)
+            largest = std::max (largest, spatial::diffuseAbsorption ({ resistance, reactance }));
+    }
+    REQUIRE (largest <= peak + 1e-12);
+    REQUIRE (largest > peak - 1e-3); // the grid passes near the peak
 }
 
 TEST_CASE ("Wall impedance: the limiting values of the diffuse absorption", "[fdtd]")
@@ -214,13 +235,12 @@ TEST_CASE ("Wall impedance: the prewarped frequency of the trapezoidal rule", "[
 
 TEST_CASE ("Wall impedance fit: a flat material gives an exact conductance and zero a rigid wall", "[fdtd]")
 {
-    const auto dt = timeStepFor (400.0);
-    const auto fit = spatial::fitBoundaryAdmittance (flat (0.29), 400.0, dt);
+    const auto fit = spatial::fitBoundaryAdmittance (flat (0.29));
     REQUIRE (fit.has_value());
     REQUIRE (fit->admittance.branches.empty());
     REQUIRE (fit->admittance.conductance == 1.0 / spatial::realImpedanceForDiffuseAbsorption (0.29));
     REQUIRE (fit->pointFrequenciesHz.empty());
-    REQUIRE (fit->bands.size() == 3);
+    REQUIRE (fit->bands.size() == spatial::BoundaryFit::bandCount);
     for (const auto& band : fit->bands)
     {
         REQUIRE_THAT (band.fittedAbsorption, WithinAbs (0.29, 1e-12));
@@ -229,7 +249,7 @@ TEST_CASE ("Wall impedance fit: a flat material gives an exact conductance and z
     REQUIRE (fit->maxBandError <= 1e-12);
     REQUIRE (fit->withinTolerance);
 
-    const auto rigid = spatial::fitBoundaryAdmittance (flat (0.0), 400.0, dt);
+    const auto rigid = spatial::fitBoundaryAdmittance (flat (0.0));
     REQUIRE (rigid.has_value());
     REQUIRE (rigid->admittance.rigid());
     for (const auto& band : rigid->bands)
@@ -239,8 +259,7 @@ TEST_CASE ("Wall impedance fit: a flat material gives an exact conductance and z
 
 TEST_CASE ("Wall impedance fit: coefficients above the limit are clamped and marked", "[fdtd]")
 {
-    const auto dt = timeStepFor (400.0);
-    const auto fit = spatial::fitBoundaryAdmittance (flat (0.99), 400.0, dt);
+    const auto fit = spatial::fitBoundaryAdmittance (flat (0.99));
     REQUIRE (fit.has_value());
     REQUIRE (fit->admittance.conductance == 1.0 / spatial::realImpedanceForDiffuseAbsorption (spatial::absorptionLimit));
     for (const auto& band : fit->bands)
@@ -250,97 +269,184 @@ TEST_CASE ("Wall impedance fit: coefficients above the limit are clamped and mar
         REQUIRE (band.targetAbsorption == spatial::absorptionLimit);
     }
 
-    const auto mixed = spatial::fitBoundaryAdmittance ({ 0.5, 0.99, 0.6, 0.7, 0.7, 0.7, 0.7 }, 400.0, dt);
+    const auto mixed = spatial::fitBoundaryAdmittance ({ 0.5, 0.99, 0.6, 0.7, 0.99, 0.99, 0.99 });
     REQUIRE (mixed.has_value());
-    REQUIRE (mixed->bands.size() == 3);
+    REQUIRE (mixed->bands.size() == spatial::BoundaryFit::bandCount);
     REQUIRE_FALSE (mixed->bands[0].clamped);
     REQUIRE (mixed->bands[1].clamped);
     REQUIRE (mixed->bands[1].targetAbsorption == spatial::absorptionLimit);
     REQUIRE_FALSE (mixed->bands[2].clamped);
-    REQUIRE (mixed->admittance.valid());
+    REQUIRE_FALSE (mixed->bands[3].clamped);
+    REQUIRE (mixed->admittance.valid()); // 0.99 above 1 kHz is not used
 }
 
-TEST_CASE ("Wall impedance fit: the bands and points used follow the grid", "[fdtd]")
+// LF-Step 2b: the bands and points no longer follow the grid (before, the
+// bands below the maximum frequency and a quarter of the sample rate).
+TEST_CASE ("Wall impedance fit: the bands and points used are fixed", "[fdtd]")
 {
     const auto plaster = spatial::findPresetMaterial ("plasterboard");
     REQUIRE (plaster != nullptr);
-    for (const auto& [maximumHz, bandCount] : { std::pair { 200.0, std::size_t { 2 } }, std::pair { 400.0, std::size_t { 3 } },
-                                                std::pair { 800.0, std::size_t { 4 } } })
+    const auto fit = spatial::fitBoundaryAdmittance (plaster->absorption);
+    REQUIRE (fit.has_value());
+    REQUIRE (spatial::BoundaryFit::bandCount == 4);
+    REQUIRE (fit->bands.size() == 4);
+    for (std::size_t b = 0; b < 4; ++b)
     {
-        INFO ("f_max " << maximumHz);
-        const auto fit = spatial::fitBoundaryAdmittance (plaster->absorption, maximumHz, timeStepFor (maximumHz));
-        REQUIRE (fit.has_value());
-        REQUIRE (fit->bands.size() == bandCount);
-        for (std::size_t b = 0; b < bandCount; ++b)
-        {
-            REQUIRE (fit->bands[b].centreHz == spatial::nominalBandFrequenciesHz[b]);
-            REQUIRE (fit->bands[b].materialAbsorption == plaster->absorption[b]);
-        }
-        REQUIRE (fit->pointFrequenciesHz.front() == spatial::BoundaryFit::lowestPointHz);
-        REQUIRE (fit->pointFrequenciesHz.back() == fit->bands.back().centreHz);
-        for (std::size_t p = 1; p < fit->pointFrequenciesHz.size(); ++p)
-            REQUIRE_THAT (fit->pointFrequenciesHz[p] / fit->pointFrequenciesHz[p - 1], WithinRel (std::exp2 (1.0 / 3.0), 1e-12));
+        REQUIRE (fit->bands[b].centreHz == spatial::nominalBandFrequenciesHz[b]);
+        REQUIRE (fit->bands[b].materialAbsorption == plaster->absorption[b]);
     }
-
-    // A band centre at or above a quarter of the sample rate is not used:
-    // fs = 3000 Hz keeps 125 to 500 Hz even for f_max 800 Hz.
-    const auto coarse = spatial::fitBoundaryAdmittance (plaster->absorption, 800.0, 1.0 / 3000.0);
-    REQUIRE (coarse.has_value());
-    REQUIRE (coarse->bands.size() == 3);
+    REQUIRE (fit->bands.back().centreHz == 1000.0);
+    // 31.25 Hz to 1 kHz in 1/3 octaves: 16 points.
+    REQUIRE (fit->pointFrequenciesHz.size() == 16);
+    REQUIRE (fit->pointFrequenciesHz.front() == spatial::BoundaryFit::lowestPointHz);
+    REQUIRE (fit->pointFrequenciesHz.back() == 1000.0);
+    for (std::size_t p = 1; p < fit->pointFrequenciesHz.size(); ++p)
+        REQUIRE_THAT (fit->pointFrequenciesHz[p] / fit->pointFrequenciesHz[p - 1], WithinRel (std::exp2 (1.0 / 3.0), 1e-12));
 }
 
 TEST_CASE ("Wall impedance fit: the same input gives the same fit and invalid input none", "[fdtd]")
 {
-    const auto dt = timeStepFor (400.0);
     const auto carpet = spatial::findPresetMaterial ("carpet");
     REQUIRE (carpet != nullptr);
-    const auto first = spatial::fitBoundaryAdmittance (carpet->absorption, 400.0, dt);
-    const auto second = spatial::fitBoundaryAdmittance (carpet->absorption, 400.0, dt);
+    const auto first = spatial::fitBoundaryAdmittance (carpet->absorption);
+    const auto second = spatial::fitBoundaryAdmittance (carpet->absorption);
     REQUIRE (first.has_value());
     REQUIRE (second.has_value());
     requireSameFit (*first, *second);
 
-    auto bands = carpet->absorption;
-    bands[3] = notANumber;
-    REQUIRE_FALSE (spatial::fitBoundaryAdmittance (bands, 400.0, dt).has_value());
-    bands[3] = -0.01;
-    REQUIRE_FALSE (spatial::fitBoundaryAdmittance (bands, 400.0, dt).has_value());
-    bands[3] = infinity;
-    REQUIRE_FALSE (spatial::fitBoundaryAdmittance (bands, 400.0, dt).has_value());
-    for (const auto maximumHz : { 0.0, -1.0, notANumber, infinity })
-        REQUIRE_FALSE (spatial::fitBoundaryAdmittance (carpet->absorption, maximumHz, dt).has_value());
-    for (const auto step : { 0.0, -1e-4, notANumber, infinity })
-        REQUIRE_FALSE (spatial::fitBoundaryAdmittance (carpet->absorption, 400.0, step).has_value());
+    // Every band is checked, also those above 1 kHz that the fit does not use.
+    for (const auto band : { std::size_t { 3 }, std::size_t { 6 } })
+    {
+        auto bands = carpet->absorption;
+        bands[band] = notANumber;
+        REQUIRE_FALSE (spatial::fitBoundaryAdmittance (bands).has_value());
+        bands[band] = -0.01;
+        REQUIRE_FALSE (spatial::fitBoundaryAdmittance (bands).has_value());
+        bands[band] = infinity;
+        REQUIRE_FALSE (spatial::fitBoundaryAdmittance (bands).has_value());
+    }
 }
 
+// Validation 4.1, item 7. Before LF-Step 2b at the maximum frequencies 200,
+// 400 and 800 Hz with the fitted absorption of the discretised wall; now
+// one fit per material, recorded at 2 pi f.
 TEST_CASE ("Wall impedance fit: every shipped material gives a passive wall with its errors recorded", "[fdtd]")
 {
-    for (const auto maximumHz : { 200.0, 400.0, 800.0 })
+    for (const auto& material : spatial::presetMaterials())
     {
-        const auto dt = timeStepFor (maximumHz);
-        for (const auto& material : spatial::presetMaterials())
-        {
-            INFO ("f_max " << maximumHz << ", " << material.id);
-            const auto fit = spatial::fitBoundaryAdmittance (material.absorption, maximumHz, dt);
-            REQUIRE (fit.has_value());
-            REQUIRE (fit->conversion == spatial::WallImpedanceConversion::diffuseIncidenceLocallyReacting);
-            REQUIRE (fit->admittance.valid());
-            REQUIRE (fit->admittance.branches.size() <= spatial::BoundaryFit::maxBranches);
-            REQUIRE (fit->bands.size() == (maximumHz == 200.0 ? 2u : maximumHz == 400.0 ? 3u : 4u));
+        INFO (material.id);
+        const auto fit = spatial::fitBoundaryAdmittance (material.absorption);
+        REQUIRE (fit.has_value());
+        REQUIRE (fit->conversion == spatial::WallImpedanceConversion::diffuseIncidenceLocallyReacting);
+        REQUIRE (fit->admittance.valid());
+        REQUIRE (fit->admittance.branches.size() <= spatial::BoundaryFit::maxBranches);
+        REQUIRE (fit->bands.size() == spatial::BoundaryFit::bandCount);
 
-            double worst = 0.0;
-            for (const auto& band : fit->bands)
+        double worst = 0.0;
+        for (const auto& band : fit->bands)
+        {
+            const auto alpha = spatial::diffuseAbsorptionOfAdmittance (fit->admittance.at (2.0 * std::numbers::pi * band.centreHz));
+            REQUIRE_THAT (band.fittedAbsorption, WithinRel (alpha, 1e-12));
+            REQUIRE_FALSE (band.clamped);
+            worst = std::max (worst, std::abs (band.fittedAbsorption - band.targetAbsorption)
+                                         / std::max (band.targetAbsorption, spatial::BoundaryFit::errorFloor));
+        }
+        REQUIRE_THAT (fit->maxBandError, WithinRel (worst, 1e-12));
+        REQUIRE (fit->withinTolerance == (fit->maxBandError <= spatial::BoundaryFit::tolerance));
+        REQUIRE (fit->maxPointError >= fit->maxBandError);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LF-Step 2b (wave-acoustics-validation.md 4.3; tolerances decided by the
+// owner before the tests were written, 2026-12-06).
+
+// Tolerance 2: 10 % at the octave centres 125 Hz .. 1 kHz; the curtain and
+// the absorber panel, beyond it in the investigation (17.5 % and 12.2 %, at
+// 125 Hz), at most their recorded value + 0.5 percentage points, to catch a
+// regression.
+TEST_CASE ("Wall impedance fit: the shipped materials are within the tolerances of LF-Step 2b", "[fdtd]")
+{
+    for (const auto& material : spatial::presetMaterials())
+    {
+        INFO (material.id);
+        const auto fit = spatial::fitBoundaryAdmittance (material.absorption);
+        REQUIRE (fit.has_value());
+        const auto limit = material.id == "curtain" ? 0.180 : material.id == "absorber_panel" ? 0.127 : spatial::BoundaryFit::tolerance;
+        CHECK (fit->maxBandError <= limit);
+        CHECK (fit->withinTolerance == (material.id != "curtain" && material.id != "absorber_panel"));
+    }
+}
+
+// Tolerance 3: |gamma(j 2 pi f)| <= 1 / xi_max (relative slack 1e-9) from
+// 20 Hz to 1414 Hz in steps of 1/96 octave, for the shipped materials and
+// custom ones that ask for more absorption than the limit allows at some
+// frequencies (a resonator, a step, the highest values); the sufficient
+// condition the fit uses (g0 + sum of 1 / r) holds too.
+TEST_CASE ("Wall impedance fit: the wall is never softer than the impedance of the highest absorption", "[fdtd]")
+{
+    const auto limit = 1.0 / spatial::peakAbsorptionImpedance();
+    std::vector<spatial::MaterialBands> materials;
+    for (const auto& material : spatial::presetMaterials())
+        materials.push_back (material.absorption);
+    materials.push_back ({ 0.05, 0.9, 0.1, 0.05, 0.05, 0.05, 0.05 });
+    materials.push_back ({ 0.9, 0.1, 0.9, 0.1, 0.9, 0.1, 0.9 });
+    materials.push_back ({ 0.0, 0.0, 0.95, 0.95, 0.95, 0.95, 0.95 });
+    materials.push_back ({ 0.95, 0.95, 0.95, 0.0, 0.0, 0.0, 0.0 });
+    materials.push_back ({ 0.9, 0.95, 0.99, 1.0, 1.0, 1.0, 1.0 });
+    materials.push_back ({ 0.3, 0.6, 0.9, 0.6, 0.3, 0.1, 0.05 });
+    for (std::size_t m = 0; m < materials.size(); ++m)
+    {
+        INFO ("material " << m);
+        const auto fit = spatial::fitBoundaryAdmittance (materials[m]);
+        REQUIRE (fit.has_value());
+        REQUIRE (fit->admittance.valid());
+        double peaks = fit->admittance.conductance;
+        for (const auto& branch : fit->admittance.branches)
+            peaks += 1.0 / branch.resistance;
+        CHECK (peaks <= limit * (1.0 + 1e-9));
+        double largest = 0.0;
+        for (int i = 0; 20.0 * std::exp2 (i / 96.0) <= 1414.3; ++i)
+            largest = std::max (largest, std::abs (fit->admittance.at (2.0 * std::numbers::pi * 20.0 * std::exp2 (i / 96.0))));
+        CHECK (largest <= limit * (1.0 + 1e-9));
+    }
+}
+
+// Tolerance 4: the trapezoidal rule shifts the fitted wall in frequency
+// (prewarpedAngularFrequency). For the time steps of the booth of the shipped
+// room 01 (2.0 x 1.8 x 2.4 m, 8 points per wavelength) at maximum
+// frequencies 160 Hz .. 2 kHz, the diffuse absorption of the discretised wall
+// differs from that of the continuous one by at most 3 % (relative) in the
+// flat band of the low-frequency IR (up to f_max 2^(-1/3)) and 4 % up to
+// f_max, from 20 Hz in steps of 1/24 octave (investigation: 2.05 % and
+// 3.27 %).
+TEST_CASE ("Wall impedance fit: the trapezoidal rule changes the absorption of the fitted walls little", "[fdtd]")
+{
+    double worstFlat = 0.0;
+    double worstAll = 0.0;
+    for (const auto& material : spatial::presetMaterials())
+    {
+        const auto fit = spatial::fitBoundaryAdmittance (material.absorption);
+        REQUIRE (fit.has_value());
+        for (const auto maximumHz : { 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0, 800.0, 1000.0, 1400.0, 2000.0 })
+        {
+            INFO (material.id << ", f_max " << maximumHz);
+            const auto grid = spatial::FdtdGrid::create ({ 2.0, 1.8, 2.4 }, soundSpeed, { maximumHz, 8.0 });
+            REQUIRE (grid.has_value());
+            const auto dt = grid->timeStepSeconds();
+            for (int i = 0; 20.0 * std::exp2 (i / 24.0) <= maximumHz; ++i)
             {
-                const auto omega = spatial::prewarpedAngularFrequency (band.centreHz, dt);
-                const auto alpha = spatial::diffuseAbsorptionOfAdmittance (fit->admittance.at (omega));
-                REQUIRE_THAT (band.fittedAbsorption, WithinRel (alpha, 1e-12));
-                REQUIRE_FALSE (band.clamped);
-                worst = std::max (worst, std::abs (band.fittedAbsorption - band.targetAbsorption)
-                                             / std::max (band.targetAbsorption, spatial::BoundaryFit::errorFloor));
+                const auto f = 20.0 * std::exp2 (i / 24.0);
+                const auto continuous = spatial::diffuseAbsorptionOfAdmittance (fit->admittance.at (2.0 * std::numbers::pi * f));
+                const auto discrete = spatial::diffuseAbsorptionOfAdmittance (fit->admittance.at (spatial::prewarpedAngularFrequency (f, dt)));
+                REQUIRE (continuous > 0.0);
+                const auto difference = std::abs (discrete - continuous) / continuous;
+                worstAll = std::max (worstAll, difference);
+                if (f <= maximumHz * std::exp2 (-1.0 / 3.0))
+                    worstFlat = std::max (worstFlat, difference);
             }
-            REQUIRE_THAT (fit->maxBandError, WithinRel (worst, 1e-12));
-            REQUIRE (fit->withinTolerance == (fit->maxBandError <= spatial::BoundaryFit::tolerance));
-            REQUIRE (fit->maxPointError >= fit->maxBandError);
         }
     }
+    CHECK (worstFlat <= 0.03);
+    CHECK (worstAll <= 0.04);
 }

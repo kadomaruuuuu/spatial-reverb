@@ -21,6 +21,7 @@
 #include <numbers>
 #include <limits>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -263,7 +264,7 @@ const spatial::AcousticMaterial& preset (std::string_view id)
 spatial::WaveFieldRequest makeMaterialRequest()
 {
     auto request = makeRequest();
-    request.maximumFrequencyHz = 200.0; // bands 125 and 250 Hz
+    request.maximumFrequencyHz = 200.0;
     spatial::AcousticMaterial custom;
     custom.id = "custom_test";
     custom.absorption = { 0.6, 0.99, 0.9, 0.9, 0.9, 0.9, 0.9 };
@@ -313,7 +314,7 @@ TEST_CASE ("Wave field entry: absorbing walls give the solver's signals to the b
     spatial::FdtdWalls walls {};
     for (std::size_t face = 0; face < spatial::faceCount; ++face)
     {
-        const auto fit = spatial::fitBoundaryAdmittance (request.materials[face].absorption, request.maximumFrequencyHz, grid->timeStepSeconds());
+        const auto fit = spatial::fitBoundaryAdmittance (request.materials[face].absorption);
         REQUIRE (fit.has_value());
         CHECK (fit->admittance == result->walls[face].fit.admittance);
         walls[face] = fit->admittance;
@@ -345,8 +346,10 @@ TEST_CASE ("Wave field entry: the result records how each material became a wall
         CHECK (wall.fit.conversion == spatial::WallImpedanceConversion::diffuseIncidenceLocallyReacting);
         CHECK (wall.fit.extrapolatedBelowHz == 125.0);
         CHECK (wall.fit.admittance.valid());
-        REQUIRE (wall.fit.bands.size() == 2);
-        for (std::size_t b = 0; b < 2; ++b)
+        // The four bands 125 Hz .. 1 kHz whatever the maximum frequency
+        // (LF-Step 2b; before, 125 and 250 Hz at 200 Hz).
+        REQUIRE (wall.fit.bands.size() == spatial::BoundaryFit::bandCount);
+        for (std::size_t b = 0; b < spatial::BoundaryFit::bandCount; ++b)
         {
             CHECK (wall.fit.bands[b].centreHz == spatial::nominalBandFrequenciesHz[b]);
             CHECK (wall.fit.bands[b].materialAbsorption == request.materials[face].absorption[b]);
@@ -364,6 +367,37 @@ TEST_CASE ("Wave field entry: the result records how each material became a wall
     // The same material on two faces gives the same wall.
     CHECK (result->walls[0].fit.admittance == result->walls[5].fit.admittance);
     CHECK (result->walls[0].fit.maxBandError == result->walls[5].fit.maxBandError);
+}
+
+// LF-Step 2b, tolerance 1 (wave-acoustics-validation.md 4.3): the walls do
+// not depend on the maximum frequency or the grid density. Before, the bands
+// and the prewarping followed the grid, and the absorber panel's wall
+// changed from a hard to a soft solution between 1 and 2 kHz. Short runs of
+// the request of the test above at other maximum frequencies and densities.
+TEST_CASE ("Wave field entry: the walls are the same for every grid", "[fdtd]")
+{
+    auto request = makeMaterialRequest();
+    request.durationSeconds = 0.01;
+    request.materials[1] = preset ("absorber_panel");
+    request.materials[4] = preset ("curtain");
+    const auto first = spatial::simulateWaveField (request);
+    REQUIRE (first.has_value());
+    for (const auto& [maximumHz, points] : { std::pair { 120.0, 8.0 }, std::pair { 250.0, 10.0 }, std::pair { 200.0, 12.0 } })
+    {
+        INFO ("f_max " << maximumHz << ", " << points << " points");
+        auto other = request;
+        other.maximumFrequencyHz = maximumHz;
+        other.pointsPerWavelength = points;
+        const auto result = spatial::simulateWaveField (other);
+        REQUIRE (result.has_value());
+        REQUIRE (result->sampleRateHz != first->sampleRateHz);
+        for (std::size_t face = 0; face < spatial::faceCount; ++face)
+        {
+            INFO ("face " << face);
+            CHECK (result->walls[face].fit.admittance == first->walls[face].fit.admittance);
+            CHECK (result->walls[face].fit.maxBandError == first->walls[face].fit.maxBandError);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

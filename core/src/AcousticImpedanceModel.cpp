@@ -107,12 +107,19 @@ bool inBounds (const std::vector<double>& x) noexcept
         if (! within (x[first], lowestLogResonance, highestLogResonance) || ! within (x[first + 1], lowestLogQuality, highestLogQuality)
             || ! within (x[first + 2], lowestLogConductance, highestLogConductance))
             return false;
-    return true;
+    // The admittance limit of fitBoundaryAdmittance: a branch has
+    // |gamma_m(j w)| <= 1 / r = G at every w (its largest value, at
+    // resonance), so g0 + sum G bounds |gamma| (acoustic-boundary-conditions.md
+    // 6.3.4).
+    double peaks = std::exp (x[0]);
+    for (std::size_t first = 1; first + 3 <= x.size(); first += 3)
+        peaks += std::exp (x[first + 2]);
+    return peaks <= 1.0 / peakImpedance();
 }
 
 struct FitProblem
 {
-    std::vector<double> omegas;  // prewarped angular frequencies of the points
+    std::vector<double> omegas;  // angular frequencies 2 pi f of the points
     std::vector<double> targets; // target absorption at the points
     std::vector<double> targetConductances; // 1 / (real impedance of the target), for starting guesses
 
@@ -337,6 +344,11 @@ double diffuseAbsorptionOfAdmittance (std::complex<double> specificAdmittance) n
     return diffuseAbsorption (1.0 / specificAdmittance);
 }
 
+double peakAbsorptionImpedance() noexcept
+{
+    return peakImpedance();
+}
+
 double realImpedanceForDiffuseAbsorption (double alpha) noexcept
 {
     if (! std::isfinite (alpha) || alpha < 0.0 || alpha > absorptionLimit)
@@ -398,22 +410,16 @@ double prewarpedAngularFrequency (double frequencyHz, double timeStepSeconds) no
     return 2.0 * std::tan (x) / timeStepSeconds;
 }
 
-std::optional<BoundaryFit> fitBoundaryAdmittance (const MaterialBands& absorption, double maximumFrequencyHz, double timeStepSeconds)
+std::optional<BoundaryFit> fitBoundaryAdmittance (const MaterialBands& absorption)
 {
-    if (! std::isfinite (maximumFrequencyHz) || maximumFrequencyHz <= 0.0 || ! std::isfinite (timeStepSeconds) || timeStepSeconds <= 0.0)
-        return std::nullopt;
     if (! std::ranges::all_of (absorption, [] (double value) { return std::isfinite (value) && value >= 0.0; }))
         return std::nullopt;
 
-    const auto quarterRateHz = 0.25 / timeStepSeconds;
     BoundaryFit fit;
-    for (std::size_t band = 0; band < materialBandCount; ++band)
+    for (std::size_t band = 0; band < BoundaryFit::bandCount; ++band)
     {
-        const auto centre = nominalBandFrequenciesHz[band];
-        if (band > 0 && (centre / std::numbers::sqrt2 >= maximumFrequencyHz || centre >= quarterRateHz))
-            break;
         BoundaryFitBand entry;
-        entry.centreHz = centre;
+        entry.centreHz = nominalBandFrequenciesHz[band];
         entry.materialAbsorption = absorption[band];
         entry.clamped = absorption[band] > absorptionLimit;
         entry.targetAbsorption = std::min (absorption[band], absorptionLimit);
@@ -443,7 +449,7 @@ std::optional<BoundaryFit> fitBoundaryAdmittance (const MaterialBands& absorptio
         if (frequency > fit.bands.back().centreHz)
             break;
         fit.pointFrequenciesHz.push_back (frequency);
-        problem.omegas.push_back (prewarpedAngularFrequency (frequency, timeStepSeconds));
+        problem.omegas.push_back (2.0 * std::numbers::pi * frequency);
         problem.targets.push_back (targetAt (frequency, fit.bands));
         problem.targetConductances.push_back (conductanceFor (problem.targets.back()));
     }
@@ -464,7 +470,7 @@ std::optional<BoundaryFit> fitBoundaryAdmittance (const MaterialBands& absorptio
         double worst = 0.0;
         for (const auto& band : fit.bands)
         {
-            const auto alpha = diffuseAbsorptionOfAdmittance (admittance.at (prewarpedAngularFrequency (band.centreHz, timeStepSeconds)));
+            const auto alpha = diffuseAbsorptionOfAdmittance (admittance.at (2.0 * std::numbers::pi * band.centreHz));
             worst = std::max (worst, std::isfinite (alpha) ? relativeError (alpha, band.targetAbsorption) : infinity);
         }
         return worst;
@@ -518,7 +524,7 @@ std::optional<BoundaryFit> fitBoundaryAdmittance (const MaterialBands& absorptio
 
     fit.admittance = chosen;
     for (auto& band : fit.bands)
-        band.fittedAbsorption = diffuseAbsorptionOfAdmittance (chosen.at (prewarpedAngularFrequency (band.centreHz, timeStepSeconds)));
+        band.fittedAbsorption = diffuseAbsorptionOfAdmittance (chosen.at (2.0 * std::numbers::pi * band.centreHz));
     fit.maxBandError = chosenError;
     for (std::size_t point = 0; point < problem.omegas.size(); ++point)
         fit.maxPointError = std::max (fit.maxPointError,

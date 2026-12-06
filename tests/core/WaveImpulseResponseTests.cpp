@@ -421,7 +421,7 @@ TEST_CASE ("Wave IR: test 3: another excitation or zeros before it give the same
     const auto grid = spatial::FdtdGrid::create ({ 4.1, 3.3, 2.7 }, soundSpeed, { maximumFrequency, 8.0 });
     REQUIRE (grid.has_value());
     const auto fs = grid->sampleRateHz();
-    const auto fit = spatial::fitBoundaryAdmittance ({ 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8 }, maximumFrequency, grid->timeStepSeconds());
+    const auto fit = spatial::fitBoundaryAdmittance ({ 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8 });
     REQUIRE (fit.has_value());
     spatial::FdtdWalls walls;
     walls.fill (fit->admittance);
@@ -686,7 +686,16 @@ TEST_CASE ("Wave IR: test 7: with absorbing walls the IR has almost no DC", "[fd
     // 1 % of its average spectrum in the band. The IR from t_wet = 0 lacks
     // the part cut before 0, so its own sum is not 0; it is recorded
     // (validation 5.1).
-    const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, preset ("plasterboard"), { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
+    // The wall is the resistance of absorption 0.29 (plasterboard's 125 Hz
+    // value), the wall plasterboard got at this maximum frequency before
+    // LF-Step 2b. The single pole needs a wall that absorbs at 0 Hz: with
+    // plasterboard's fit since LF-Step 2b (g0 = 0.0047) the uniform pressure
+    // leaks out at about 2 /s, and the sum is 2.1 % after 2 s (validation
+    // 4.3, acoustic-model.md 8.11).
+    spatial::AcousticMaterial resistive;
+    resistive.id = "resistive_0_29";
+    resistive.absorption.fill (preset ("plasterboard").absorption[0]);
+    const auto scene = makeScene ({ 5.0, 4.0, 3.0 }, resistive, { 1.2, 1.1, 1.3 }, { 3.6, 2.7, 1.5 });
     const auto response = spatial::generateWaveImpulseResponse (scene, makeSettings (150.0, 1.0));
     REQUIRE (response.accepted);
     REQUIRE_FALSE (response.lengthTooShort);

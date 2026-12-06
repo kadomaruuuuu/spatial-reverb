@@ -1529,14 +1529,14 @@ spatial::BoundaryAdmittance flatWall (double alpha)
     return admittance;
 }
 
-spatial::FdtdWalls fittedWalls (const std::array<std::string_view, spatial::faceCount>& ids, double maximumFrequencyHz, double dt)
+spatial::FdtdWalls fittedWalls (const std::array<std::string_view, spatial::faceCount>& ids)
 {
     spatial::FdtdWalls walls {};
     for (std::size_t face = 0; face < spatial::faceCount; ++face)
     {
         const auto* material = spatial::findPresetMaterial (ids[face]);
         REQUIRE (material != nullptr);
-        const auto fit = spatial::fitBoundaryAdmittance (material->absorption, maximumFrequencyHz, dt);
+        const auto fit = spatial::fitBoundaryAdmittance (material->absorption);
         REQUIRE (fit.has_value());
         walls[face] = fit->admittance;
     }
@@ -1602,7 +1602,6 @@ TEST_CASE ("FDTD absorbing wall update speed report", "[report][fdtd]")
     for (const auto& entry : fdtdBenchGrids)
     {
         const auto grid = makeBenchGrid (entry);
-        const auto dt = grid.timeStepSeconds();
         struct WallSet
         {
             const char* name;
@@ -1613,9 +1612,8 @@ TEST_CASE ("FDTD absorbing wall update speed report", "[report][fdtd]")
         const std::array<WallSet, 4> sets { {
             { "rigid", {} },
             { "resistive (alpha 0.29) on 6 faces", resistive },
-            { "plasterboard on 6 faces", fittedWalls ({ "plasterboard", "plasterboard", "plasterboard", "plasterboard", "plasterboard", "plasterboard" },
-                                                     entry.maximumFrequencyHz, dt) },
-            { "6 materials", fittedWalls ({ "concrete", "wood", "plasterboard", "carpet", "curtain", "absorber_panel" }, entry.maximumFrequencyHz, dt) },
+            { "plasterboard on 6 faces", fittedWalls ({ "plasterboard", "plasterboard", "plasterboard", "plasterboard", "plasterboard", "plasterboard" }) },
+            { "6 materials", fittedWalls ({ "concrete", "wood", "plasterboard", "carpet", "curtain", "absorber_panel" }) },
         } };
         const auto steps = std::max<std::size_t> (20, static_cast<std::size_t> (2e8 / static_cast<double> (grid.cellCount())));
         const auto updates = static_cast<double> (steps) * static_cast<double> (grid.cellCount());
@@ -1653,42 +1651,208 @@ TEST_CASE ("FDTD absorbing wall update speed report", "[report][fdtd]")
 }
 
 // The fit of the 9 shipped materials (acoustic-boundary-conditions.md 6.1,
-// validation 4.1, item 7): branches, errors, fitted absorption per band and
-// the time of one fit (median of 3) for the time step of 5 x 4 x 3 m with 8
-// points per wavelength.
+// validation 4.1 item 7 and 4.3): branches, errors, the bound g0 + sum 1/r
+// and the largest |gamma| from 20 Hz to 1414 Hz against the limit
+// 1 / xi_max, the time of one fit (median of 3), the fitted absorption per
+// band (also above 1 kHz, where it is not fitted), and the change of the
+// diffuse absorption by the trapezoidal rule on the grids of the booth of
+// the shipped room 01 (2.0 x 1.8 x 2.4 m, 8 points per wavelength). Since
+// LF-Step 2b the fit does not depend on the grid.
 TEST_CASE ("Wall impedance fit report", "[report][fdtd]")
 {
-    std::cout << std::fixed << "Wall impedance fit (diffuse incidence, 1/3-octave points, tolerance " << std::setprecision (0)
-              << 100.0 * spatial::BoundaryFit::tolerance << " %), dt of 5 x 4 x 3 m with 8 points, c = " << wallSoundSpeed << " m/s\n";
-    for (const auto maximum : { 200.0, 400.0, 800.0 })
+    const auto limit = 1.0 / spatial::peakAbsorptionImpedance();
+    std::cout << std::fixed << "Wall impedance fit (diffuse incidence, bands 125 Hz .. 1 kHz, 1/3-octave points from 31.25 Hz, tolerance "
+              << std::setprecision (0) << 100.0 * spatial::BoundaryFit::tolerance << " %, |gamma| <= 1 / xi_max = " << std::setprecision (6) << limit
+              << ")\n";
+    double longest = 0.0;
+    for (const auto& material : spatial::presetMaterials())
     {
-        const auto grid = spatial::FdtdGrid::create ({ 5.0, 4.0, 3.0 }, wallSoundSpeed, { maximum, 8.0 });
-        REQUIRE (grid.has_value());
-        std::cout << "  f_max " << std::setprecision (0) << maximum << " Hz, fs " << grid->sampleRateHz() << " Hz:\n";
-        double longest = 0.0;
-        for (const auto& material : spatial::presetMaterials())
+        std::array<double, 3> times {};
+        std::optional<spatial::BoundaryFit> fit;
+        for (auto& time : times)
         {
-            std::array<double, 3> times {};
-            std::optional<spatial::BoundaryFit> fit;
-            for (auto& time : times)
-            {
-                const auto start = std::chrono::steady_clock::now();
-                fit = spatial::fitBoundaryAdmittance (material.absorption, maximum, grid->timeStepSeconds());
-                time = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
-            }
-            REQUIRE (fit.has_value());
-            std::sort (times.begin(), times.end());
-            longest = std::max (longest, times[1]);
-            std::cout << "    " << material.id << ": " << fit->admittance.branches.size() << " branches, band error " << std::setprecision (2)
-                      << 100.0 * fit->maxBandError << " %, point error " << 100.0 * fit->maxPointError << " %" << (fit->withinTolerance ? "" : " (OVER)")
-                      << ", " << std::setprecision (1) << 1e3 * times[1] << " ms; target/fitted";
-            for (const auto& band : fit->bands)
-                std::cout << "  " << std::setprecision (0) << band.centreHz << " Hz " << std::setprecision (3) << band.targetAbsorption << "/"
-                          << band.fittedAbsorption << (band.clamped ? " (clamped)" : "");
-            std::cout << "\n";
+            const auto start = std::chrono::steady_clock::now();
+            fit = spatial::fitBoundaryAdmittance (material.absorption);
+            time = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
         }
-        std::cout << "    longest fit: " << std::setprecision (1) << 1e3 * longest << " ms\n";
+        REQUIRE (fit.has_value());
+        std::sort (times.begin(), times.end());
+        longest = std::max (longest, times[1]);
+        double peaks = fit->admittance.conductance;
+        for (const auto& branch : fit->admittance.branches)
+            peaks += 1.0 / branch.resistance;
+        double largest = 0.0;
+        for (int i = 0; 20.0 * std::exp2 (i / 96.0) <= 1414.3; ++i)
+            largest = std::max (largest, std::abs (fit->admittance.at (2.0 * std::numbers::pi * 20.0 * std::exp2 (i / 96.0))));
+        std::cout << "  " << material.id << ": " << fit->admittance.branches.size() << " branches, band error " << std::setprecision (2)
+                  << 100.0 * fit->maxBandError << " %, point error " << 100.0 * fit->maxPointError << " %" << (fit->withinTolerance ? "" : " (OVER)")
+                  << ", g0 + sum 1/r " << std::setprecision (4) << peaks << ", max |gamma| " << largest << ", " << std::setprecision (1)
+                  << 1e3 * times[1] << " ms; target/fitted";
+        for (const auto& band : fit->bands)
+            std::cout << "  " << std::setprecision (0) << band.centreHz << " Hz " << std::setprecision (3) << band.targetAbsorption << "/"
+                      << band.fittedAbsorption << (band.clamped ? " (clamped)" : "");
+        std::cout << "; above (material/wall)";
+        for (std::size_t band = spatial::BoundaryFit::bandCount; band < spatial::materialBandCount; ++band)
+        {
+            const auto centre = spatial::nominalBandFrequenciesHz[band];
+            std::cout << "  " << std::setprecision (0) << centre << " Hz " << std::setprecision (3) << material.absorption[band] << "/"
+                      << spatial::diffuseAbsorptionOfAdmittance (fit->admittance.at (2.0 * std::numbers::pi * centre));
+        }
+        std::cout << "\n";
     }
+    std::cout << "  longest fit: " << std::setprecision (1) << 1e3 * longest << " ms\n";
+
+    // The trapezoidal rule (validation 4.3, tolerance 4: 3 % and 4 %).
+    std::cout << "  trapezoidal rule, booth grids f_max 160 Hz .. 2 kHz (8 points), 20 Hz up in 1/24 octave: largest |alpha_d - alpha_c| / alpha_c"
+              << " in the flat band (up to f_max 2^(-1/3)) / up to f_max, and |gamma_d - gamma_c| / |gamma_c| in the flat band\n";
+    double worstFlat = 0.0, worstAll = 0.0;
+    for (const auto& material : spatial::presetMaterials())
+    {
+        const auto fit = spatial::fitBoundaryAdmittance (material.absorption);
+        REQUIRE (fit.has_value());
+        double flat = 0.0, all = 0.0, admittance = 0.0;
+        for (const auto maximumHz : { 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0, 800.0, 1000.0, 1400.0, 2000.0 })
+        {
+            const auto grid = spatial::FdtdGrid::create ({ 2.0, 1.8, 2.4 }, wallSoundSpeed, { maximumHz, 8.0 });
+            REQUIRE (grid.has_value());
+            for (int i = 0; 20.0 * std::exp2 (i / 24.0) <= maximumHz; ++i)
+            {
+                const auto f = 20.0 * std::exp2 (i / 24.0);
+                const auto continuous = fit->admittance.at (2.0 * std::numbers::pi * f);
+                const auto discrete = fit->admittance.at (spatial::prewarpedAngularFrequency (f, grid->timeStepSeconds()));
+                const auto ac = spatial::diffuseAbsorptionOfAdmittance (continuous);
+                const auto difference = std::abs (spatial::diffuseAbsorptionOfAdmittance (discrete) - ac) / ac;
+                all = std::max (all, difference);
+                if (f <= maximumHz * std::exp2 (-1.0 / 3.0))
+                {
+                    flat = std::max (flat, difference);
+                    admittance = std::max (admittance, std::abs (discrete - continuous) / std::abs (continuous));
+                }
+            }
+        }
+        worstFlat = std::max (worstFlat, flat);
+        worstAll = std::max (worstAll, all);
+        std::cout << "    " << material.id << ": " << std::setprecision (2) << 100.0 * flat << " % / " << 100.0 * all << " %, admittance "
+                  << 100.0 * admittance << " %\n";
+    }
+    std::cout << "    largest: " << std::setprecision (2) << 100.0 * worstFlat << " % / " << 100.0 * worstAll << " %"
+              << (worstFlat <= 0.03 && worstAll <= 0.04 ? "" : " (OVER)") << "\n";
+}
+
+namespace
+{
+// The energy of x (windowed) in the 1/3-octave band around centreHz:
+// sum of |X(f)|^2 dt^2 at 0.25 Hz steps (a direct DFT).
+double bandEnergy (std::span<const double> x, double dt, double centreHz)
+{
+    double sum = 0.0;
+    for (auto f = centreHz * std::exp2 (-1.0 / 6.0); f < centreHz * std::exp2 (1.0 / 6.0); f += 0.25)
+    {
+        const auto step = std::polar (1.0, -2.0 * std::numbers::pi * f * dt);
+        std::complex<double> phasor { 1.0, 0.0 }, spectrum {};
+        for (const auto value : x)
+        {
+            spectrum += value * phasor;
+            phasor *= step;
+        }
+        sum += std::norm (spectrum * dt);
+    }
+    return sum;
+}
+} // namespace
+
+// LF-Step 2b, tolerance 5 (validation 4.3): the low-frequency result no
+// longer depends on the maximum frequency through the walls. The booth of
+// the shipped room 01 (2.0 x 1.8 x 2.4 m; absorber panel on the walls and
+// the ceiling, carpet on the floor), through the product's entry at f_max
+// 1, 1.4 and 2 kHz (8 points). The receiver signal from 0 to 80 ms after
+// the centre of the excitation (half-cosine fade 75 .. 85 ms), its
+// 1/3-octave band energies 31.5 .. 630 Hz (up to sqrt(2) 500 Hz, the top of
+// the highest transition) divided by those of the same grid with flat walls
+// of conductance 0.05 (removes the excitation and the grid's dispersion
+// common to both). Limit decided before running: 0.5 dB between any two
+// maximum frequencies (investigation: 0.16 dB; the fit before LF-Step 2b:
+// 12.9 dB between 1 and 2 kHz).
+TEST_CASE ("Wall fit grid independence report", "[report][fdtd]")
+{
+    const auto* panel = spatial::findPresetMaterial ("absorber_panel");
+    const auto* carpet = spatial::findPresetMaterial ("carpet");
+    REQUIRE (panel != nullptr);
+    REQUIRE (carpet != nullptr);
+    spatial::AcousticMaterial reference;
+    reference.id = "reference";
+    reference.absorption.fill (spatial::diffuseAbsorption (20.0)); // conductance 0.05
+    std::vector<double> centres;
+    for (int i = -15; 1000.0 * std::exp2 (i / 3.0) <= 707.0; ++i)
+        centres.push_back (1000.0 * std::exp2 (i / 3.0));
+
+    const auto levels = [&] (double maximumHz, bool flat, double& seconds)
+    {
+        spatial::WaveFieldRequest request;
+        request.room = { 2.0, 1.8, 2.4 };
+        if (flat)
+            request.materials.fill (reference);
+        else
+            request.materials = { *panel, *panel, *panel, *panel, *carpet, *panel };
+        request.speedOfSoundMetresPerSecond = wallSoundSpeed;
+        request.sourcePositionM = { 1.0, 1.2, 1.6 };
+        request.receiverPositionsM = { { 1.0, 0.6, 1.6 } };
+        request.maximumFrequencyHz = maximumHz;
+        request.pointsPerWavelength = 8.0;
+        request.durationSeconds = 0.09;
+        const auto start = std::chrono::steady_clock::now();
+        const auto result = spatial::simulateWaveField (request);
+        seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+        REQUIRE (result.has_value());
+        const auto dt = 1.0 / result->sampleRateHz;
+        const auto centre = 0.5 * static_cast<double> (result->excitation.size() - 1) * dt;
+        auto x = result->receiverSignals.front();
+        for (std::size_t n = 0; n < x.size(); ++n)
+        {
+            const auto t = result->timeOriginSeconds + static_cast<double> (n) * dt - centre;
+            const auto weight = t < 0.075 ? 1.0 : t > 0.085 ? 0.0 : 0.5 * (1.0 + std::cos (std::numbers::pi * (t - 0.075) / 0.010));
+            x[n] *= weight;
+        }
+        std::vector<double> energies;
+        for (const auto c : centres)
+            energies.push_back (bandEnergy (x, dt, c));
+        return std::pair { energies, result->grid.cellCount };
+    };
+
+    std::cout << std::fixed << "Wall fit grid independence: booth 2.0 x 1.8 x 2.4 m (absorber panel, carpet floor), 0..80 ms, 1/3-octave levels "
+              << "31.5..630 Hz relative to flat walls of conductance 0.05 on the same grid (limit 0.5 dB)\n";
+    const std::array<double, 3> maxima { 1000.0, 1400.0, 2000.0 };
+    std::array<std::vector<double>, 3> relative;
+    for (std::size_t m = 0; m < maxima.size(); ++m)
+    {
+        double roomSeconds = 0.0, flatSeconds = 0.0;
+        const auto [room, cells] = levels (maxima[m], false, roomSeconds);
+        const auto [flat, flatCells] = levels (maxima[m], true, flatSeconds);
+        REQUIRE (cells == flatCells);
+        std::cout << "  f_max " << std::setprecision (0) << maxima[m] << " Hz: " << cells << " cells, " << std::setprecision (1) << roomSeconds << " s + "
+                  << flatSeconds << " s; dB";
+        for (std::size_t b = 0; b < centres.size(); ++b)
+        {
+            relative[m].push_back (10.0 * std::log10 (room[b] / flat[b]));
+            std::cout << " " << std::setprecision (2) << relative[m].back();
+        }
+        std::cout << "\n";
+    }
+    double worst = 0.0;
+    for (const auto& [a, b] : { std::pair { 0, 2 }, std::pair { 1, 2 }, std::pair { 0, 1 } })
+    {
+        double largest = 0.0, mean = 0.0;
+        for (std::size_t band = 0; band < centres.size(); ++band)
+        {
+            const auto difference = std::abs (relative[static_cast<std::size_t> (a)][band] - relative[static_cast<std::size_t> (b)][band]);
+            largest = std::max (largest, difference);
+            mean += difference / static_cast<double> (centres.size());
+        }
+        worst = std::max (worst, largest);
+        std::cout << "  " << std::setprecision (0) << maxima[static_cast<std::size_t> (a)] << " vs " << maxima[static_cast<std::size_t> (b)]
+                  << " Hz: largest " << std::setprecision (2) << largest << " dB, mean " << mean << " dB\n";
+    }
+    std::cout << "  largest difference " << std::setprecision (2) << worst << " dB" << (worst <= 0.5 ? "" : " (OVER)") << "\n";
 }
 
 // The reflection of a resistive wall against the continuous one, by grid
@@ -1965,9 +2129,9 @@ TEST_CASE ("FDTD interpolation near absorbing walls report", "[report][fdtd]")
     {
         const auto absorption = material.absorption;
         walls.push_back ({ std::string (material.id),
-                           [absorption] (double maximumFrequencyHz, double dt)
+                           [absorption] (double, double) // the same wall for every grid (LF-Step 2b)
                            {
-                               const auto fit = spatial::fitBoundaryAdmittance (absorption, maximumFrequencyHz, dt);
+                               const auto fit = spatial::fitBoundaryAdmittance (absorption);
                                REQUIRE (fit.has_value());
                                return fit->admittance;
                            } });
