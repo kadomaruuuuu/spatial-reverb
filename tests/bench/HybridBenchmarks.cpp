@@ -1484,7 +1484,7 @@ double uniformPressurePole (const spatial::SimulationScene& scene, const spatial
 }
 } // namespace
 
-TEST_CASE ("Hybrid IR DC, sub-low and tail report", "[report][hybrid]")
+TEST_CASE ("Hybrid IR DC sub-low and tail report", "[report][hybrid]")
 {
     auto rooms = listeningRooms (false);
     const std::string box = "--room 5.0,4.0,3.0 --source 1.2,1.1,1.3 --listener 3.6,2.7,1.5 --length 2.0 --material ";

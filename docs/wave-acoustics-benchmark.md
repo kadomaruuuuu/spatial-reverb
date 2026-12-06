@@ -779,7 +779,7 @@ LF-Step 2b で壁の当てはめが上限周波数によらなくなり、出荷
 
 ### 9.12 直流、20 Hz より下、末尾（PR #21 のレビュー、2026-12-07）
 
-PR #21 のレビュー（所有者、2026-12-07）で、出荷時の材質での直流と最終の IR への影響を、時刻 0 の切断と末尾の処理を含めて測るよう求められた。LF-Step 2b の当てはめでは、カーペット、カーテン、吸音パネルの 0 Hz でのコンダクタンス `g₀` が約 `10⁻¹²` になり、石膏ボードは 0.0047 になる（acoustic-model.md 8.11 節）。`spatial_core_bench "Hybrid IR DC, sub-low and tail report"`（`tests/bench/HybridBenchmarks.cpp`）で測る。
+PR #21 のレビュー（所有者、2026-12-07）で、出荷時の材質での直流と最終の IR への影響を、時刻 0 の切断と末尾の処理を含めて測るよう求められた。LF-Step 2b の当てはめでは、カーペット、カーテン、吸音パネルの 0 Hz でのコンダクタンス `g₀` が約 `10⁻¹²` になり、石膏ボードは 0.0047 になる（acoustic-model.md 8.11 節）。`spatial_core_bench "Hybrid IR DC sub-low and tail report"`（`tests/bench/HybridBenchmarks.cpp`）で測る。
 
 方法（計測の前に決めた）:
 
