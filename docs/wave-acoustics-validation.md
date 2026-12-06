@@ -455,7 +455,7 @@ CLI のテスト（`tests/cli/CliOptionsTests.cpp`）: `--late-weight amplitude|
 
 ### 6.3 後期の既定をエネルギー相補にしたこと（所有者の決定 2026-12-06）
 
-所有者の決定（比較試聴のあと）で、late の重みの既定をエネルギー相補にした（hybrid-ir-design.md 5.8 節）。LF-Step 4 のマージ（Pull Request #19）のあとの Pull Request（ブランチ `lf-step-4b-energy-late-default`）で行った。core の定数 `defaultHybridLateWeight` が `combineHybridImpulseResponse` の既定の引数と結果の記録の初期値になり、CLI は `--late-weight` のないときにこれを使う。テストの扱いと許容差は、実装の前に所有者に示し、テストを動かす前に決めた。既存のテストは消さず、無効にもしていない。
+所有者の決定（比較試聴のあと）で、late の重みの既定をエネルギー相補にした（hybrid-ir-design.md 5.8 節）。LF-Step 4 のマージ（Pull Request #19）のあとの Pull Request #20（ブランチ `lf-step-4b-energy-late-default`）で行った。core の定数 `defaultHybridLateWeight` が `combineHybridImpulseResponse` の既定の引数と結果の記録の初期値になり、CLI は `--late-weight` のないときにこれを使う。テストの扱いと許容差は、実装の前に所有者に示し、テストを動かす前に決めた。既存のテストは消さず、無効にもしていない。
 
 | 分け方 | テスト | 扱い |
 |---|---|---|
