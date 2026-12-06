@@ -9,6 +9,8 @@
 
 #include <spatial/AcousticAnalyzer.h>
 #include <spatial/AcousticMaterial.h>
+#include <spatial/CrossoverFrequencyEstimator.h>
+#include <spatial/HybridIrCombiner.h>
 #include <spatial/ImpulseResponseGenerator.h>
 #include <spatial/RayTracingEngine.h>
 #include <spatial/ReflectionRenderer.h>
@@ -150,6 +152,47 @@ void printReport (const spatial::SimulationScene& scene, const spatial::cli::Opt
     }
 }
 
+const char* hybridStatusText (spatial::HybridIrStatus status)
+{
+    switch (status)
+    {
+        case spatial::HybridIrStatus::combined: return "combined";
+        case spatial::HybridIrStatus::geometricNotAccepted: return "the geometric IR was not made";
+        case spatial::HybridIrStatus::waveNotAccepted: return "the low-frequency IR was not made";
+        case spatial::HybridIrStatus::sampleRateMismatch: return "the two IRs have different sample rates";
+        case spatial::HybridIrStatus::timeFrameMismatch: return "the two IRs have different time frames";
+        case spatial::HybridIrStatus::crossoverOutOfRange: return "the crossover frequency is outside 80..500 Hz";
+        case spatial::HybridIrStatus::crossoverAboveWaveBand:
+            return "the transition band reaches above the flat band of the low-frequency IR (raise --wave-max-frequency)";
+        case spatial::HybridIrStatus::tooLong: return "the IR is too long for the FFT";
+    }
+    return "unknown";
+}
+
+void printHybridReport (const spatial::cli::CrossoverChoice& choice, const spatial::HybridImpulseResponse& hybrid, double seconds)
+{
+    if (choice.estimate)
+        std::printf ("hybrid      crossover %.1f Hz (auto: %.1f x Schroeder frequency %.1f Hz, from T60 %.3f s (Eyring, mean of 125 and 250 Hz) "
+                     "and V %.1f m3; held within 80..500 Hz)\n",
+                     choice.crossoverHz, choice.estimate->multiplier, choice.estimate->schroederFrequencyHz, choice.estimate->reverberationTimeSeconds,
+                     choice.estimate->volumeM3);
+    else
+        std::printf ("hybrid      crossover %.1f Hz (manual%s)\n", choice.crossoverHz, choice.clamped ? ", held within 80..500 Hz" : "");
+    std::printf ("            transition band %.1f .. %.1f Hz, weight half length %.2f ms, combined in %.3f s\n", hybrid.transitionLowerHz,
+                 hybrid.transitionUpperHz, 1e3 * static_cast<double> (hybrid.weightHalfLengthSamples) / hybrid.response.sampleRateHz, seconds);
+    const char* names[] = { "mono", "left", "right" };
+    for (std::size_t c = 0; c < spatial::irChannelCount; ++c)
+    {
+        if (hybrid.lowEnergy[c] <= 0.0)
+            continue;
+        const auto& cut = hybrid.cutBeforeOrigin[c];
+        const auto& end = hybrid.endLoss[c];
+        std::printf ("            %-5s energy cut before time 0 %.3g %% (early %.3g %%, late %.3g %%), lost at the end %.3g %% (early %.3g %%, late %.3g %%)\n",
+                     names[c], 100.0 * cut.sum, 100.0 * cut.early, 100.0 * cut.late, 100.0 * end.sum, 100.0 * end.early, 100.0 * end.late);
+    }
+    std::printf ("            (relative to the energy of the low band from time 0; the analysis above is that of the hybrid IR)\n");
+}
+
 void printWaveReport (const spatial::cli::Options& options, const spatial::WaveImpulseResponse& wave, double seconds)
 {
     const auto& grid = wave.grid;
@@ -246,13 +289,52 @@ int main (int argc, char** argv)
         irSettings.hrtf = std::make_shared<const spatial::BinauralHrtf> (std::move (*hrtf));
     }
     const auto generateStart = std::chrono::steady_clock::now();
-    const auto response = spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, irSettings);
+    const auto geometric = spatial::generateImpulseResponse (scene, tracer.settings(), traced.histogram, irSettings);
     const auto generateSeconds = secondsSince (generateStart);
-    if (! response.accepted)
+    if (! geometric.accepted)
     {
         std::fprintf (stderr, "spatial_cli: the IR could not be generated\n");
         return 1;
     }
+
+    // The low-frequency IR (--wave-ir or --crossover) and the hybrid IR
+    // (--crossover), before anything is written.
+    const auto crossover = spatial::cli::chooseCrossover (options, scene);
+    if (crossover && options.waveMaximumFrequencyHz && ! spatial::crossoverFitsWaveMaximum (crossover->crossoverHz, *options.waveMaximumFrequencyHz))
+    {
+        std::fprintf (stderr, "spatial_cli: --wave-max-frequency must be at least %.1f Hz for the crossover at %.1f Hz (1.782 times)\n",
+                      spatial::minimumWaveMaximumFrequency (crossover->crossoverHz), crossover->crossoverHz);
+        return 2;
+    }
+    std::optional<spatial::WaveImpulseResponse> wave;
+    double waveSeconds = 0.0;
+    if (! options.waveIr.empty() || crossover)
+    {
+        const auto waveStart = std::chrono::steady_clock::now();
+        wave = spatial::generateWaveImpulseResponse (scene, spatial::cli::makeWaveSettings (
+                                                                options, crossover ? std::optional<double> (crossover->crossoverHz) : std::nullopt));
+        waveSeconds = secondsSince (waveStart);
+        if (! wave->accepted)
+        {
+            std::fprintf (stderr, "spatial_cli: the low-frequency IR could not be made (check --wave-max-frequency and "
+                                  "--wave-points-per-wavelength, and the memory the grid needs)\n");
+            return 1;
+        }
+    }
+    std::optional<spatial::HybridImpulseResponse> hybrid;
+    double hybridSeconds = 0.0;
+    if (crossover)
+    {
+        const auto hybridStart = std::chrono::steady_clock::now();
+        hybrid = spatial::combineHybridImpulseResponse (geometric, *wave, crossover->crossoverHz);
+        hybridSeconds = secondsSince (hybridStart);
+        if (! hybrid->accepted())
+        {
+            std::fprintf (stderr, "spatial_cli: the hybrid IR could not be made: %s\n", hybridStatusText (hybrid->status));
+            return 1;
+        }
+    }
+    const auto& response = hybrid ? hybrid->response : geometric;
 
     std::vector<IrChannel> channels;
     if (options.mono)
@@ -296,19 +378,8 @@ int main (int argc, char** argv)
             std::printf ("wrote       %s\n", options.reportJson.string().c_str());
     }
 
-    std::optional<spatial::WaveImpulseResponse> wave;
-    double waveSeconds = 0.0;
     if (! options.waveIr.empty())
     {
-        const auto waveStart = std::chrono::steady_clock::now();
-        wave = spatial::generateWaveImpulseResponse (scene, spatial::cli::makeWaveSettings (options));
-        waveSeconds = secondsSince (waveStart);
-        if (! wave->accepted)
-        {
-            std::fprintf (stderr, "spatial_cli: the low-frequency IR could not be made (check --wave-max-frequency and "
-                                  "--wave-points-per-wavelength, and the memory the grid needs)\n");
-            return 1;
-        }
         std::vector<std::span<const float>> spans;
         for (const auto channel : channels)
             spans.emplace_back (wave->channels[spatial::channelIndex (channel)]);
@@ -326,6 +397,8 @@ int main (int argc, char** argv)
         printReport (scene, options, tracer, traced, response, traceSeconds, generateSeconds, hrtfSeconds, threads, built.positionsMoved);
         if (wave)
             printWaveReport (options, *wave, waveSeconds);
+        if (hybrid)
+            printHybridReport (*crossover, *hybrid, hybridSeconds);
     }
     return 0;
 }

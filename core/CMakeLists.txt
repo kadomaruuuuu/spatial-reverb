@@ -10,12 +10,14 @@ add_library(spatial_core STATIC
     src/AcousticMaterial.cpp
     src/AcousticReceiver.cpp
     src/BandSplit.cpp
+    src/CrossoverFrequencyEstimator.cpp
     src/FdtdBoundaryCondition.cpp
     src/FdtdGrid.cpp
     src/FdtdSolver.cpp
     src/Fft.cpp
     src/Geometry.cpp
     src/Hrtf.cpp
+    src/HybridIrCombiner.cpp
     src/ImageSourceEngine.cpp
     src/ImpulseResponseGenerator.cpp
     src/IrTimeFrame.cpp

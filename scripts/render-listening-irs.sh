@@ -18,29 +18,48 @@
 # power, a short clap peaked about 28 dB lower in the concert hall than in the
 # vocal booth); the three files
 # of 10 share one gain, and so do the three of 11. gain.txt lists the gains.
-# A mono sound plays on both channels.
+# A mono sound plays on both channels. With --downmix, a stereo sound is
+# first mixed to mono ((L + R) / 2): the room has one point source.
 #
 # --playback headphones|speakers is passed to spatial_cli (its default is
 # headphones: binaural with the HRTF; speakers: energy panning,
 # docs/acoustic-model.md 5.3).
 #
+# With --crossover auto|HZ (LF-Step 4), every room is rendered twice: as
+# above (the geometric IR alone) and as NAME-hybrid, the hybrid IR with the
+# low-frequency IR of the wave simulation below the crossover frequency
+# (spatial_cli --crossover; its upper edge 2 f_c). The two versions are in
+# the same group, so they share one gain and keep their level difference.
+# The wave simulation runs on one thread and takes minutes for the large
+# rooms.
+#
 # The rooms are provisional: box rooms with the preset materials, chosen to
 # span small to very large and dry to live. They are not the Step 9 presets
 # and do not model any real building.
 #
-# Usage: scripts/render-listening-irs.sh [--sound FILE] [--playback MODE] [spatial_cli] [output folder]
+# Usage: scripts/render-listening-irs.sh [--sound FILE] [--downmix] [--playback MODE] [--crossover auto|HZ] [spatial_cli] [output folder]
 set -euo pipefail
 
 sound=""
+downmix=0
 playback=()
+crossover=()
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
         --sound)
             sound="${2:?--sound needs a file}"
             shift 2
             ;;
+        --downmix)
+            downmix=1
+            shift
+            ;;
         --playback)
             playback=(--playback "${2:?--playback needs headphones or speakers}")
+            shift 2
+            ;;
+        --crossover)
+            crossover=(--crossover "${2:?--crossover needs auto or a frequency}")
             shift 2
             ;;
         *)
@@ -62,7 +81,13 @@ if [[ -n "$sound" ]]; then
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     mkdir -p "$out/ir"
-    if [[ "$channels" == 1 ]]; then pan="pan=stereo|c0=c0|c1=c0"; else pan="pan=stereo|c0=c0|c1=c1"; fi
+    if [[ "$channels" == 1 ]]; then
+        pan="pan=stereo|c0=c0|c1=c0"
+    elif ((downmix)); then
+        pan="pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1"
+    else
+        pan="pan=stereo|c0=c0|c1=c1"
+    fi
     ffmpeg -v error -y -i "$sound" -af "$pan" -c:a pcm_f32le "$work/sound.wav"
     duration=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$work/sound.wav")
     start=$(awk "BEGIN { s = int($duration + 0.1); if (s < $duration + 0.1) s++; if (s < 1) s = 1; print s }")
@@ -79,7 +104,17 @@ convolve() {
         -c:a pcm_f32le "$3"
 }
 
+# One room: the geometric IR, and with --crossover also the hybrid IR.
 render() {
+    local name="$1"
+    shift
+    render_one "$name" "$@"
+    if ((${#crossover[@]})); then
+        render_one "$name-hybrid" "${crossover[@]}" "$@"
+    fi
+}
+
+render_one() {
     local name="$1"
     shift
     if [[ -z "$sound" ]]; then
@@ -145,16 +180,25 @@ render 10-wall-1.0m-normal --room 5.0,4.0,2.5 --material plasterboard --left cur
 # reflection FIRs on their own. With --sound, each part plays the sound alone.
 studio=(--seed 1 "${playback[@]}" --room 7.0,6.0,3.2 --material wood --left absorber_panel --ceiling absorber_panel --scattering 0.3
     --source 2.0,2.0,1.5 --listener 5.0,4.2,1.5 --length 1.5)
+variants=("11-studio-live-room")
+if ((${#crossover[@]})); then variants+=("11-studio-live-room-hybrid"); fi
+for variant in "${variants[@]}"; do
+    extra=()
+    if [[ "$variant" == *-hybrid ]]; then extra=("${crossover[@]}"); fi
+    if [[ -z "$sound" ]]; then
+        "$cli" --output "$out/$variant.wav" --split "${studio[@]}" "${extra[@]}" > "$out/$variant.txt"
+        ls "$out/$variant"-{direct,early,late}.wav
+        continue
+    fi
+    "$cli" --output "$out/ir/$variant.wav" --split --rate "$rate" "${studio[@]}" "${extra[@]}" > "$out/ir/$variant.txt"
+    for part in direct early late; do
+        convolve "$work/sound.wav" "$out/ir/$variant-$part.wav" "$work/$variant-$part.wav"
+        finished+=("$variant-$part")
+    done
+done
 if [[ -z "$sound" ]]; then
-    "$cli" --output "$out/11-studio-live-room.wav" --split "${studio[@]}" > "$out/11-studio-live-room.txt"
-    ls "$out"/11-studio-live-room-*.wav
     exit 0
 fi
-"$cli" --output "$out/ir/11-studio-live-room.wav" --split --rate "$rate" "${studio[@]}" > "$out/ir/11-studio-live-room.txt"
-for part in direct early late; do
-    convolve "$work/sound.wav" "$out/ir/11-studio-live-room-$part.wav" "$work/11-studio-live-room-$part.wav"
-    finished+=("11-studio-live-room-$part")
-done
 
 # One gain per group (the number before the first "-"): the loudest peak of
 # the group at -1 dBFS.
@@ -166,8 +210,8 @@ for name in "${finished[@]}"; do
     if [[ -z "${loudest[$group]:-}" ]] || awk "BEGIN { exit !($peak > ${loudest[$group]}) }"; then loudest[$group]="$peak"; fi
 done
 {
-    echo "sound: $(basename "$sound") ($rate Hz, $duration s). Files 01-10: the room part starts at $start s."
-    echo "Gain on each file (the loudest peak of its group at -1 dBFS):"
+    echo "sound: $(basename "$sound") ($rate Hz, $duration s$( ((downmix)) && echo ", mixed to mono")). Files 01-10: the room part starts at $start s."
+    echo "Gain on each file (the loudest peak of its group at -1 dBFS; NAME and NAME-hybrid are in one group):"
 } > "$out/gain.txt"
 for name in "${finished[@]}"; do
     gain=$(awk "BEGIN { printf \"%.2f\", -1 - ${loudest[${name%%-*}]} }")

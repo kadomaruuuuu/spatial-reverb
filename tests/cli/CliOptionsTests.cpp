@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -47,8 +48,11 @@ TEST_CASE ("Without options the CLI uses its defaults", "[cli]")
     CHECK_FALSE (options.yawDegrees.has_value());
     CHECK_FALSE (options.scattering.has_value());
     CHECK (options.waveIr.empty());
-    CHECK (options.waveMaximumFrequencyHz == 400.0);
+    // Unset: 400 Hz, or 2 f_c with --crossover (LF-Step 4).
+    CHECK_FALSE (options.waveMaximumFrequencyHz.has_value());
+    CHECK (spatial::cli::makeWaveSettings (options).maximumFrequencyHz == 400.0);
     CHECK (options.wavePointsPerWavelength == 8.0);
+    CHECK_FALSE (options.crossover.has_value());
 }
 
 TEST_CASE ("The CLI reads every option", "[cli]")
@@ -128,7 +132,9 @@ TEST_CASE ("The CLI refuses bad arguments with a message", "[cli]")
                              { "--ism-order", "7" }, { "--ism-order", "-1" }, { "--seed", "1.5" }, { "--threads", "two" },
                              { "--scattering", "1.5" }, { "--scattering", "-0.1" }, { "--playback", "binaural" }, { "--playback", "Speakers" },
                              { "--playback", "" }, { "--wave-max-frequency", "0" }, { "--wave-max-frequency", "-100" },
-                             { "--wave-max-frequency", "nan" }, { "--wave-points-per-wavelength", "0" }, { "--wave-points-per-wavelength", "eight" } })
+                             { "--wave-max-frequency", "nan" }, { "--wave-points-per-wavelength", "0" }, { "--wave-points-per-wavelength", "eight" },
+                             { "--crossover", "Auto" }, { "--crossover", "" }, { "--crossover", "0" }, { "--crossover", "-200" },
+                             { "--crossover", "nan" }, { "--crossover", "inf" }, { "--crossover", "200Hz" } })
     {
         std::vector<std::string_view> arguments { "-o", "x.wav" };
         arguments.insert (arguments.end(), bad.begin(), bad.end());
@@ -149,6 +155,69 @@ TEST_CASE ("The CLI refuses a low-frequency band above half the sample rate", "[
     CHECK (parse ({ "-o", "x.wav", "--rate", "8000", "--wave-max-frequency", "5000" }).error.empty());
     // The rate is clamped as the IR's is (8 kHz at least).
     CHECK (parse ({ "-o", "x.wav", "--wave-ir", "low.wav", "--rate", "1000", "--wave-max-frequency", "4000" }).error.empty());
+}
+
+TEST_CASE ("The CLI reads the crossover and derives the upper edge of the low-frequency IR from it", "[cli]")
+{
+    // LF-Step 4: --crossover auto|HZ; Manual is held within 80..500 Hz when
+    // used; without --wave-max-frequency the low-frequency IR goes up to
+    // 2 f_c.
+    auto options = parse ({ "-o", "x.wav", "--crossover", "auto" }).options;
+    REQUIRE (options.crossover.has_value());
+    CHECK (options.crossover->automatic);
+    auto built = spatial::cli::makeScene (options);
+    REQUIRE (built.scene.has_value());
+    auto choice = spatial::cli::chooseCrossover (options, *built.scene);
+    REQUIRE (choice.has_value());
+    REQUIRE (choice->estimate.has_value());
+    const auto estimate = spatial::estimateCrossoverFrequency (built.scene->room, built.scene->medium);
+    CHECK (choice->crossoverHz == estimate.crossoverHz);
+    CHECK (choice->estimate->schroederFrequencyHz == estimate.schroederFrequencyHz);
+    CHECK_FALSE (choice->clamped);
+    CHECK (spatial::cli::makeWaveSettings (options, choice->crossoverHz).maximumFrequencyHz == 2.0 * choice->crossoverHz);
+
+    options = parse ({ "-o", "x.wav", "--crossover", "200" }).options;
+    REQUIRE (options.crossover.has_value());
+    CHECK_FALSE (options.crossover->automatic);
+    CHECK (options.crossover->frequencyHz == 200.0);
+    choice = spatial::cli::chooseCrossover (options, *built.scene);
+    REQUIRE (choice.has_value());
+    CHECK (choice->crossoverHz == 200.0);
+    CHECK_FALSE (choice->estimate.has_value());
+    CHECK_FALSE (choice->clamped);
+    CHECK (spatial::cli::makeWaveSettings (options, 200.0).maximumFrequencyHz == 400.0);
+
+    for (const auto& [given, used] : { std::pair { "50", 80.0 }, std::pair { "800", 500.0 } })
+    {
+        options = parse ({ "-o", "x.wav", "--crossover", given }).options;
+        choice = spatial::cli::chooseCrossover (options, *built.scene);
+        REQUIRE (choice.has_value());
+        CHECK (choice->crossoverHz == used);
+        CHECK (choice->clamped);
+    }
+
+    // An explicit upper edge is kept.
+    options = parse ({ "-o", "x.wav", "--crossover", "200", "--wave-max-frequency", "380" }).options;
+    CHECK (spatial::cli::makeWaveSettings (options, 200.0).maximumFrequencyHz == 380.0);
+    CHECK_FALSE (spatial::cli::chooseCrossover (parse ({ "-o", "x.wav" }).options, *built.scene).has_value());
+}
+
+TEST_CASE ("The CLI refuses an upper edge too low for the crossover or above half the sample rate", "[cli]")
+{
+    // The transition band ends at sqrt(2) f_c, which must be within the flat
+    // band f_max 2^(-1/3): f_max at least 356.4 Hz for 200 Hz.
+    const auto low = parse ({ "-o", "x.wav", "--crossover", "200", "--wave-max-frequency", "356" });
+    CHECK (low.error == "--wave-max-frequency must be at least 356.4 Hz for a crossover at 200.0 Hz (1.782 times)");
+    CHECK (parse ({ "-o", "x.wav", "--crossover", "200", "--wave-max-frequency", "356.5" }).error.empty());
+    // Manual values are held within 80..500 Hz before the check.
+    CHECK (parse ({ "-o", "x.wav", "--crossover", "50", "--wave-max-frequency", "143" }).error.empty());
+    CHECK_FALSE (parse ({ "-o", "x.wav", "--crossover", "50", "--wave-max-frequency", "140" }).error.empty());
+    // Auto is checked once the room is known (spatial_cli itself).
+    CHECK (parse ({ "-o", "x.wav", "--crossover", "auto", "--wave-max-frequency", "100" }).error.empty());
+    // The sample rate is checked with --crossover as with --wave-ir.
+    CHECK (parse ({ "-o", "x.wav", "--crossover", "200", "--rate", "8000", "--wave-max-frequency", "5000" }).error
+           == "--wave-max-frequency must be at most half of the sample rate (--rate)");
+    CHECK (parse ({ "-o", "x.wav", "--crossover", "500", "--rate", "8000" }).error.empty());
 }
 
 TEST_CASE ("The CLI scene places source and listener and faces the listener to the source", "[cli]")

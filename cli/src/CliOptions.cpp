@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <numbers>
 #include <sstream>
@@ -216,6 +217,15 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
         {
             options.waveIr = std::filesystem::path (std::string (value));
         }
+        else if (name == "--crossover")
+        {
+            if (value == "auto")
+                options.crossover = CrossoverOption {};
+            else if (parseDouble (value, number) && number > 0.0)
+                options.crossover = CrossoverOption { false, number };
+            else
+                return badValue();
+        }
         else if (parseDouble (value, number))
         {
             if (name == "--yaw")
@@ -247,7 +257,10 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
                 // below, with a message.
                 if (! (number > 0.0))
                     return badValue();
-                (name == "--wave-max-frequency" ? options.waveMaximumFrequencyHz : options.wavePointsPerWavelength) = number;
+                if (name == "--wave-max-frequency")
+                    options.waveMaximumFrequencyHz = number;
+                else
+                    options.wavePointsPerWavelength = number;
             }
             else
                 return fail ("unknown option " + std::string (name));
@@ -266,11 +279,30 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
 
     if (! options.help && ! options.listMaterials && options.output.empty())
         return fail ("--output is required");
+    if (options.help || options.listMaterials)
+        return result;
     // Above half the rate the low-frequency IR would fold back
-    // (hybrid-ir-design.md 3.2).
-    if (! options.help && ! options.listMaterials && ! options.waveIr.empty()
-        && ! spatial::waveBandFitsSampleRate (options.waveMaximumFrequencyHz, options.sampleRateHz))
+    // (hybrid-ir-design.md 3.2). With --crossover and no
+    // --wave-max-frequency, 2 f_c is at most 1000 Hz, below half of the
+    // lowest rate.
+    if ((! options.waveIr.empty() || options.crossover)
+        && ! spatial::waveBandFitsSampleRate (options.waveMaximumFrequencyHz.value_or (WaveImpulseResponseSettings::defaultMaximumFrequencyHz),
+                                              options.sampleRateHz))
         return fail ("--wave-max-frequency must be at most half of the sample rate (--rate)");
+    // The transition band must end within the flat band of the
+    // low-frequency IR (hybrid-ir-design.md 6.3). Auto is checked with the
+    // scene (chooseCrossover).
+    if (options.crossover && ! options.crossover->automatic && options.waveMaximumFrequencyHz)
+    {
+        const auto crossoverHz = clampCrossoverFrequency (options.crossover->frequencyHz);
+        if (! crossoverFitsWaveMaximum (crossoverHz, *options.waveMaximumFrequencyHz))
+        {
+            char text[160];
+            std::snprintf (text, sizeof text, "--wave-max-frequency must be at least %.1f Hz for a crossover at %.1f Hz (1.782 times)",
+                           minimumWaveMaximumFrequency (crossoverHz), crossoverHz);
+            return fail (text);
+        }
+    }
     return result;
 }
 
@@ -322,14 +354,22 @@ Output
                            analysis as JSON (scripts/compare-pyroomacoustics.py)
 
 Low frequencies (wave simulation, docs/wave-acoustics-design.md)
+  --crossover auto|HZ      combine the IR above with the low-frequency IR of
+                           the FDTD simulation below this crossover frequency
+                           (docs/hybrid-ir-design.md): the output files, the
+                           analysis and the JSON are then those of the hybrid
+                           IR. auto: 2 times the Schroeder frequency of the
+                           room; either way 80..500 Hz
   --wave-ir FILE.wav       also write the low-frequency IR of the FDTD
-                           simulation (direct sound removed, not combined with
-                           the IR above; channels, length and rate as above).
+                           simulation (direct sound removed, as it is, not
+                           combined; channels, length and rate as above).
                            It runs on one thread; the work grows with the
                            room's volume times the 4th power of the band's
                            upper edge (docs/performance.md 18).
-  --wave-max-frequency HZ  upper edge of its band (default 400; at most half
-                           of the sample rate)
+  --wave-max-frequency HZ  upper edge of its band (default 2 times the
+                           crossover with --crossover, otherwise 400; at most
+                           half of the sample rate; at least 1.782 times the
+                           crossover)
   --wave-points-per-wavelength N
                            grid points per wavelength at that edge (default 8)
 )";
@@ -389,10 +429,29 @@ RayTracingSettings makeRayTracingSettings (const Options& options, const Simulat
     return settings;
 }
 
-WaveImpulseResponseSettings makeWaveSettings (const Options& options)
+std::optional<CrossoverChoice> chooseCrossover (const Options& options, const SimulationScene& scene)
+{
+    if (! options.crossover)
+        return std::nullopt;
+    CrossoverChoice choice;
+    if (options.crossover->automatic)
+    {
+        choice.estimate = estimateCrossoverFrequency (scene.room, scene.medium);
+        choice.crossoverHz = choice.estimate->crossoverHz;
+    }
+    else
+    {
+        choice.crossoverHz = clampCrossoverFrequency (options.crossover->frequencyHz);
+        choice.clamped = choice.crossoverHz != options.crossover->frequencyHz;
+    }
+    return choice;
+}
+
+WaveImpulseResponseSettings makeWaveSettings (const Options& options, std::optional<double> crossoverHz)
 {
     WaveImpulseResponseSettings settings;
-    settings.maximumFrequencyHz = options.waveMaximumFrequencyHz;
+    settings.maximumFrequencyHz = options.waveMaximumFrequencyHz.value_or (
+        crossoverHz ? defaultWaveMaximumFrequency (*crossoverHz) : WaveImpulseResponseSettings::defaultMaximumFrequencyHz);
     settings.pointsPerWavelength = options.wavePointsPerWavelength;
     settings.sampleRateHz = options.sampleRateHz;
     settings.lengthSeconds = options.lengthSeconds;

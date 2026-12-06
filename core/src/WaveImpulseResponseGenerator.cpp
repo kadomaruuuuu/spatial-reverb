@@ -360,6 +360,30 @@ double BandLimitedInterpolator::at (std::span<const double> signal, double posit
     return sum;
 }
 
+namespace
+{
+// Step 5: t_wet = j / fs_host, at internal position
+// lead + (j / fs_host + d_direct / c) fs, times fs / fs_host, for
+// j = firstSample .. firstSample + count - 1. The interpolated series is the
+// band-limited signal whose samples at fs are the result of step 4; its
+// samples at fs_host have fs_host / fs times that discrete-time Fourier
+// transform (acoustic-model.md 8.11). Positions the series does not reach
+// give 0.
+std::vector<double> alignToHostRate (std::span<const double> processed, double internalRateHz, std::size_t leadSamples, double originSeconds,
+                                     double hostRateHz, const BandLimitedInterpolator& interpolator, std::ptrdiff_t firstSample, std::size_t count)
+{
+    const auto rateScale = internalRateHz / hostRateHz;
+    const auto lead = static_cast<double> (leadSamples);
+    std::vector<double> samples (count);
+    for (std::size_t k = 0; k < count; ++k)
+    {
+        const auto j = firstSample + static_cast<std::ptrdiff_t> (k);
+        samples[k] = rateScale * interpolator.at (processed, lead + (static_cast<double> (j) / hostRateHz + originSeconds) * internalRateHz);
+    }
+    return samples;
+}
+} // namespace
+
 bool waveBandFitsSampleRate (double maximumFrequencyHz, double sampleRateHz) noexcept
 {
     return isPositiveFinite (maximumFrequencyHz) && maximumFrequencyHz <= 0.5 * clampSampleRate (sampleRateHz);
@@ -409,7 +433,6 @@ WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, cons
         return response;
 
     const auto hostRate = clampSampleRate (settings.sampleRateHz);
-    const auto rateScale = fs / hostRate;
     const auto frame = wetTimeFrame (scene, settings.lengthSeconds);
     const BandLimitedInterpolator interpolator;
     const auto lead = static_cast<double> (removal.leadSamples());
@@ -449,14 +472,8 @@ WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, cons
         }
         response.cutBeforeOriginRatio[channel] = within > 0.0 ? before / within : 0.0;
 
-        // Step 5: t_wet = j / fs_host, at internal position
-        // lead + (j / fs_host + d_direct / c) fs, times fs / fs_host. The
-        // interpolated series is the band-limited signal whose samples at fs
-        // are the result of step 4; its samples at fs_host have fs_host / fs
-        // times that discrete-time Fourier transform (acoustic-model.md 8.11).
-        std::vector<double> ir (hostSamples);
-        for (std::size_t j = 0; j < hostSamples; ++j)
-            ir[j] = rateScale * interpolator.at (processed, lead + (static_cast<double> (j) / hostRate + frame.originSeconds) * fs);
+        // Step 5.
+        auto ir = alignToHostRate (processed, fs, removal.leadSamples(), frame.originSeconds, hostRate, interpolator, 0, hostSamples);
 
         // Step 6.
         applyIrFadeOut (ir, hostRate);
@@ -499,6 +516,27 @@ WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, cons
     response.referenceTailSeconds = result.freeFieldTailSeconds;
     response.excitationTopFrequencyHz = result.freeFieldTopFrequencyHz;
     return response;
+}
+
+std::size_t wavePreOriginSamples (const WaveImpulseResponse& response) noexcept
+{
+    if (! response.accepted || ! isPositiveFinite (response.internalSampleRateHz) || ! isPositiveFinite (response.sampleRateHz))
+        return 0;
+    // Internal sample -Q is the last whose kernel reaches index 0.
+    const auto internalSeconds = (static_cast<double> (response.internalLeadSamples + BandLimitedInterpolator::defaultHalfWidth))
+                                   / response.internalSampleRateHz
+                               + response.timeFrame.originSeconds;
+    return static_cast<std::size_t> (std::ceil (internalSeconds * response.sampleRateHz));
+}
+
+std::vector<double> waveSamplesAtHostRate (const WaveImpulseResponse& response, IrChannel channel, std::ptrdiff_t firstSample, std::size_t count)
+{
+    const auto index = channelIndex (channel);
+    if (! response.accepted || index >= irChannelCount)
+        return {};
+    const BandLimitedInterpolator interpolator;
+    return alignToHostRate (response.internalSignals[index], response.internalSampleRateHz, response.internalLeadSamples,
+                            response.timeFrame.originSeconds, response.sampleRateHz, interpolator, firstSample, count);
 }
 
 WaveImpulseResponse generateWaveImpulseResponse (const SimulationScene& scene, const WaveImpulseResponseSettings& settings,
