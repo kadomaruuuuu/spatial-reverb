@@ -1027,10 +1027,14 @@ TEST_CASE ("Hybrid IR: tests 15 and 16: the final output stays within its bound 
     // sqrt(lhs) <= sqrt(1.01 rhs) + sqrt(N) peak 2^-24 (the float rounding).
     // 16: 1/3-octave bands whose lower edge is at least 2 f_c within 0.1 dB
     // of the geometric IR, for the sum and the late part; for the early part
-    // from 4 f_c. Changed after the first run (validation 6.1): from 2 f_c
-    // the early part differed by up to 0.20 dB in the 200 Hz band of the
-    // small room, all of it from the cut at 0 (without the cut 0.006 dB);
-    // the bands from 2 f_c are reported by the benchmark (3.3).
+    // from 4 f_c. Changed after the first run, and not passed under the
+    // original condition (validation 6.1; the owner decides whether to
+    // accept the change): from 2 f_c the early part differed by up to
+    // 0.20 dB in the 198 Hz band, in 3 of the 12 scene-channel pairs, while
+    // the early part before the cut and the end handling stayed within
+    // 0.001 dB. The original condition is reported by the benchmark
+    // ("Hybrid IR test 16 original condition report",
+    // wave-acoustics-benchmark.md 9.7).
     const auto taps = spatial::crossoverWeightTaps (hostRate, lowCrossoverHz);
     const auto half = taps.size() / 2;
     const auto lower = spatial::crossoverTransitionLowerHz (lowCrossoverHz);
@@ -1290,6 +1294,47 @@ TEST_CASE ("Hybrid IR: test 19: the internal series holds next to nothing before
             CAPTURE (c, early / peakOf (series));
             CHECK (early <= 1e-4 * peakOf (series));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The mark for a large cut (owner's decision, 2026-12-06).
+
+TEST_CASE ("Hybrid IR: the cut mark is set when the largest cut of the sum over the channels is above 1 percent", "[fdtd][hybrid]")
+{
+    spatial::HybridImpulseResponse records;
+    records.status = spatial::HybridIrStatus::combined;
+    records.cutBeforeOrigin[0].sum = 0.005;
+    records.cutBeforeOrigin[1].sum = 0.0101;
+    records.cutBeforeOrigin[2].early = 0.5; // the parts do not count
+    CHECK (spatial::largestCutBeforeOrigin (records) == 0.0101);
+    CHECK (spatial::hybridCutIsMarked (records));
+    for (auto& ratios : records.cutBeforeOrigin)
+        ratios = { 0.01, 0.0, 0.0 };
+    CHECK (spatial::largestCutBeforeOrigin (records) == 0.01);
+    CHECK_FALSE (spatial::hybridCutIsMarked (records)); // above, not at
+    records.cutBeforeOrigin[2].sum = 0.02;
+    CHECK (spatial::hybridCutIsMarked (records));
+    records.status = spatial::HybridIrStatus::waveNotAccepted;
+    CHECK (spatial::largestCutBeforeOrigin (records) == 0.0);
+    CHECK_FALSE (spatial::hybridCutIsMarked (records));
+
+    // A low-frequency impulse at t_wet = 0 spreads half of l before 0; one
+    // 0.1 s later (beyond M = 39 ms) spreads nothing there.
+    const std::size_t count = 12000;
+    const auto lead = spatial::crossoverWeightTaps (hostRate, lowCrossoverHz).size();
+    for (const auto [at, marked] : { std::pair { std::size_t { 0 }, true }, std::pair { std::size_t { 4800 }, false } })
+    {
+        spatial::HybridLowInput low;
+        low.leadSamples = lead;
+        low.channels[0].assign (lead + count, 0.0);
+        low.channels[0][lead + at] = 1.0;
+        const auto hybrid = spatial::combineHybridImpulseResponse (syntheticGeometric (count, std::vector<float> (count, 0.0f), std::vector<float> (count, 0.0f)),
+                                                                   low, lowCrossoverHz);
+        REQUIRE (hybrid.accepted());
+        CAPTURE (at, hybrid.cutBeforeOrigin[0].sum);
+        CHECK (spatial::largestCutBeforeOrigin (hybrid) == hybrid.cutBeforeOrigin[0].sum);
+        CHECK (spatial::hybridCutIsMarked (hybrid) == marked);
     }
 }
 

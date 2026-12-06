@@ -191,6 +191,9 @@ void printHybridReport (const spatial::cli::CrossoverChoice& choice, const spati
                      names[c], 100.0 * cut.sum, 100.0 * cut.early, 100.0 * cut.late, 100.0 * end.sum, 100.0 * end.early, 100.0 * end.late);
     }
     std::printf ("            (relative to the energy of the low band from time 0; the analysis above is that of the hybrid IR)\n");
+    std::printf ("            largest cut %.3g %%%s\n", 100.0 * spatial::largestCutBeforeOrigin (hybrid),
+                 spatial::hybridCutIsMarked (hybrid) ? ": MARKED, above the provisional mark of 1 % (not a limit of audibility)"
+                                                     : " (mark above 1 %, a provisional guide)");
 }
 
 void printWaveReport (const spatial::cli::Options& options, const spatial::WaveImpulseResponse& wave, double seconds)

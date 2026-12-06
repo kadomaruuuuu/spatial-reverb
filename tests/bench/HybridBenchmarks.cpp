@@ -632,6 +632,144 @@ TEST_CASE ("Hybrid IR fine FDTD comparison report", "[report][hybrid]")
 // ---------------------------------------------------------------------------
 // 3.6 Time and memory of the combination.
 
+// ---------------------------------------------------------------------------
+// Test 16 of HybridIrTests.cpp under the condition decided before the first
+// run (validation 6.1): the early part, too, in the bands whose lower edge
+// is at least 2 f_c. The test checks the early part from 4 f_c; this report
+// gives both, and the early part before the cut at 0 and the end fade (the
+// correction on its whole support), so that the share of the cut shows.
+
+TEST_CASE ("Hybrid IR test 16 original condition report", "[report][hybrid]")
+{
+    // The scenes, settings and analysis of tests 15 and 16: f_c = 80 Hz,
+    // f_max = 160 Hz, 0.3 s, 8192 rays with seed 1, speakers, 48 kHz.
+    constexpr double crossoverHz = 80.0;
+    constexpr double lengthSeconds = 0.3;
+    const auto flat = [] (double absorption)
+    {
+        spatial::MaterialBands bands {};
+        bands.fill (absorption);
+        return spatial::makeCustomMaterial ("flat", bands, 0.0);
+    };
+    const auto preset = [] (std::string_view id)
+    {
+        for (const auto& material : spatial::presetMaterials())
+            if (material.id == id)
+                return material;
+        FAIL ("no material " << id);
+        return spatial::AcousticMaterial {};
+    };
+    const auto makeScene = [] (spatial::RoomDimensions size, const spatial::AcousticMaterial& material, spatial::Vec3 source, spatial::Vec3 listener)
+    {
+        std::array<spatial::AcousticMaterial, spatial::faceCount> materials;
+        materials.fill (material);
+        spatial::SimulationScene scene { spatial::RoomModel (size, materials), {}, {}, spatial::Medium() };
+        scene.source.positionM = source;
+        scene.listener.positionM = listener;
+        return scene;
+    };
+    struct Case
+    {
+        const char* name;
+        spatial::SimulationScene scene;
+    };
+    const std::array<Case, 4> cases { Case { "5x4x3 m centre", makeScene ({ 5.0, 4.0, 3.0 }, preset ("plasterboard"), { 1.2, 1.3, 1.5 }, { 3.6, 2.6, 1.5 }) },
+                                      Case { "5x4x3 m wall 0.1 m", makeScene ({ 5.0, 4.0, 3.0 }, preset ("plasterboard"), { 1.2, 1.3, 1.5 }, { 3.6, 3.9, 1.5 }) },
+                                      Case { "9 m cube", makeScene ({ 9.0, 9.0, 9.0 }, flat (0.1), { 4.2, 4.5, 4.4 }, { 4.7, 4.5, 4.4 }) },
+                                      Case { "14x14x10 m", makeScene ({ 14.0, 14.0, 10.0 }, flat (0.1), { 5.0, 7.0, 0.8 }, { 7.0, 7.0, 0.8 }) } };
+
+    const auto taps = spatial::crossoverWeightTaps (hostRate, crossoverHz);
+    const auto half = taps.size() / 2;
+    const auto convolve = [&] (std::span<const double> signal)
+    {
+        const auto count = signal.size() + taps.size() - 1;
+        const auto size = spatial::nextPowerOfTwo (count);
+        auto a = spectrumOf (signal, size);
+        const auto b = spectrumOf (taps, size);
+        for (std::size_t k = 0; k < size; ++k)
+            a[k] *= b[k];
+        const spatial::Fft fft (static_cast<unsigned> (std::countr_zero (size)));
+        fft.inverse (a);
+        std::vector<double> result (count);
+        for (std::size_t k = 0; k < count; ++k)
+            result[k] = a[k].real();
+        return result;
+    };
+    // The largest |difference| of the 1/3-octave levels in the bands whose
+    // lower edge is at least lowestHz, and its band.
+    const auto largest = [] (const std::pair<std::vector<double>, std::vector<double>>& result, const std::vector<double>& reference, double lowestHz)
+    {
+        std::pair<double, double> worst { 0.0, 0.0 };
+        for (std::size_t band = 0; band < result.first.size(); ++band)
+            if (result.first[band] * std::pow (2.0, -1.0 / 6.0) >= lowestHz && std::abs (result.second[band] - reference[band]) > worst.first)
+                worst = { std::abs (result.second[band] - reference[band]), result.first[band] };
+        return worst;
+    };
+    const auto print = [] (std::pair<double, double> value)
+    { std::cout << "  " << std::setw (6) << std::setprecision (3) << value.first << " (" << std::setw (4) << std::setprecision (0) << value.second << ")"; };
+
+    std::cout << std::fixed << "Test 16 under the original condition: largest |level difference| against the geometric IR, dB (band Hz), f_c = 80 Hz\n"
+              << "  early from 2 f_c: final, before the cut and the fade; early from 4 f_c: final (the test's condition); sum and late from 2 f_c: final\n";
+    std::cout << "  scene               channel  early 2fc final     early 2fc uncut     early 4fc final     sum 2fc            late 2fc\n";
+    for (const auto& [name, scene] : cases)
+    {
+        spatial::RayTracingSettings rayTracing;
+        rayTracing.rayCount = 8192;
+        rayTracing.seed = 1;
+        rayTracing.timeFrame = spatial::wetTimeFrame (scene, lengthSeconds);
+        const auto geometric = simulateGeometric (scene, rayTracing);
+        const auto wave = makeWave (scene, 160.0, lengthSeconds);
+        const auto hybrid = spatial::combineHybridImpulseResponse (geometric, wave, crossoverHz);
+        REQUIRE (hybrid.accepted());
+        const auto low = spatial::makeHybridLowInput (wave);
+        const auto count = sampleCount (geometric);
+        const auto lead = low.leadSamples;
+        const auto full = lead + count + 2 * half;
+        const auto origin = half + lead;
+        for (std::size_t c = 0; c < spatial::irChannelCount; ++c)
+        {
+            const auto geometricEarly = toDouble (geometric.early[c], count);
+            const auto geometricLate = toDouble (geometric.late[c], count);
+            const auto finalEarly = toDouble (hybrid.response.early[c], count);
+            const auto finalLate = toDouble (hybrid.response.late[c], count);
+            const std::vector<double> zeros (count, 0.0);
+
+            // The early output on the full axis (t_wet = k - origin), before
+            // the cut at 0 and the end: h_geo,e + w_e x_low - l * h_geo,e,
+            // with w_e = 1 before 0.
+            std::vector<double> earlyInput (lead + count, 0.0);
+            for (std::size_t n = 0; n < count; ++n)
+                earlyInput[lead + n] = geometricEarly[n];
+            const auto x = convolve (low.channels[c]);
+            const auto e = convolve (earlyInput);
+            std::vector<double> uncut (full, 0.0);
+            std::vector<double> geometricFull (full, 0.0);
+            for (std::size_t k = 0; k < full; ++k)
+            {
+                const auto t = static_cast<std::ptrdiff_t> (k) - static_cast<std::ptrdiff_t> (origin);
+                const auto weight = t < 0 ? 1.0 : spatial::earlyWindowWeight (static_cast<double> (t) / hostRate);
+                const auto inside = t >= 0 && t < static_cast<std::ptrdiff_t> (count);
+                geometricFull[k] = inside ? geometricEarly[static_cast<std::size_t> (t)] : 0.0;
+                uncut[k] = geometricFull[k] + weight * (k < x.size() ? x[k] : 0.0) - (k < e.size() ? e[k] : 0.0);
+            }
+            const std::vector<double> fullZeros (full, 0.0);
+            const auto earlyReference = levelsOf (geometricEarly, zeros).second;
+            const auto earlyFinal = levelsOf (finalEarly, zeros);
+            const auto earlyUncut = levelsOf (uncut, fullZeros);
+            const auto earlyFullReference = levelsOf (geometricFull, fullZeros).second;
+            const auto sumReference = levelsOf (geometricEarly, geometricLate).second;
+            const auto lateReference = levelsOf (geometricLate, zeros).second;
+            std::cout << "  " << std::left << std::setw (20) << name << std::setw (6) << channelNames[c] << std::right;
+            print (largest (earlyFinal, earlyReference, 2.0 * crossoverHz));
+            print (largest (earlyUncut, earlyFullReference, 2.0 * crossoverHz));
+            print (largest (earlyFinal, earlyReference, 4.0 * crossoverHz));
+            print (largest (levelsOf (finalEarly, finalLate), sumReference, 2.0 * crossoverHz));
+            print (largest (levelsOf (finalLate, zeros), lateReference, 2.0 * crossoverHz));
+            std::cout << "\n";
+        }
+    }
+}
+
 TEST_CASE ("Hybrid IR combination time report", "[report][hybrid]")
 {
     // Noise for the geometric parts (three channels) and the low-frequency

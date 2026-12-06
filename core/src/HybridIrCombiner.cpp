@@ -108,6 +108,21 @@ double earlyWindowWeight (double timeSeconds) noexcept
     return 0.5 * (1.0 + std::cos (std::numbers::pi * (timeSeconds - start) / (end - start)));
 }
 
+double largestCutBeforeOrigin (const HybridImpulseResponse& hybrid) noexcept
+{
+    if (! hybrid.accepted())
+        return 0.0;
+    double largest = 0.0;
+    for (const auto& ratios : hybrid.cutBeforeOrigin)
+        largest = std::max (largest, ratios.sum);
+    return largest;
+}
+
+bool hybridCutIsMarked (const HybridImpulseResponse& hybrid) noexcept
+{
+    return largestCutBeforeOrigin (hybrid) > HybridCutMark::ratio;
+}
+
 HybridLowInput makeHybridLowInput (const WaveImpulseResponse& wave)
 {
     HybridLowInput input;

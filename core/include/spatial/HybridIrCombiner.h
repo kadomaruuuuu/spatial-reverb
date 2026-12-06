@@ -152,6 +152,22 @@ struct HybridImpulseResponse
     [[nodiscard]] bool accepted() const noexcept { return status == HybridIrStatus::combined; }
 };
 
+// The mark that much was cut before time 0 (owner's decision, 2026-12-06):
+// the largest cutBeforeOrigin[c].sum over the channels is above
+// HybridCutMark::ratio (1 %). A provisional guide, not a limit of
+// audibility (docs/hybrid-ir-design.md 5.6). Shown on screen from LF-Step 7.
+struct HybridCutMark
+{
+    static constexpr double ratio = 0.01;
+};
+
+// The largest cutBeforeOrigin[c].sum over the three channels (a channel the
+// IR does not have holds 0); 0 when not combined.
+[[nodiscard]] double largestCutBeforeOrigin (const HybridImpulseResponse& hybrid) noexcept;
+
+// largestCutBeforeOrigin (hybrid) > HybridCutMark::ratio.
+[[nodiscard]] bool hybridCutIsMarked (const HybridImpulseResponse& hybrid) noexcept;
+
 // The combination of a geometric IR and a low-frequency IR of the same
 // scene: they must both be accepted, have the same sample rate and time
 // frame (the same number of samples and origins within 1e-9 s), and f_c must

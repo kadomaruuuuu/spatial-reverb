@@ -23,7 +23,7 @@ build/release/cli/spatial_cli --room 20,14,8 --material wood --floor carpet --ce
 
 `--wave-ir FILE.wav` を足すと、同じ部屋の低域 IR を、FDTD（波動音響のシミュレーション）で計算してもう 1 つの WAV に書く（直接音を引いたもの。上の IR とは合成しない。チャンネル、長さ、サンプルレートは上と同じ）。帯域の上端は `--wave-max-frequency`（既定 400 Hz。サンプルレートの半分以下）、格子の細かさは `--wave-points-per-wavelength`（既定 8）で決める。1 スレッドで計算し、時間は部屋の体積と上端の 4 乗に比例して増える（既定の 10 × 8 × 4 m・400 Hz・2 秒で 5〜6 秒。[docs/performance.md](docs/performance.md) 18 節）。表には、格子、参照解、壁の当てはめの誤差、時刻 0 より前に切った量、末尾の減衰（IR の長さが足りないときはその知らせ）が出る。作り方は [docs/acoustic-model.md](docs/acoustic-model.md) 8.11 節、制約は [docs/known-limitations.md](docs/known-limitations.md) 2.13 節。
 
-`--crossover auto|HZ` を足すと、クロスオーバー周波数より下を FDTD の低域 IR、上を幾何音響の IR にした合成の IR（ハイブリッド IR）を書く。書き出す WAV（`--split` の初期反射と後期残響を含む）、分析の表、JSON が合成の IR のものになる。`auto` は部屋のシュレーダー周波数の 2 倍で、どちらも 80〜500 Hz に収める。低域 IR の上端は、`--wave-max-frequency` を付けなければクロスオーバーの 2 倍になる（クロスオーバーの 1.782 倍より低い値は受け付けない）。表には、クロスオーバー、遷移域、時刻 0 より前で切った量と末尾で落とした量が加わる。作り方は [docs/acoustic-model.md](docs/acoustic-model.md) 8.12 節、制約は [docs/known-limitations.md](docs/known-limitations.md) 2.14 節。試聴用のスクリプトにも `--crossover` がある（部屋ごとに、幾何音響だけと合成の 2 つを同じゲインで書く）。
+`--crossover auto|HZ` を足すと、クロスオーバー周波数より下を FDTD の低域 IR、上を幾何音響の IR にした合成の IR（ハイブリッド IR）を書く。書き出す WAV（`--split` の初期反射と後期残響を含む）、分析の表、JSON が合成の IR のものになる。`auto` は部屋のシュレーダー周波数の 2 倍で、どちらも 80〜500 Hz に収める。低域 IR の上端は、`--wave-max-frequency` を付けなければクロスオーバーの 2 倍になる（クロスオーバーの 1.782 倍より低い値は受け付けない）。表には、クロスオーバー、遷移域、時刻 0 より前で切った量と末尾で落とした量、切った量の印（和の全チャンネルの最大が 1 % を超えたとき。暫定の目安）が加わる。作り方は [docs/acoustic-model.md](docs/acoustic-model.md) 8.12 節、制約は [docs/known-limitations.md](docs/known-limitations.md) 2.14 節。試聴用のスクリプトにも `--crossover` がある（部屋ごとに、幾何音響だけと合成の 2 つを同じゲインで書く）。
 
 ## ドキュメント
 
