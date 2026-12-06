@@ -905,11 +905,11 @@ Eyring : T60 = 0.161·V / (−S·ln(1 − ᾱ) + 4·m·V)
 - 吸音率の入射角依存、壁の厚みや共鳴による位相の変化
 - 音源と受音点の指向性（初期バージョンではどちらも無指向性。左右の重み付けだけ行う）
 
-## 8. 低域の波動音響シミュレーション: FDTD（LF-Step 1〜3）
+## 8. 低域の波動音響シミュレーション: FDTD（LF-Step 1〜4）
 
-低い周波数を 3 次元の FDTD で計算する部分の、LF-Step 1（剛壁）、LF-Step 2（吸音の壁、8.9、8.10 節）、LF-Step 3（低域 IR、8.11 節）で実装した式をまとめる。設計と導き方は [fdtd-numerical-scheme.md](fdtd-numerical-scheme.md)、[acoustic-boundary-conditions.md](acoustic-boundary-conditions.md)、[hybrid-ir-design.md](hybrid-ir-design.md)、検証は [wave-acoustics-validation.md](wave-acoustics-validation.md) にある。出典の R22〜R36 は references.md 5 節。空気の吸収はない。低域 IR は `spatial_cli` の `--wave-ir` で WAV に書けるが、プラグインの IR にはまだ使っていない（合成は LF-Step 4）。
+低い周波数を 3 次元の FDTD で計算する部分の、LF-Step 1（剛壁）、LF-Step 2（吸音の壁、8.9、8.10 節）、LF-Step 3（低域 IR、8.11 節）、LF-Step 4（ハイブリッド IR、8.12 節）で実装した式をまとめる。設計と導き方は [fdtd-numerical-scheme.md](fdtd-numerical-scheme.md)、[acoustic-boundary-conditions.md](acoustic-boundary-conditions.md)、[hybrid-ir-design.md](hybrid-ir-design.md)、検証は [wave-acoustics-validation.md](wave-acoustics-validation.md) にある。出典の R22〜R36 は references.md 5 節。空気の吸収はない。低域 IR は `spatial_cli` の `--wave-ir` で WAV に書け、`--crossover` で幾何音響の IR と合成できるが、プラグインの IR にはまだ使っていない（プラグインに入れるのは LF-Step 6）。
 
-コード: `core/include/spatial/FdtdGrid.h`、`FdtdSolver.h`、`FdtdBoundaryCondition.h`、`AcousticImpedanceModel.h`、`AcousticExcitation.h`、`AcousticReceiver.h`、`ModalAnalyzer.h`、`WaveField.h`、`WaveImpulseResponseGenerator.h`。
+コード: `core/include/spatial/FdtdGrid.h`、`FdtdSolver.h`、`FdtdBoundaryCondition.h`、`AcousticImpedanceModel.h`、`AcousticExcitation.h`、`AcousticReceiver.h`、`ModalAnalyzer.h`、`WaveField.h`、`WaveImpulseResponseGenerator.h`、`CrossoverFrequencyEstimator.h`、`HybridIrCombiner.h`。
 
 ### 8.1 格子と時間刻み（`FdtdGrid`）
 
@@ -1109,3 +1109,61 @@ FDTD の結果から、ホストのサンプルレートの低域 IR（`h_wave`�
 場面ごとの直接音の残りの見積もりは記録しない。計画の見積もり（参照解の最後の `T_fade` の区間を、フェードを掛けずに 4 に通したエネルギーの、閉じた参照解を 4 に通したエネルギーに対する比）は、計測で、実際の残りの上限の見積もり `R̂(1)` を下回る条件があったためである（wave-acoustics-benchmark.md 8.1 節、wave-acoustics-validation.md 5.1 節）。
 
 直流: 剛壁の部屋では、音圧だけの更新が入れた体積を保つので（8.5 節）、部屋の応答は 0 Hz に 2 重の極を持つ。励振の 2 重の零点とで打ち消し合い、`W_hp` の 2 重の零点が残っても、IR の和（0 Hz の値）は 0 にならない。吸音の壁の部屋では、一様な静圧だけが残る 1 重の極になり、IR の 0 Hz の値は 0 になる。テストは吸音の壁で行った（wave-acoustics-validation.md 5.1 節の 7）。
+
+### 8.12 ハイブリッド IR（`HybridIrCombiner`、`CrossoverFrequencyEstimator`。LF-Step 4）
+
+幾何音響の IR（`h_geo`。early と late、3 チャンネル）と、同じ場面の低域 IR（`h_wave`。8.11 節）を、クロスオーバー周波数 `f_c` で合成する。設計は hybrid-ir-design.md 5〜7 節、決めた値は所有者の決定（2026-12-06。development-plan.md 6.5 節）。直接音は変えない。正規化しない。
+
+1. 合成（差の形）。`⊛` は畳み込み、`t` は Wet の時刻（直接音の到達が 0）。
+
+   ```text
+   x_low = ℓ ⊛ h_wave
+   early = h_geo,early − ℓ ⊛ h_geo,early + w_e(t)·x_low
+   late  = h_geo,late  − ℓ ⊛ h_geo,late  + w_l(t)·x_low
+   ```
+
+   2 つのレベルが等しいとき `early + late = h_geo + ℓ ⊛ (h_wave − h_geo)`。これは `ℓ ⊛ h_wave + (δ − ℓ) ⊛ h_geo` と同じで、低域側の重み `ℓ` と高域側の重み `δ − ℓ` の和はどの周波数でも 1 である。同じ IR を入れると元に戻り、遷移域より上では `h_geo`（`ℓ` の阻止域 `10⁻⁴` の分を除く）になる。振幅は 2 つの IR の基準（1 m の直接音で 1）のままで、合わせる係数は掛けない（hybrid-ir-design.md 2.1 節）。チャンネルごとに計算する。幾何音響の IR にないチャンネル（HRTF のないヘッドホンの左右）は空のまま返す。
+2. クロスオーバーの重み `ℓ`（`crossoverWeightTaps`）。長さ `2M + 1` の対称な FIR（Kaiser 窓の sinc）。
+
+   ```text
+   ℓ[n] = (2·f_c/fs)·sinc(2·f_c/fs·(n − M))·I₀(β·sqrt(1 − ((n − M)/M)²))/I₀(β)     n = 0 … 2M
+   β = 0.1102·(A − 8.7)、A = 82 dB
+   M = ceil((A − 7.95)/(2.285·2π·Δf/fs)/2)、Δf = (2√2 − 2)·f_c
+   ```
+
+   `sinc(x) = sin(πx)/(πx)`。周波数特性は実数（`n = M` の周りでゼロ位相）で、`f_c` で 1/2、遷移域 `(2 − √2)·f_c`〜`√2·f_c` の下で 1 から、上で 0 から `10⁻⁴` 以内（テスト 2）。`M/fs` はサンプルレートによらず、80 Hz で 38.9 ms、200 Hz で 15.6 ms、500 Hz で 6.2 ms。`√2·f_c ≥ fs/2` なら作らない。Kaiser 窓の sinc と長さの式は、`W_top`（8.11 節の 4）と同じく広く知られた形で、原文とは照合していない。
+3. Early と Late の窓（`earlyWindowWeight`）。`t` は秒。
+
+   ```text
+   w_e(t) = 1                                     （t ≤ 0.06）
+          = (1 + cos(π·(t − 0.06)/0.04))/2        （0.06 < t < 0.1）
+          = 0                                     （t ≥ 0.1）
+   w_l(t) = 1 − w_e(t)
+   ```
+
+   時刻 0 より前は `w_e = 1`（その部分は 5 で切る）。低域だけを時間で分ける、音楽制作のための近似である（物理的な Early と Late の境目ではない。known-limitations.md 2.14 節）。
+4. 時刻 0 より前の低域（`makeHybridLowInput`）。`x_low` の時刻 0 の直後は時刻 0 より前の `h_wave` で変わるので、低域の入力は、8.11 節の 5 と同じ補間と係数 `fs/fs_host` で、内部の時系列が届く時刻 0 より前のすべてのホストのサンプル（`P = ceil(((L_lead + Q)/fs + d_direct/c)·fs_host)`。`L_lead = L + M + 64` は 8.11 節の 4 の逆変換の先頭の余白、`Q = 6`）から作る。`[0, T_ir)` の部分には 8.11 節の 6 の末尾のフェードを掛け、時刻 0 より前には掛けない。`[0, T_ir)` の部分は、float にする前の 8.11 節の IR とビット単位で同じである。内部の時系列の先頭より前と `T_ir` より後は 0 とする。
+5. 切断と末尾。補正の項 `c_e = w_e·x_low − ℓ ⊛ h_geo,early`、`c_l = w_l·x_low − ℓ ⊛ h_geo,late`（和は `c = ℓ ⊛ (h_wave − h_geo)`）を、時刻 0 より前で切り、`T_ir` より後を捨て、`[0, T_ir)` には末尾のフェード `f(t)`（8.11 節の 6 と同じ 20 ms の半コサイン）をもう一度掛ける。
+
+   ```text
+   early(t) = h_geo,early(t) + f(t)·c_e(t)       0 ≤ t < T_ir
+   late(t)  = h_geo,late(t)  + f(t)·c_l(t)
+   ```
+
+   `h_geo` はすでにフェードを持つので掛け直さない。低域の入力も `[0, T_ir)` にフェードを持つので、低域では最後の 20 ms にフェードが 2 回掛かる。
+6. 計算。FFT の長さ `F` は `2M + P + N`（`N` は IR のサンプル数）以上の 2 のべきで、巡回の回り込みが起きない（hybrid-ir-design.md 5.5 節）。`ℓ` を位置 0 を中心に置いた列の FFT（実数）を、`h_wave + j·h_geo,early` と `h_geo,late` の FFT に掛けて逆変換する。`F` が `Fft::maxOrder` を超えるときは合成しない。
+7. 記録（補正には使わない）。チャンネルごとに、`c`、`c_e`、`c_l` のそれぞれについて、`E_low = Σ_{0≤t<T_ir} x_low²` で割った値。
+   - 切ったエネルギーの比 `Σ_{t<0} c²/E_low`。
+   - 末尾で落としたエネルギーの比 `(Σ_{t≥T_ir} c² + Σ_{0≤t<T_ir} ((1 − f(t))·c(t))²)/E_low`。
+   - 切った量の印: `c` の切った比の 3 チャンネルの最大が `0.01` を超えたとき（`hybridCutIsMarked`。所有者の決定、2026-12-06。暫定の目安で、物理の式や可聴性の境界ではない）。
+   - 後期のエネルギー相補（比較用。既定ではない。`HybridLateWeight::energy`）: `A = L/s`、`B = (1 − L)/s`、`s = sqrt(L² + (1 − L)²)`（無次元。`L` は `ℓ` の周波数特性）。`c_l = w_l·(a ⊛ h_wave) − (δ − b) ⊛ h_geo,l`、`late = h_geo,l + c_l`。`a`、`b` は `A`、`B` を周波数の格子の上で計算して逆 FFT し、中央の `2H + 1` 点（`H = 3M`）で切った対称な FIR。`A² + B² = 1` は、位相が無関係な 2 つの推定の和のエネルギーを、クロスオーバーの付近で保つ条件（R33 の考え方。式はこの設計で書いた。hybrid-ir-design.md 5.4、5.8 節）。記録の式は上と同じで、`c_l` をこの式に替える。
+   - レベルが等しいとき、DFT のビンで `√2·f_c` 以上の変化のエネルギーは `(10⁻⁴·‖h_wave − h_geo‖ + √(E_cut + E_tail + E_fade))²` 以下（`E_cut`、`E_tail`、`E_fade` は上の 3 つのエネルギーで、比ではない）。最終出力 − `h_geo` は `c − c_{t<0} − c_{t≥T_ir} − (1 − f)·c` の `[0, T_ir)` の部分で、`c` の高域は `ℓ` の阻止域で `10⁻⁴·‖h_wave − h_geo‖` 以下、ほかの 3 つの項は時間の範囲が重ならないことから出る（この設計で導いた。テスト 15）。
+8. クロスオーバー周波数（`CrossoverFrequencyEstimator`）。
+
+   ```text
+   f_S = 2000·sqrt(T60/V)          （Hz。T60 は s、V は m³）
+   f_c = clamp(m·f_S, 80, 500)     （Auto。m は既定 2）
+   ```
+
+   `T60` は Eyring の残響時間（6 節）の 125 Hz と 250 Hz の値の平均、`V` は部屋の体積。シュレーダー周波数の式は R37（原文は読んでいない。references.md 5 節）。Manual の値も 80〜500 Hz に収める。低域 IR の上限周波数 `f_max` の既定は `2·f_c`。遷移域の上端が低域 IR の平らな帯域に入る条件 `√2·f_c ≤ f_max·2^(−1/3)`、つまり `f_max ≥ √2·2^(1/3)·f_c`（約 `1.782·f_c`）を満たさなければ合成しない（相対 `10⁻¹²` の丸めの余裕つき）。
+9. 断る条件（`HybridIrStatus`）: どちらかの IR が作られていない、サンプルレートが違う、時間の枠が違う（サンプル数が違うか、原点が `10⁻⁹` 秒より離れる）、`f_c` が 80〜500 Hz の外、8 の条件を満たさない、FFT が長すぎる。

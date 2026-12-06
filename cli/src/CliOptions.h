@@ -6,6 +6,8 @@
 #include <spatial/RoomModel.h>
 #include <spatial/SimulationScene.h>
 #include <spatial/Vec3.h>
+#include <spatial/CrossoverFrequencyEstimator.h>
+#include <spatial/HybridIrCombiner.h>
 #include <spatial/WaveImpulseResponseGenerator.h>
 
 #include <array>
@@ -30,6 +32,15 @@ enum class OutputParts
 
 // The command line of spatial_cli (docs/architecture.md 3.1). Defaults
 // describe a 10 x 8 x 4 m room of plasterboard; see usageText().
+// --crossover (LF-Step 4): Auto, f_c from the room
+// (estimateCrossoverFrequency), or Manual, a frequency that is clamped into
+// [80, 500] Hz when it is used (chooseCrossover).
+struct CrossoverOption
+{
+    bool automatic = true;
+    double frequencyHz = 0.0;
+};
+
 struct Options
 {
     RoomDimensions room { 10.0, 8.0, 4.0 };
@@ -65,12 +76,21 @@ struct Options
     // Not empty: the scene, the image sources and the analysis are also
     // written to this file as JSON (reportJson).
     std::filesystem::path reportJson;
+    // Set: the main output (every file of --split), the report's analysis
+    // and the JSON are those of the hybrid IR of the geometric IR and the
+    // low-frequency IR (HybridIrCombiner.h, LF-Step 4).
+    std::optional<CrossoverOption> crossover;
+    // --late-weight amplitude|energy: the weights of the late part of the
+    // hybrid IR (HybridLateWeight; unset: amplitude). Needs --crossover.
+    std::optional<HybridLateWeight> lateWeight;
     // Not empty: the low-frequency IR of the wave simulation
     // (WaveImpulseResponseGenerator.h, LF-Step 3) is also written to this
     // file, with the channels (--mono), the length and the sample rate of
-    // the main output. It is not combined with the main IR (LF-Step 4).
+    // the main output, as it is (not combined).
     std::filesystem::path waveIr;
-    double waveMaximumFrequencyHz = WaveImpulseResponseSettings::defaultMaximumFrequencyHz;
+    // Unset: 2 f_c with --crossover (defaultWaveMaximumFrequency), otherwise
+    // WaveImpulseResponseSettings::defaultMaximumFrequencyHz (400 Hz).
+    std::optional<double> waveMaximumFrequencyHz;
     double wavePointsPerWavelength = WaveFieldRequest::defaultPointsPerWavelength;
     bool help = false;
     bool listMaterials = false;
@@ -113,10 +133,22 @@ struct SceneResult
 // --max-reflections override it).
 [[nodiscard]] RayTracingSettings makeRayTracingSettings (const Options& options, const SimulationScene& scene);
 
-// The settings of the low-frequency IR of the options: --wave-max-frequency,
+// f_c of --crossover for the scene. Empty without --crossover.
+struct CrossoverChoice
+{
+    double crossoverHz = CrossoverSettings::minFrequencyHz;
+    // Auto: what f_c was estimated from.
+    std::optional<CrossoverEstimate> estimate;
+    // Manual: the frequency given was outside [80, 500] Hz.
+    bool clamped = false;
+};
+[[nodiscard]] std::optional<CrossoverChoice> chooseCrossover (const Options& options, const SimulationScene& scene);
+
+// The settings of the low-frequency IR of the options: --wave-max-frequency
+// (unset: 2 crossoverHz when it is given, otherwise 400 Hz),
 // --wave-points-per-wavelength, --rate and --length; the ear distance and
 // the lower edge are the defaults.
-[[nodiscard]] WaveImpulseResponseSettings makeWaveSettings (const Options& options);
+[[nodiscard]] WaveImpulseResponseSettings makeWaveSettings (const Options& options, std::optional<double> crossoverHz = std::nullopt);
 
 // The files to write: the output path, or three paths with -direct,
 // -early and -late added before the extension (split).

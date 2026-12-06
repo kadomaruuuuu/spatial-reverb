@@ -33,8 +33,8 @@ namespace spatial
 //    samples does not depend on the rate (1 / r for a path of r metres, as
 //    in the geometric IR);
 // 6. the last 20 ms faded out (applyIrFadeOut). No normalisation.
-// It is not yet part of the plug-in's IR (the hybrid combination is
-// LF-Step 4).
+// It is not yet part of the plug-in's IR: HybridIrCombiner.h combines it
+// with the geometric IR (LF-Step 4); the plug-in uses that in LF-Step 6.
 
 // The band of the low-frequency IR.
 struct WaveBand
@@ -288,6 +288,26 @@ struct WaveImpulseResponse
 // does not fit the host's rate (waveBandFitsSampleRate).
 [[nodiscard]] WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, const WaveImpulseResponseSettings& settings,
                                                             const WaveFieldRequest& request, const WaveFieldResult& result);
+
+// The number of host samples before t_wet = 0 that the internal signals
+// reach: ceil(((internalLeadSamples + Q) / fs + d_direct / c) fs_host), with
+// Q the interpolation's half width (LF-Step 4; hybrid-ir-design.md 7). Before
+// that the values of waveSamplesAtHostRate are 0: the series starts
+// internalLeadSamples before the emission, and the excitation removal leaves
+// nothing more than W_top's half length before an arrival (beyond it, only
+// W_top's stop band, about 3e-5; WaveExcitationRemoval). 0 when not accepted.
+[[nodiscard]] std::size_t wavePreOriginSamples (const WaveImpulseResponse& response) noexcept;
+
+// Step 5 again, from the internal signals, for any range of host samples:
+// sample k of the result is the channel at t_wet = (firstSample + k) /
+// fs_host; firstSample may be negative. Not faded (step 6 is not applied).
+// For firstSample = 0 and the IR's length, the values are those of the
+// channel before the fade, to the bit (they are made by the same code).
+// Positions the internal signals do not reach give 0. Empty when not
+// accepted (LF-Step 4: the hybrid combination needs the part before
+// t_wet = 0, which the channels do not hold).
+[[nodiscard]] std::vector<double> waveSamplesAtHostRate (const WaveImpulseResponse& response, IrChannel channel, std::ptrdiff_t firstSample,
+                                                         std::size_t count);
 
 // The whole pipeline on the calling thread. keepGoing and progress go to
 // simulateWaveField; when keepGoing stops it, the result is not accepted.
