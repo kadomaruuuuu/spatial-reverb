@@ -1,6 +1,6 @@
 # 低域の波動音響シミュレーション 全体設計
 
-状態: LF-Step 0（現状調査と基本設計）は承認された（2026-12-05、Pull Request #13）。LF-Step 1 で、剛壁の FDTD の参照実装（4.2 節の表の上から 5 つと、4.3 節の入口 `WaveField`）を作った（2026-12-05、Pull Request #14 でマージ）。LF-Step 2 で、吸音の壁（`FdtdBoundaryCondition`）と、吸音率からアドミタンスへの変換（`AcousticImpedanceModel`）を作り、入口に 6 面の材質を足した（2026-12-06 に承認、Pull Request #17）。LF-Step 3 で、低域 IR の生成（`WaveImpulseResponseGenerator`）、入口の自由音場の参照解、CLI の `--wave-ir` を作った（レビュー待ち）。それ以外の機能（合成、予算、キャッシュ、プラグインと画面）は、まだ計画であり、実装していない。数値のうち「試算」「使い捨ての確認」と書いたものは、製品のコードの結果ではない。製品のコードの結果は fdtd-numerical-scheme.md 14 節、acoustic-boundary-conditions.md 6.1、7.3 節、wave-acoustics-validation.md 2.1、3.1、4.1、4.2、5.1 節、wave-acoustics-benchmark.md 7、8 節にある。
+状態: LF-Step 0（現状調査と基本設計）は承認された（2026-12-05、Pull Request #13）。LF-Step 1 で、剛壁の FDTD の参照実装（4.2 節の表の上から 5 つと、4.3 節の入口 `WaveField`）を作った（2026-12-05、Pull Request #14 でマージ）。LF-Step 2 で、吸音の壁（`FdtdBoundaryCondition`）と、吸音率からアドミタンスへの変換（`AcousticImpedanceModel`）を作り、入口に 6 面の材質を足した（2026-12-06 に承認、Pull Request #17）。LF-Step 3 で、低域 IR の生成（`WaveImpulseResponseGenerator`）、入口の自由音場の参照解、CLI の `--wave-ir` を作った（2026-12-06 に承認、Pull Request #18）。それ以外の機能（合成、予算、キャッシュ、プラグインと画面）は、まだ計画であり、実装していない。数値のうち「試算」「使い捨ての確認」と書いたものは、製品のコードの結果ではない。製品のコードの結果は fdtd-numerical-scheme.md 14 節、acoustic-boundary-conditions.md 6.1、7.3 節、wave-acoustics-validation.md 2.1、3.1、4.1、4.2、5.1 節、wave-acoustics-benchmark.md 7、8 節にある。
 
 ## 0. 文書の一覧
 
