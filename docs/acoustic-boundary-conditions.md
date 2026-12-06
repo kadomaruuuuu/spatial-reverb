@@ -1,6 +1,6 @@
 # 壁の境界条件
 
-状態: LF-Step 0（設計）は承認された（2026-12-05、Pull Request #13）。LF-Step 2 で実装した（レビュー待ち）。式は acoustic-model.md 8.9、8.10 節、検証は wave-acoustics-validation.md 4.1 節。7.1、7.2 節の数値は使い捨ての確認プログラムの結果、6.1 節の表と 7.3 節の数値は製品のコードの結果である。
+状態: LF-Step 0（設計）は承認された（2026-12-05、Pull Request #13）。LF-Step 2 で実装した（2026-12-06 に承認、Pull Request #17）。式は acoustic-model.md 8.9、8.10 節、検証は wave-acoustics-validation.md 4.1 節。7.1、7.2 節の数値は使い捨ての確認プログラムの結果、6.1 節の表と 7.3 節の数値は製品のコードの結果である。
 
 記号と単位は fdtd-numerical-scheme.md 1 節、出典は references.md 5 節。
 

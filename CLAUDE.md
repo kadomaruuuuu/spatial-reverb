@@ -5,7 +5,7 @@ AI エージェントと人の両方に向けた作業ルール。`AGENTS.md` �
 ## 現在の位置
 
 Step 0（設計）から Step 10（品質改善とリリース準備）までは承認された（Step 4 までは 2026-12-02、Step 5、5b、6、7 は 2026-12-03、Step 8 と 9 は 2026-12-04、Step 10 は 2026-12-05）。版 1.0.0（タグ `v1.0.0`）。
-そのあと、低域の波動音響シミュレーション（FDTD）を足す計画（LF-Step 0〜8）を始めた。LF-Step 0（現状調査と基本設計）は承認された（2026-12-05、Pull Request #13）。LF-Step 1（FDTD の参照実装。1 スレッド、剛壁）はマージされた（2026-12-05、Pull Request #14）。LF-Step 2（吸音境界）がレビュー待ち（ブランチ `lf-step-2-absorbing-boundary`）。設計は `docs/wave-acoustics-design.md` から読む。
+そのあと、低域の波動音響シミュレーション（FDTD）を足す計画（LF-Step 0〜8）を始めた。LF-Step 0（現状調査と基本設計）は承認された（2026-12-05、Pull Request #13）。LF-Step 1（FDTD の参照実装。1 スレッド、剛壁）はマージされた（2026-12-05、Pull Request #14）。LF-Step 2（吸音境界）は承認された（2026-12-06、Pull Request #17。吸音の壁から半セル以内の音源と受音点の誤差は、制約として受け入れ、折り返しを続ける）。設計は `docs/wave-acoustics-design.md` から読む。
 進み具合は `docs/development-plan.md` を見る（LF-Step は 6 節）。
 
 ## 進め方
