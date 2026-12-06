@@ -1102,14 +1102,18 @@ TEST_CASE ("Hybrid IR test 16 original condition report", "[report][hybrid]")
     const auto print = [] (std::pair<double, double> value)
     { std::cout << "  " << std::setw (6) << std::setprecision (3) << value.first << " (" << std::setw (4) << std::setprecision (0) << value.second << ")"; };
 
-    // The early part is the same with both weights (validation 6.2, E2);
-    // the sum and the late part are given with the amplitude weights (A) and
-    // with the energy weights (E, the default).
+    // The early part follows the same formula with both weights (validation
+    // 6.2, E2), but the buffers place it H in place of M after their start,
+    // and their length can differ, so the float outputs can differ in the
+    // last bits: the largest |E - A| over the early peak with A (changed
+    // after the first run, which gave only whether they are equal to the
+    // bit: validation 6.3). The sum and the late part are given with the
+    // amplitude weights (A) and with the energy weights (E, the default).
     std::cout << std::fixed << "Test 16 under the original condition: largest |level difference| against the geometric IR, dB (band Hz), f_c = 80 Hz\n"
               << "  early from 2 f_c: final, before the cut and the fade; early from 4 f_c: final (the test's condition); sum and late from 2 f_c: final;\n"
-              << "  A: late part complementary in amplitude, E: in energy; early E = A: the early outputs are equal to the bit\n";
+              << "  A: late part complementary in amplitude, E: in energy; early E - A: largest |difference| of the early outputs over the early peak with A (0: equal to the bit)\n";
     std::cout << "  scene               channel  early 2fc final     early 2fc uncut     early 4fc final     sum 2fc A          late 2fc A"
-                 "         sum 2fc E          late 2fc E         early E = A\n";
+                 "         sum 2fc E          late 2fc E         early E - A\n";
     double largestEarly = 0.0;
     for (const auto& [name, scene] : cases)
     {
@@ -1173,7 +1177,14 @@ TEST_CASE ("Hybrid IR test 16 original condition report", "[report][hybrid]")
             const auto energyLate = toDouble (energyHybrid.response.late[c], count);
             print (largest (levelsOf (energyEarly, energyLate), sumReference, 2.0 * crossoverHz));
             print (largest (levelsOf (energyLate, zeros), lateReference, 2.0 * crossoverHz));
-            std::cout << "  " << (energyHybrid.response.early[c] == hybrid.response.early[c] ? "yes" : "no") << "\n";
+            double earlyPeak = 0.0;
+            double earlyDifference = 0.0;
+            for (std::size_t n = 0; n < count; ++n)
+            {
+                earlyPeak = std::max (earlyPeak, std::abs (finalEarly[n]));
+                earlyDifference = std::max (earlyDifference, std::abs (energyEarly[n] - finalEarly[n]));
+            }
+            std::cout << "  " << std::scientific << std::setprecision (1) << (earlyPeak > 0.0 ? earlyDifference / earlyPeak : 0.0) << std::fixed << "\n";
         }
     }
     // The limitation the owner kept (2026-12-06): a later change should not
