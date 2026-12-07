@@ -337,7 +337,7 @@ LF-Step 4: FFT の長さは、`2M + P + N`（`P` は時刻 0 より前の低域�
 - 範囲は 80〜500 Hz（暫定）。初期値は 200 Hz。
 - 解析の上限周波数は、初期値をクロスオーバーの 2 倍にする（200 Hz なら 400 Hz）。
 
-LF-Step 4: 範囲を `CrossoverSettings`（80〜500 Hz）に置き、外の値は収める（`clampCrossoverFrequency`。NaN は 80 Hz）。CLI は `--crossover 周波数` で受け取り、収めたことを報告に出す。合成の関数は、範囲の外の値を収めずに断る（`crossoverOutOfRange`）。初期値の 200 Hz は、プラグインに入れる LF-Step 6 で使う。
+LF-Step 4: 範囲を `CrossoverSettings`（80〜500 Hz）に置き、外の値は収める（`clampCrossoverFrequency`。NaN は 80 Hz）。CLI は `--crossover 周波数` で受け取り、収めたことを報告に出す。合成の関数は、範囲の外の値を収めずに断る（`crossoverOutOfRange`）。初期値の 200 Hz は、プラグインに入れる LF-Step 6 で使う。LF-Step 6: プラグインの Manual の初期値を 200 Hz にした（`WaveAcousticsSettings::defaultCrossoverHz`。状態から読む値も 80〜500 Hz に収める。wave-acoustics-design.md 5.2 節）。
 
 ### 6.2 Auto
 
@@ -384,7 +384,7 @@ late    = (h_geo,late  − ℓ ⊛ h_geo,late ) + w_l·x_low
 - 確かめること: 境目で波形に不連続がないこと。2 つのレベルが等しいとき、低域の周波数特性が窓のない場合と一致すること。レベルが違うときに、低域の特性がどう変わるかを記録すること。
 - これは音楽制作用の近似の機能である。Early Level と Late Level が等しいときだけ、低域は物理的な計算の結果そのままになる。この旨を user-guide.md と known-limitations.md に書く。
 
-LF-Step 4（所有者の決定 4、2026-12-06）: 案 b。境目 80 ms、幅 40 ms の半コサイン（`w_e` は 60 ms まで 1、100 ms で 0。`earlyWindowWeight`、`EarlyLateWindowShape`）。`w_l` は `1 − w_e` として計算する。窓は低域の部分（`x_low`）にだけ掛け、幾何音響の高域の部分（`h_geo − ℓ ⊛ h_geo`）は既存の Early と Late の分け方のままである。低域だけを時間で分ける、音楽制作のための近似であることを known-limitations.md 2.14 節に書いた。user-guide.md には、プラグインに入れる LF-Step 6 で書く。
+LF-Step 4（所有者の決定 4、2026-12-06）: 案 b。境目 80 ms、幅 40 ms の半コサイン（`w_e` は 60 ms まで 1、100 ms で 0。`earlyWindowWeight`、`EarlyLateWindowShape`）。`w_l` は `1 − w_e` として計算する。窓は低域の部分（`x_low`）にだけ掛け、幾何音響の高域の部分（`h_geo − ℓ ⊛ h_geo`）は既存の Early と Late の分け方のままである。低域だけを時間で分ける、音楽制作のための近似であることを known-limitations.md 2.14 節に書いた。user-guide.md には、プラグインに入れる LF-Step 6 で書く予定だったが、LF-Step 6 には低域を On にする画面がないので、画面を作る LF-Step 7 で書く（LF-Step 6 の計画、所有者が認めた。2026-12-07）。
 
 ## 8. ステレオ
 

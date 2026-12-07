@@ -18,7 +18,8 @@ namespace spatial::plugin
 // A space preset (the owner's decision in Step 9, development-plan.md 3.10):
 // the room, the six materials, the positions, the listener's orientation,
 // the air and the IR length. The quality, the playback mode, the stereo
-// separation and the detail settings are not part of it.
+// separation, the detail settings and the low-frequency settings
+// (LF-Step 6) are not part of it.
 struct SpacePreset
 {
     juce::String name;
@@ -72,7 +73,8 @@ struct SettingsReadResult
 };
 
 // Reads the space settings. An item that is missing or not valid keeps
-// `fallback`'s value.
+// `fallback`'s value, except the low-frequency settings ("waveAcoustics"):
+// without them the low band is off, as in the states of v1.0.0.
 [[nodiscard]] SettingsReadResult readSettingsJson (const juce::String& text, const SimulationSettings& fallback);
 
 } // namespace spatial::plugin

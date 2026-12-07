@@ -2,8 +2,9 @@
 
 // The management of the simulation (docs/threading-model.md): one management
 // thread per instance takes the latest request, traces the rays on the shared
-// pool, generates the IR, prepares a convolution slot and offers it to the
-// audio thread. Generations decide which results may still sound
+// pool, simulates the low band when it is on (LF-Step 6: one simulation at a
+// time in the process, WaveSimulationGate), generates the IR, prepares a
+// convolution slot and offers it to the audio thread. Generations decide which results may still sound
 // (threading-model.md 3); the offline wait (5) lets an offline render wait for
 // the IR of the latest request. The interface has no JUCE types.
 
@@ -12,8 +13,10 @@
 #include "DisplayPaths.h"
 #include "RayTracingPool.h"
 #include "SimulationSettings.h"
+#include "WaveSimulationGate.h"
 
 #include <spatial/Hrtf.h>
+#include <spatial/WaveAcousticsEngine.h>
 
 #include <atomic>
 #include <chrono>
@@ -40,7 +43,14 @@ public:
         // Between taking a request and its first stage.
         starting,
         rayTracing,
-        // The HRTF (once per sample rate), the image sources and the IR.
+        // The low band (LF-Step 6): waiting for the turn of the process's
+        // one simulation (its heartbeat follows the running one), then the
+        // simulation itself (with progress). A result from the cache skips
+        // both.
+        waitingForWaveSimulation,
+        waveSimulation,
+        // The HRTF (once per sample rate), the image sources and the IR, and
+        // the combination with the low band.
         impulseResponse,
         // Waiting until fewer than maxExistingSlots slots exist.
         waitingForSlot,
@@ -143,6 +153,20 @@ public:
         // Tests: called on the management thread at every point where a
         // display analysis may stop (makeDisplayAnalysis's shouldStop).
         std::function<void()> analysisStopPointHook;
+        // The low band (LF-Step 6). The gate of the turns; null takes
+        // WaveSimulationGate::shared().
+        std::shared_ptr<WaveSimulationGate> waveGate;
+        // The budget of one simulation (tests make it small).
+        WaveFieldBudget waveBudget;
+        // The threads of one simulation; 0 takes defaultWaveThreadCount().
+        std::size_t waveThreadCount = 0;
+        // Tests: called on the management thread with every progress report
+        // of a running simulation.
+        std::function<void (double)> waveProgressHook;
+        // Tests: called on the management thread with the IR of each slot
+        // (the hybrid one when the low band is combined) and its request's
+        // generation, before the slot is made.
+        std::function<void (const ImpulseResponse&, std::uint64_t)> impulseResponseHook;
     };
 
     // Durations of the last request that produced a slot, in seconds (0 for
@@ -150,6 +174,10 @@ public:
     struct Timings
     {
         double rayTracingSeconds = 0.0;
+        // The low band: waiting for the turn, and the simulation (or the IR
+        // from the cache) after it.
+        double waveWaitingSeconds = 0.0;
+        double waveSimulationSeconds = 0.0;
         double impulseResponseSeconds = 0.0;
         double convolverPreparationSeconds = 0.0;
         // From the request until the slot was offered.
@@ -158,6 +186,16 @@ public:
 
     // Slots that may exist at once (docs/threading-model.md 4).
     static constexpr int maxExistingSlots = 4;
+
+    // The threads of one low-frequency simulation: half the logical cores,
+    // at least 1 and at most 8 (docs/threading-model.md 1; owner's decision
+    // 2026-12-07, from docs/wave-acoustics-benchmark.md 10.2).
+    [[nodiscard]] static std::size_t defaultWaveThreadCount() noexcept;
+
+    // The host's rate the low band is planned at before the audio settings
+    // are known: only the IR made from the simulation depends on it, and
+    // that IR is made again from the cache when they come.
+    static constexpr double nominalSampleRateHz = 48000.0;
 
     // Starts the management thread. Nothing is computed until the first
     // setSettings.
@@ -224,6 +262,11 @@ public:
     [[nodiscard]] int existingSlotCount() const noexcept { return slotCount.load(); }
     [[nodiscard]] int builtSlotCount() const noexcept { return slotsBuilt.load(); }
     [[nodiscard]] int rayTracingCount() const noexcept { return traceRuns.load(); }
+    // The low-frequency simulations started (not those the cache gave).
+    [[nodiscard]] int waveSimulationCount() const noexcept { return waveRuns.load(); }
+    // The share of the running low-frequency simulation done (0 to 1).
+    [[nodiscard]] double waveSimulationProgress() const noexcept { return waveFraction.load(); }
+    [[nodiscard]] std::size_t waveThreadCount() const noexcept { return waveEngine.threadCount(); }
     [[nodiscard]] std::chrono::steady_clock::time_point lastHeartbeat() const noexcept;
     [[nodiscard]] Timings lastTimings() const;
     // The settings of the last slot offered (empty before the first).
@@ -231,6 +274,11 @@ public:
     // The generation of the request whose slot was offered last (0 before
     // the first). A request with the same IR offers nothing and keeps it.
     [[nodiscard]] std::uint64_t offeredGeneration() const noexcept { return offeredGenerationValue.load(); }
+    // What became of the low band of the last slot offered (the crossover
+    // used, the lowering, the cache, the threads, why the IR is the
+    // geometric one); empty when its settings had the low band off. For the
+    // screen of LF-Step 7.
+    [[nodiscard]] std::optional<WaveAcousticsReport> offeredWaveReport() const;
 
     // ---- The display analysis (the message thread) ----
 
@@ -286,6 +334,10 @@ private:
         // The paths of this IR's ray tracing: shown again when a request
         // for the same IR comes after other paths were published.
         std::shared_ptr<const DisplayPaths> paths;
+        // The low band of this IR, when its settings had it on. A request
+        // for the same IR makes it again when the threads of the simulation
+        // could not be started (the IR is the geometric one then).
+        std::optional<WaveAcousticsReport> wave;
     };
 
     enum class AnalysisOutcome
@@ -305,10 +357,21 @@ private:
         failed
     };
 
+    enum class WaveOutcome
+    {
+        // The low band (or why it is not there) is in `low`.
+        done,
+        // A request changed the low band, or shutdown: nothing for this one.
+        stopped,
+        // A stage hook made the stage fail (tests).
+        hookFailed
+    };
+
     void submitLocked();
     void run();
     void process (const Request& request);
     TraceOutcome trace (const SimulationSettings& settings);
+    WaveOutcome simulateLowBand (const SimulationScene& scene, const WaveAcousticsPlan& plan, WaveAcousticsLowBand& low, Timings& times);
     bool runHook (Stage stage, const std::function<bool()>& shouldStop);
     void fail (const Request& request, ErrorReason reason);
     AnalysisOutcome analyse (const SimulationSettings& settings, std::uint64_t generation, const ImpulseResponse& response, const AudioSpec& spec,
@@ -362,6 +425,12 @@ private:
     std::atomic<int> analysesStopped { 0 };
     std::atomic<std::int64_t> heartbeatNanoseconds { 0 };
     std::atomic<bool> cancelRayTracing { false };
+    // Set when a request changes the low band of the one being computed
+    // (sameWaveInputs): the simulation, or the wait for its turn, stops. A
+    // request that keeps it lets it finish into the cache.
+    std::atomic<bool> cancelWave { false };
+    std::atomic<int> waveRuns { 0 };
+    std::atomic<double> waveFraction { 0.0 };
     std::atomic<bool> shuttingDown { false };
     std::atomic<bool> waitsInterrupted { false };
     std::atomic<int> slotCount { 0 };
@@ -371,6 +440,7 @@ private:
     mutable std::mutex timingsMutex;
     Timings timings;
     std::optional<SimulationSettings> offered;
+    std::optional<WaveAcousticsReport> offeredWave;
 
     // The display analysis (docs/threading-model.md 4: a shared_ptr to a
     // const result, swapped under a mutex; the audio thread never touches it).
@@ -387,6 +457,10 @@ private:
     std::optional<OfferedContent> lastOffered;
     double hrtfSampleRateHz = 0.0;
     std::shared_ptr<const BinauralHrtf> hrtf;
+    // The low band's decisions and its cache (one per instance: 4 results,
+    // 32 MiB; docs/wave-acoustics-design.md 7).
+    std::shared_ptr<WaveSimulationGate> waveGate;
+    WaveAcousticsEngine waveEngine;
 
     // Set by shutdown(): the manager thread finishes. A plain flag instead of
     // std::jthread's stop_token, which Apple's libc++ before LLVM 20 offers

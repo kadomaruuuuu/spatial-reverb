@@ -111,7 +111,9 @@ SimulationManager::SimulationManager (ConvolutionEngine& engineIn)
 SimulationManager::SimulationManager (ConvolutionEngine& engineIn, Options optionsIn)
     : engine (engineIn),
       options (std::move (optionsIn)),
-      pool (options.pool != nullptr ? options.pool : RayTracingPool::shared())
+      pool (options.pool != nullptr ? options.pool : RayTracingPool::shared()),
+      waveGate (options.waveGate != nullptr ? options.waveGate : WaveSimulationGate::shared()),
+      waveEngine (options.waveBudget, options.waveThreadCount > 0 ? options.waveThreadCount : defaultWaveThreadCount())
 {
     heartbeat();
     thread = std::thread ([this] { run(); });
@@ -190,6 +192,12 @@ std::optional<AudioSpec> SimulationManager::audioSpec() const
     return currentSpec;
 }
 
+std::size_t SimulationManager::defaultWaveThreadCount() noexcept
+{
+    const auto cores = static_cast<std::size_t> (std::thread::hardware_concurrency());
+    return std::clamp<std::size_t> (cores / 2, 1, 8);
+}
+
 void SimulationManager::submitLocked()
 {
     const auto generation = latestRequested.load() + 1;
@@ -203,6 +211,12 @@ void SimulationManager::submitLocked()
                                 && latestNormalRequested.load() < tracingGeneration;
     if (tracingSettings && ! lettingDragFinish && ! sameRayTracingInputs (*tracingSettings, *currentSettings))
         cancelRayTracing.store (true);
+    // The low band of the request being computed is still useful when the
+    // new request has the same (a request that only changes the quality, the
+    // playback mode or the audio settings): it finishes into the cache. A
+    // drag request has none (dragRequestSettings), so it stops one.
+    if (tracingSettings && ! sameWaveInputs (*tracingSettings, *currentSettings))
+        cancelWave.store (true);
 
     pending = Request { generation, *currentSettings, currentSpec, Clock::now(), currentKind };
     // Before the number (latestIsDrag, latestNormalRequested).
@@ -229,6 +243,12 @@ std::optional<SimulationSettings> SimulationManager::offeredSettings() const
 {
     const std::scoped_lock lock (timingsMutex);
     return offered;
+}
+
+std::optional<WaveAcousticsReport> SimulationManager::offeredWaveReport() const
+{
+    const std::scoped_lock lock (timingsMutex);
+    return offeredWave;
 }
 
 std::shared_ptr<const DisplayAnalysis> SimulationManager::latestAnalysis() const
@@ -347,6 +367,7 @@ void SimulationManager::run()
             tracingKind = request->kind;
             tracingGeneration = request->generation;
             cancelRayTracing.store (false);
+            cancelWave.store (false);
         }
 
         try
@@ -390,9 +411,11 @@ void SimulationManager::process (const Request& request)
     const auto analysed = request.kind == RequestKind::normal;
 
     // The same IR as the one offered last: no slot, no switch
-    // (docs/dsp-design.md 3.4).
+    // (docs/dsp-design.md 3.4). Not when that IR lacks its low band because
+    // the simulation's threads could not be started: it is tried again.
+    const auto lowBandToRetry = lastOffered && lastOffered->wave && lastOffered->wave->outcome == WaveAcousticsOutcome::threadsUnavailable;
     if (request.spec && lastOffered && lastOffered->generation >= minValid.load() && lastOffered->spec == *request.spec
-        && sameImpulseResponseInputs (lastOffered->settings, request.settings))
+        && sameImpulseResponseInputs (lastOffered->settings, request.settings) && ! lowBandToRetry)
     {
         currentErrorReason.store (ErrorReason::none);
         completed.store (request.generation);
@@ -451,6 +474,35 @@ void SimulationManager::process (const Request& request)
     // before prepareToPlay and while the IR is made.
     const auto drawn = publishPaths (request);
 
+    // The low band (LF-Step 6), also before the audio settings: the
+    // simulation does not depend on the host's rate, so its result waits in
+    // the cache for them (an offline render that starts at once waits less).
+    // A request that is no longer the latest still computes it when the
+    // latest has the same low band (cancelWave says otherwise).
+    std::optional<WaveAcousticsPlan> wavePlan;
+    WaveAcousticsLowBand lowBand;
+    if (request.settings.waveAcoustics.enabled)
+    {
+        wavePlan = waveEngine.plan (request.settings.scene, request.settings.irLengthSeconds, request.settings.waveAcoustics,
+                                    request.spec ? request.spec->sampleRateHz : nominalSampleRateHz);
+        heartbeat();
+        if (wavePlan->proceeds)
+        {
+            const auto outcome = simulateLowBand (request.settings.scene, *wavePlan, lowBand, times);
+            if (outcome == WaveOutcome::hookFailed)
+            {
+                fail (request, ErrorReason::stageFailed);
+                return;
+            }
+            if (outcome == WaveOutcome::stopped)
+            {
+                // Only a newer request (or shutdown) stops it.
+                finishIdle();
+                return;
+            }
+        }
+    }
+
     // Without audio settings the IR waits for prepareToPlay.
     if (! request.spec || isStale())
     {
@@ -496,7 +548,7 @@ void SimulationManager::process (const Request& request)
         irSettings.hrtf = hrtf;
     }
 
-    const auto response = std::make_shared<const ImpulseResponse> (
+    auto response = std::make_shared<const ImpulseResponse> (
         generateImpulseResponse (request.settings.scene, traced->rayTracing, traced->histogram, irSettings));
     heartbeat();
     if (! response->accepted)
@@ -504,6 +556,24 @@ void SimulationManager::process (const Request& request)
         fail (request, ErrorReason::sceneRejected);
         return;
     }
+
+    // The hybrid IR, or the geometric one with the reason
+    // (docs/wave-acoustics-design.md 8: the low band never makes the request
+    // fail, apart from running out of memory).
+    std::optional<WaveAcousticsReport> waveReport;
+    if (wavePlan)
+    {
+        // Planned at the request's own rate (a request without audio
+        // settings ended above).
+        auto combined = WaveAcousticsEngine::combine (*wavePlan, *response, lowBand);
+        heartbeat();
+        waveReport = combined.report;
+        if (combined.report.outcome == WaveAcousticsOutcome::combined)
+            response = std::make_shared<const ImpulseResponse> (std::move (combined.response));
+    }
+
+    if (options.impulseResponseHook)
+        options.impulseResponseHook (*response, request.generation);
     const auto wetIr = makeWetImpulseResponse (*response, spec.numChannels);
     if (! isFinite (wetIr))
     {
@@ -574,13 +644,14 @@ void SimulationManager::process (const Request& request)
     }
 
     destroy (engine.offer (std::move (slot)));
-    lastOffered = OfferedContent { request.settings, spec, request.generation, {}, drawn };
+    lastOffered = OfferedContent { request.settings, spec, request.generation, {}, drawn, waveReport };
     offeredGenerationValue.store (request.generation);
     times.totalSeconds = secondsBetween (request.time, Clock::now());
     {
         const std::scoped_lock lock (timingsMutex);
         timings = times;
         offered = request.settings;
+        offeredWave = waveReport;
     }
     currentErrorReason.store (ErrorReason::none);
     completed.store (request.generation);
@@ -641,6 +712,67 @@ SimulationManager::AnalysisOutcome SimulationManager::analyse (const SimulationS
         analysesFailed.fetch_add (1);
         return AnalysisOutcome::failed;
     }
+}
+
+SimulationManager::WaveOutcome SimulationManager::simulateLowBand (const SimulationScene& scene, const WaveAcousticsPlan& plan,
+                                                                   WaveAcousticsLowBand& low, Timings& times)
+{
+    const auto stopped = [this] { return threadStopRequested.load() || cancelWave.load(); };
+    auto hookFailed = false;
+    // Held while the simulation runs; released when it returns (also when
+    // it throws).
+    std::optional<WaveSimulationGate::Turn> turn;
+    auto start = Clock::now();
+
+    // Called only when the cache does not give the result.
+    const auto beforeSimulation = [&] {
+        setStage (Stage::waitingForWaveSimulation);
+        if (! runHook (Stage::waitingForWaveSimulation, stopped))
+        {
+            hookFailed = true;
+            return false;
+        }
+        if (stopped())
+            return false;
+        const auto waitStart = Clock::now();
+        // Alive while the running simulation (of any instance) works.
+        turn = waveGate->acquire (stopped, [this] {
+            heartbeatNanoseconds.store (std::max (heartbeatNanoseconds.load(), toNanoseconds (waveGate->lastBeat())));
+        });
+        times.waveWaitingSeconds += secondsBetween (waitStart, Clock::now());
+        start = Clock::now();
+        if (! turn || stopped())
+            return false;
+
+        waveFraction.store (0.0);
+        setStage (Stage::waveSimulation);
+        waveRuns.fetch_add (1);
+        if (! runHook (Stage::waveSimulation, stopped))
+        {
+            hookFailed = true;
+            return false;
+        }
+        waveGate->beat();
+        return true;
+    };
+    const auto keepGoing = [&] { return ! stopped(); };
+    const auto progress = [&] (double fraction) {
+        waveFraction.store (fraction);
+        heartbeat();
+        waveGate->beat();
+        if (options.waveProgressHook)
+            options.waveProgressHook (fraction);
+    };
+
+    low = waveEngine.simulate (scene, plan, beforeSimulation, keepGoing, progress);
+    turn.reset();
+    heartbeat();
+    times.waveSimulationSeconds += secondsBetween (start, Clock::now());
+    if (hookFailed)
+        return WaveOutcome::hookFailed;
+    if (low.stopped)
+        return WaveOutcome::stopped;
+    return WaveOutcome::done;
 }
 
 SimulationManager::TraceOutcome SimulationManager::trace (const SimulationSettings& settings)

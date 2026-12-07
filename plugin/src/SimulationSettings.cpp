@@ -104,9 +104,18 @@ bool sameRayTracingInputs (const SimulationSettings& a, const SimulationSettings
         && sameValue (a.stereoSeparation, b.stereoSeparation);
 }
 
+bool sameWaveInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept
+{
+    if (! sameWaveAcousticsEffect (a.waveAcoustics, b.waveAcoustics))
+        return false;
+    if (! a.waveAcoustics.enabled)
+        return true;
+    return sameScene (a.scene, b.scene) && sameValue (a.irLengthSeconds, b.irLengthSeconds);
+}
+
 bool sameImpulseResponseInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept
 {
-    return sameRayTracingInputs (a, b) && a.playback == b.playback;
+    return sameRayTracingInputs (a, b) && a.playback == b.playback && sameWaveInputs (a, b);
 }
 
 SimulationSettings defaultSimulationSettings()

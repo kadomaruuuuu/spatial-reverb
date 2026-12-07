@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。LF-Step 1 で、低域の波動音響シミュレーションの剛壁の FDTD（3.1 節の表の下の 6 つ）と、4 つ目の拡張の口（6 節）を足した。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。LF-Step 1 で、低域の波動音響シミュレーションの剛壁の FDTD（3.1 節の表の下の 6 つ）と、4 つ目の拡張の口（6 節）を足した。LF-Step 6 で、低域をプラグインに入れる部品（3.1 節の `WaveAcousticsEngine`、3.3 節の `WaveSimulationGate`）を足した。
 
 ## 1. リポジトリ構成
 
@@ -91,6 +91,7 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `WaveImpulseResponseGenerator` | 低域 IR の生成（LF-Step 3。acoustic-model.md 8.11 節）: 受音点（中央と左右）、参照解の引き算、励振の除去と帯域の重み、時刻合わせとサンプルレートの変換、末尾の処理、結果の記録。LF-Step 5b で、キャッシュを通す `generateCachedWaveImpulseResponse` を足した | シーン、低域の設定 → 3 チャンネルの低域 IR と記録（作れなければ受け付けない） |
 | `SimulationCache` | 低域の計算の結果のキャッシュ（LF-Step 5b。wave-acoustics-design.md 7 節）。要求をキーに結果を持ち、件数とバイト数の上限を超えたら、いちばん長く使っていない結果から捨てる。メモリの中だけで、ロックを持たない | 要求 → 保存済みの結果（なければ空） |
 | `CrossoverFrequencyEstimator` | Auto のクロスオーバー周波数の推定と範囲（LF-Step 4）。LF-Step 5b で、予算に収まるまで 1/24 オクターブずつ下げる縮退（`fitCrossoverToBudget`）を足した | 部屋、媒質 → `f_c`。シーン、低域の設定、`f_c` → 予算に収まる `f_c`（なければ幾何音響だけ） |
+| `WaveAcousticsEngine` | プラグインが使う低域の入口（LF-Step 6。wave-acoustics-design.md 4.2、8 節）: 低域の設定（`WaveAcousticsSettings`）から、Manual の予算の確認か Auto の推定と縮退で計画を立て、キャッシュを通して低域 IR を作り、幾何音響の IR と合成する。幾何音響だけに戻すときは理由を記録する（`WaveAcousticsReport`）。キャッシュを 1 つ持ち、ロックを持たない | シーン、IR の長さ、低域の設定、サンプルレート → 計画。計画、幾何音響の IR → ハイブリッド IR か幾何音響の IR と報告 |
 
 `RoomModel` の交差判定は「レイ → 最も近い衝突（点、面の番号、法線、材質）」という関数 1 つにまとめる。ISM だけは直方体専用の列挙を使う。
 
@@ -115,7 +116,8 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `PluginProcessor` | `juce::AudioProcessor`。パラメータ、状態の保存と復元、`processBlock` |
 | `ConvolutionEngine` | コンボルバのスロットの管理、IR の切り替え、Early/Late のレベル（dsp-design.md） |
 | `WetProcessor` | Pre-Delay、Low Cut、High Cut、Stereo Width、Mix、ゲイン |
-| `SimulationManager` | 管理スレッド、スレッドプール、世代管理、キャンセル、結果の配布（threading-model.md） |
+| `SimulationManager` | 管理スレッド、スレッドプール、世代管理、キャンセル、結果の配布（threading-model.md）。LF-Step 6 から、低域の計算（順番待ちと計算の段階）と合成も行う |
+| `WaveSimulationGate` | プロセスの中で低域の計算を 1 つずつにする順番待ち（LF-Step 6。threading-model.md 1 節）。頼んだ順に順番を渡し、待つ側は止める関数で列を離れられる |
 | `PresetManager` | 空間プリセットとユーザープリセットの読み書き |
 | `PluginEditor` | GUI 全体 |
 | `RoomViewport` | 空間エディタ（疑似 3D、上面、正面、側面） |

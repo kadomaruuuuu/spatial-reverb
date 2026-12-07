@@ -20,6 +20,8 @@ struct StatusInputs
     SimulationManager::Status status = SimulationManager::Status::computing;
     SimulationManager::ErrorReason errorReason = SimulationManager::ErrorReason::none;
     double rayTracingProgress = 0.0;
+    // The share of the low-frequency simulation done (LF-Step 6).
+    double waveSimulationProgress = 0.0;
     bool hasAudioSettings = false;
     // An edit of the space waits for its request (250 ms after the last edit).
     bool editPending = false;
@@ -55,7 +57,7 @@ struct StatusView
     // The state's name and its details, shown side by side.
     juce::String title;
     juce::String detail;
-    // 0 to 1 while the ray tracing runs.
+    // 0 to 1 while the ray tracing or the low-frequency simulation runs.
     std::optional<double> progress;
 };
 

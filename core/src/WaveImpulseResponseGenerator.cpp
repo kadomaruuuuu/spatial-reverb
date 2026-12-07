@@ -555,7 +555,8 @@ WaveImpulseResponse generateWaveImpulseResponse (const SimulationScene& scene, c
 
 CachedWaveImpulseResponse generateCachedWaveImpulseResponse (const SimulationScene& scene, const WaveImpulseResponseSettings& settings,
                                                              SimulationCache& cache, double minimumMaximumFrequencyHz,
-                                                             const std::function<bool()>& keepGoing, const std::function<void (double)>& progress)
+                                                             const std::function<bool()>& keepGoing, const std::function<void (double)>& progress,
+                                                             const std::function<bool()>& beforeSimulation)
 {
     CachedWaveImpulseResponse cached;
     const auto request = makeWaveFieldRequest (scene, settings);
@@ -603,6 +604,8 @@ CachedWaveImpulseResponse generateCachedWaveImpulseResponse (const SimulationSce
     }
 
     cached.maximumFrequencyHz = settings.maximumFrequencyHz;
+    if (beforeSimulation && ! beforeSimulation())
+        return cached;
     auto result = simulateWaveField (*request, keepGoing, progress);
     if (! result)
         return cached;

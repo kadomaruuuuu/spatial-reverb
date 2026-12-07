@@ -26,6 +26,7 @@ target_sources(spatial_plugin_code INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SpacePanel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SpaceState.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/StatusDescription.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/WaveSimulationGate.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WetProcessor.cpp")
 
 # The factory space presets (docs/architecture.md 5.3), built into the

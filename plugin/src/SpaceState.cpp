@@ -211,6 +211,23 @@ const char* playbackName (PlaybackMode mode) noexcept
     return mode == PlaybackMode::headphones ? "headphones" : "speakers";
 }
 
+const char* crossoverModeName (CrossoverMode mode) noexcept
+{
+    return mode == CrossoverMode::automatic ? "auto" : "manual";
+}
+
+// The low-frequency settings (LF-Step 6; owner's decision 2026-12-07):
+// enabled, the crossover mode and Manual's f_c. Version 1 of the format
+// stays: v1.0.0 skips items it does not know.
+juce::var waveAcousticsObject (const WaveAcousticsSettings& settings)
+{
+    auto object = std::make_unique<juce::DynamicObject>();
+    object->setProperty ("enabled", settings.enabled);
+    object->setProperty ("crossover", crossoverModeName (settings.crossoverMode));
+    object->setProperty ("crossoverHz", settings.crossoverHz);
+    return object.release();
+}
+
 // ---- Reading ----
 
 // A finite number, or nothing (missing, a string, a boolean, ...).
@@ -233,6 +250,24 @@ double numberOr (const juce::var& object, const char* name, double fallback, dou
 bool sameNumber (double a, double b) noexcept
 {
     return ! (a < b) && ! (b < a);
+}
+
+// The low-frequency settings of a state. A state without them (v1.0.0, or
+// a version before LF-Step 6) has the low band off; so does anything but
+// true for "enabled". An unknown crossover mode is Manual; f_c is clamped
+// into [80, 500] Hz (200 Hz when it is missing).
+WaveAcousticsSettings waveAcousticsOf (const juce::var& value)
+{
+    WaveAcousticsSettings settings;
+    if (value.getDynamicObject() == nullptr)
+        return settings;
+    const auto enabled = value.getProperty ("enabled", {});
+    settings.enabled = enabled.isBool() && static_cast<bool> (enabled);
+    if (value.getProperty ("crossover", {}).toString() == crossoverModeName (CrossoverMode::automatic))
+        settings.crossoverMode = CrossoverMode::automatic;
+    settings.crossoverHz = numberOr (value, "crossoverHz", WaveAcousticsSettings::defaultCrossoverHz, CrossoverSettings::minFrequencyHz,
+                                     CrossoverSettings::maxFrequencyHz);
+    return settings;
 }
 
 std::optional<Vec3> pointOf (const juce::var& value)
@@ -416,6 +451,7 @@ juce::String writeSettingsJson (const SimulationSettings& settings)
     object->setProperty ("imageSourceOrder", settings.imageSourceOrder);
     object->setProperty ("playback", playbackName (settings.playback));
     object->setProperty ("stereoSeparation", settings.stereoSeparation);
+    object->setProperty ("waveAcoustics", waveAcousticsObject (settings.waveAcoustics));
     return toJson (object.release());
 }
 
@@ -459,6 +495,7 @@ SettingsReadResult readSettingsJson (const juce::String& text, const SimulationS
         settings.playback = PlaybackMode::speakers;
 
     settings.stereoSeparation = numberOr (root, "stereoSeparation", settings.stereoSeparation, 0.0, 1.0);
+    settings.waveAcoustics = waveAcousticsOf (root.getProperty ("waveAcoustics", {}));
     return { settings, {} };
 }
 

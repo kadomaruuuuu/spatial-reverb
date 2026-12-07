@@ -129,8 +129,8 @@ public:
     [[nodiscard]] static double dragMaxIrLengthSecondsAt (double sampleRateHz) noexcept;
     // What a drag request computes: Draft quality with its own rays and
     // reflections (custom counts do not apply), the IR at most
-    // dragMaxIrLengthSecondsAt (sampleRateHz) long. Everything else as in the
-    // settings.
+    // dragMaxIrLengthSecondsAt (sampleRateHz) long, no low band (LF-Step 6).
+    // Everything else as in the settings.
     [[nodiscard]] static SimulationSettings dragRequestSettings (const SimulationSettings& settings, double sampleRateHz);
 
     void beginSpaceDrag();

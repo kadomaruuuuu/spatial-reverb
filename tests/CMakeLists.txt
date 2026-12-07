@@ -30,6 +30,7 @@ add_executable(spatial_core_tests
     core/SimulationSceneTests.cpp
     core/SpinYieldBarrierTests.cpp
     core/VersionTests.cpp
+    core/WaveAcousticsEngineTests.cpp
     core/WaveBudgetTests.cpp
     core/WaveFieldTests.cpp
     core/WaveImpulseResponseTests.cpp
@@ -122,6 +123,7 @@ if(SPATIAL_BUILD_PLUGIN)
         plugin/RoomViewTests.cpp
         plugin/SimulationManagerTests.cpp
         plugin/StateTests.cpp
+        plugin/WaveAcousticsPluginTests.cpp
         plugin/WetProcessorTests.cpp
         support/DisplayConnection.cpp)
     target_include_directories(spatial_plugin_tests PRIVATE support)
