@@ -75,7 +75,8 @@ add_executable(spatial_core_bench
     bench/CoreBenchmarks.cpp
     bench/HybridBenchmarks.cpp
     bench/WaveBudgetBenchmarks.cpp
-    bench/WaveSpeedBenchmarks.cpp)
+    bench/WaveSpeedBenchmarks.cpp
+    bench/WaveThreadBenchmarks.cpp)
 # spatial_cli_options and SPATIAL_SOURCE_DIR: the spatial presets are built
 # from scripts/render-listening-irs.sh as the CLI builds them ("[presets]").
 target_link_libraries(spatial_core_bench PRIVATE spatial::hrtf_data spatial_cli_options Catch2::Catch2WithMain)

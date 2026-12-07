@@ -111,6 +111,8 @@ GitHub が用意するランナーを使わないので、CI では Windows と 
 
 決定（2026-12-04、所有者。Step 10）: Windows と macOS の確認に限って、GitHub が用意するランナーを使う。手で起動したときだけ動かし（Pull Request のラベル `windows-macos` か、main に入ったあとの手動の起動）、release のビルド、ctest、pluginval（strictness 10）を行う。HRTF のデータはランナーの上で毎回取得してビルドに入れ、成果物はアップロードせず、キャッシュにも入れない（`.github/workflows/cross-platform.yml`、development-plan.md 3.11 節）。Pull Request ごとの CI（Linux）は、これまでどおり自前のランナーで動かす。
 
+決定（2026-12-07、所有者）: macOS の計測（ソルバーのスレッドの数ごとの 1 ステップの時間と、待ち合わせの時間）にも、GitHub が用意する macOS のランナーを使う。Pull Request のラベル `macos-measure` を付けたときか、main に入ったあとの手動の起動だけで動かし、JUCE を使わない release の構成で計測のプログラムだけをビルドして、結果をログに出す。HRTF のデータの扱いは上と同じ（`.github/workflows/macos-measure.yml`、development-plan.md 6.7 節）。
+
 決定（2026-12-05、所有者）: Pull Request をマージしたあとの main では、CI（`.github/workflows/ci.yml`）を動かさない。CI は Pull Request のたびと、手で起動したとき（Actions の「Run workflow」）に動く。main の状態を確かめたいときは、main を選んで手で起動する。
 
 ## 7. 初期バージョンの範囲外
