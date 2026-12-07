@@ -743,7 +743,10 @@ TEST_CASE ("FDTD walls: plasterboard makes the 125 Hz band decay faster than the
     REQUIRE (result->completed);
     for (const auto& signal : result->receiverSignals)
     {
-        std::vector<float> waveform (signal.begin(), signal.end());
+        // Each value converted on purpose (MSVC warns of the implicit
+        // conversion in the range constructor, C4244).
+        std::vector<float> waveform (signal.size());
+        std::transform (signal.begin(), signal.end(), waveform.begin(), [] (double value) { return static_cast<float> (value); });
         const auto lengthSeconds = static_cast<double> (waveform.size()) / result->sampleRateHz;
         const auto analysis = spatial::analyzeDecay (waveform, result->sampleRateHz, lengthSeconds);
         const auto low = spatial::reverberationTimeSeconds (analysis.bands[0]);

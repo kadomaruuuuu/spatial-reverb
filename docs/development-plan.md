@@ -881,6 +881,14 @@ PR #22 のレビュー（2026-12-07）: CI の `asan` の構成で、テスト�
 
 直したあとの CI（2026-12-07、run 47727921530）: Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）がすべて合格した。`rtsan` の構成は Clang でビルドするので、ビット単位の一致のテストは Clang でも通った（known-limitations.md 2.15 節）。Windows と macOS の確認（`cross-platform.yml`）は動かしていない。
 
+Windows と macOS の確認（2026-12-07、run 47734806297。Pull Request にラベル `windows-macos` を付けて動かした）: 両方とも失敗した。この確認を動かしたのは Step 10 のあと初めてである（LF-Step 1〜4b と 2b では動かしていない）。
+
+- Windows（MSVC 14.52、警告をエラーにする設定）: ビルドが止まり、テストと pluginval は動かなかった。LF-Step 5 で足した計測の報告（`WaveSpeedBenchmarks.cpp`）の `std::getenv` が C4996 になり、LF-Step 2 と 4 のテストと計測の 3 か所（`FdtdBoundaryTests.cpp`、`HybridIrTests.cpp`、`HybridBenchmarks.cpp`。double の並びから `std::vector<float>` を作る所）が C4244 になった。`std::getenv` は MSVC のときだけ C4996 を止め、3 か所は各値を `static_cast<float>` で変換する形にした（値は変わらない）。3 か所も、所有者の決定（2026-12-07）でこの Pull Request で直した。
+- macOS（ARM、Apple Clang 21）: ctest の 508 件のうち 2 件が失敗した。LF-Step 5 で足したテストは、ビット単位の一致を含めてすべて合格した。
+  - ハイブリッド IR のテスト E2 で、`x_low` のエネルギーが振幅相補のときと最後の桁で違った。所有者の決定（2026-12-07）で、early の記録と同じ相対 `10⁻¹²` にした（wave-acoustics-validation.md 6.2 節）。
+  - SimulationManager の連続した要求のテスト（`SimulationManagerTests.cpp`）で、最後に採用した IR の世代が 25、最新の要求が 40 だった。プラグインのコードとこのテストは v1.0.0 から変わっておらず、Step 10 の確認では通っていた。待ち方から、時間で結果が変わるテストと考えている（確かめていない）。所有者の決定（2026-12-07）で、確認をもう一度動かして毎回起きるかを見る。LF-Step 5 とは別の問題として扱い、直すなら別の Pull Request にする。
+  - スレッドの数を変えて計算するテストがとても遅かった（427 秒と 71 秒。ctest の上限は 600 秒）。known-limitations.md 2.15 節に書き、テストは変えていない（所有者の決定、2026-12-07）。
+
 所有者が決めること（LF-Step 5b、6 で）:
 
 - 予算の上限とキャッシュの上限（LF-Step 5b。10 節の値から案を示す）。
