@@ -1789,6 +1789,8 @@ TEST_CASE ("Wall fit grid independence report", "[report][fdtd]")
     const auto levels = [&] (double maximumHz, bool flat, double& seconds)
     {
         spatial::WaveFieldRequest request;
+        // Measurements run without the budget (LF-Step 5b).
+        request.budget = spatial::WaveFieldBudget::unlimited();
         request.room = { 2.0, 1.8, 2.4 };
         if (flat)
             request.materials.fill (reference);
@@ -2382,6 +2384,8 @@ TEST_CASE ("Wave IR reference length convergence report", "[report][fdtd]")
                 const spatial::Vec3 source { (4.0 + offsets[o].x) * grid->spacingM (0), (4.0 + offsets[o].y) * grid->spacingM (1),
                                              (4.0 + offsets[o].z) * grid->spacingM (2) };
                 spatial::WaveFieldRequest request;
+                // Measurements run without the budget (LF-Step 5b).
+                request.budget = spatial::WaveFieldBudget::unlimited();
                 request.room = room;
                 request.speedOfSoundMetresPerSecond = fdtdSoundSpeed;
                 request.sourcePositionM = source;
@@ -2580,6 +2584,8 @@ TEST_CASE ("Wave IR time and memory report", "[report][fdtd]")
             REQUIRE (built.scene.has_value());
             const auto& scene = *built.scene;
             spatial::WaveImpulseResponseSettings settings;
+            // Measurements run without the budget (LF-Step 5b).
+            settings.budget = spatial::WaveFieldBudget::unlimited();
             settings.maximumFrequencyHz = maximumFrequency;
             settings.lengthSeconds = 2.0;
             auto request = spatial::makeWaveFieldRequest (scene, settings);
@@ -2640,6 +2646,8 @@ TEST_CASE ("Wave IR mono sum report", "[report][fdtd]")
         const auto built = spatial::cli::makeScene (options);
         REQUIRE (built.scene.has_value());
         spatial::WaveImpulseResponseSettings settings;
+        // Measurements run without the budget (LF-Step 5b).
+        settings.budget = spatial::WaveFieldBudget::unlimited();
         settings.lengthSeconds = 1.0;
         const auto response = spatial::generateWaveImpulseResponse (*built.scene, settings);
         REQUIRE (response.accepted);

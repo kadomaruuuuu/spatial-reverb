@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <numbers>
+#include <utility>
 
 namespace spatial
 {
@@ -70,6 +71,42 @@ bool crossoverFitsWaveMaximum (double crossoverHz, double maximumFrequencyHz) no
 {
     const WaveBand band { WaveImpulseResponseSettings::defaultLowerEdgeHz, WaveTopWeightShape::flatUpperRatio * maximumFrequencyHz, maximumFrequencyHz };
     return crossoverFitsWaveBand (crossoverHz, band);
+}
+
+CrossoverBudgetChoice fitCrossoverToBudget (const SimulationScene& scene, const WaveImpulseResponseSettings& settings, double crossoverHz)
+{
+    CrossoverBudgetChoice choice;
+    choice.requestedHz = clampCrossoverFrequency (crossoverHz);
+
+    const auto check = [&scene, &settings] (double frequencyHz) -> std::optional<WaveFieldEstimate> {
+        auto candidate = settings;
+        candidate.maximumFrequencyHz = defaultWaveMaximumFrequency (frequencyHz);
+        const auto request = makeWaveFieldRequest (scene, candidate);
+        if (! request)
+            return std::nullopt;
+        return estimateWaveField (*request);
+    };
+
+    for (std::size_t step = 0;; ++step)
+    {
+        // f_c 2^(-k/24), computed from f_c each time (no accumulated
+        // rounding); 80 Hz once it is reached or passed.
+        const auto stepped = choice.requestedHz * std::exp2 (-static_cast<double> (step) / CrossoverBudgetChoice::stepsPerOctave);
+        const auto last = ! (stepped > CrossoverSettings::minFrequencyHz);
+        const auto frequencyHz = last ? CrossoverSettings::minFrequencyHz : stepped;
+        auto estimate = check (frequencyHz);
+        if (step == 0 && estimate)
+            choice.requestedCheck = estimate->budgetCheck;
+        const auto fits = estimate && estimate->budgetCheck == WaveFieldBudgetCheck::withinBudget;
+        if (fits || last)
+        {
+            choice.fits = fits;
+            choice.crossoverHz = frequencyHz;
+            choice.loweredSteps = step;
+            choice.estimate = std::move (estimate);
+            return choice;
+        }
+    }
 }
 
 } // namespace spatial

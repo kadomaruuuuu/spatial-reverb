@@ -308,6 +308,17 @@ TEST_CASE ("Simulation manager: the slot limit and the ray tracing cancellation 
         CHECK (mostThreads - threadsBefore <= 2 * SimulationManager::maxExistingSlots);
     }
     REQUIRE (manager.waitForImpulseResponse() == WaitResult::ready);
+    // The wait also ends while the latest IR waits for a ringing slot to fade
+    // out (docs/threading-model.md 5): the fade-out and the adoption run in
+    // the blocks that follow, as in an offline render (about 20 blocks). On a
+    // slow machine (the macOS runner) IRs complete during the requests above,
+    // so a slot still rings out when the wait starts.
+    for (auto block = 0; block < 200 && setup.engine.adoptedGeneration() != manager.latestRequestedGeneration(); ++block)
+    {
+        setup.engine.process (input, output, 256, 1.0f, 1.0f, manager.minValidGeneration());
+        CHECK (setup.engine.runningSlotCount() <= 2);
+        std::this_thread::sleep_for (1ms);
+    }
     CHECK (setup.engine.adoptedGeneration() == manager.latestRequestedGeneration());
 }
 
