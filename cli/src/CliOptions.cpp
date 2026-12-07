@@ -125,6 +125,11 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
             options.quiet = true;
             continue;
         }
+        if (name == "--wave-over-budget")
+        {
+            options.waveOverBudget = true;
+            continue;
+        }
 
         if (i + 1 >= arguments.size())
             return fail ("missing value after " + std::string (name));
@@ -388,6 +393,15 @@ Low frequencies (wave simulation, docs/wave-acoustics-design.md)
                            crossover)
   --wave-points-per-wavelength N
                            grid points per wavelength at that edge (default 8)
+  --wave-over-budget       compute the low-frequency IR even when it needs
+                           more than 3e10 cell updates (the budget;
+                           docs/wave-acoustics-design.md 6.2). The memory
+                           limit, 512 MiB, stays. Without it a request over
+                           the budget stops with its estimate, except with
+                           --crossover auto (and no --wave-max-frequency),
+                           which lowers the crossover in 1/24 octave steps
+                           down to 80 Hz to fit, and writes the geometric IR
+                           alone when even 80 Hz does not fit
 )";
 }
 
@@ -454,6 +468,14 @@ std::optional<CrossoverChoice> chooseCrossover (const Options& options, const Si
     {
         choice.estimate = estimateCrossoverFrequency (scene.room, scene.medium);
         choice.crossoverHz = choice.estimate->crossoverHz;
+        // With --wave-max-frequency, f_max does not follow f_c: lowering
+        // f_c would not lower the work, and the budget is checked as for
+        // Manual.
+        if (! options.waveMaximumFrequencyHz)
+        {
+            choice.budget = fitCrossoverToBudget (scene, makeWaveSettings (options, choice.crossoverHz), choice.crossoverHz);
+            choice.crossoverHz = choice.budget->crossoverHz;
+        }
     }
     else
     {
@@ -471,6 +493,8 @@ WaveImpulseResponseSettings makeWaveSettings (const Options& options, std::optio
     settings.pointsPerWavelength = options.wavePointsPerWavelength;
     settings.sampleRateHz = options.sampleRateHz;
     settings.lengthSeconds = options.lengthSeconds;
+    if (options.waveOverBudget)
+        settings.budget.maxCellUpdates = WaveFieldBudget::unlimited().maxCellUpdates;
     return settings;
 }
 

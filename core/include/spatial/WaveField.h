@@ -7,7 +7,9 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -26,6 +28,31 @@ namespace spatial
 // absorption coefficients (docs/acoustic-model.md 8.10); the assumptions of
 // that conversion come back in the result.
 
+// The budget of one simulation (docs/wave-acoustics-design.md 6.2; owner's
+// decision, 2026-12-07, from the measurements of LF-Step 5,
+// wave-acoustics-benchmark.md 10). estimateWaveField checks a request
+// against it before anything large is allocated, and simulateWaveField
+// refuses a request that does not fit.
+struct WaveFieldBudget
+{
+    // 3 * 10^10 cell updates, the room's and the reference's together.
+    static constexpr std::uint64_t defaultMaxCellUpdates = 30'000'000'000ULL;
+    // 512 MiB of working memory (WaveFieldEstimate::memoryBytes).
+    static constexpr std::size_t defaultMaxMemoryBytes = std::size_t { 512 } * 1024 * 1024;
+
+    std::uint64_t maxCellUpdates = defaultMaxCellUpdates;
+    std::size_t maxMemoryBytes = defaultMaxMemoryBytes;
+
+    // No limit at all: for the benchmarks and the checks that compute very
+    // large grids on purpose. The product keeps the memory limit even when
+    // the user asks to compute over the budget (it lifts maxCellUpdates
+    // only).
+    [[nodiscard]] static constexpr WaveFieldBudget unlimited() noexcept
+    {
+        return { std::numeric_limits<std::uint64_t>::max(), std::numeric_limits<std::size_t>::max() };
+    }
+};
+
 struct WaveFieldRequest
 {
     // The same as the grid's default (8; docs/fdtd-numerical-scheme.md 5.4).
@@ -37,8 +64,8 @@ struct WaveFieldRequest
     // a very high sample rate (a room of millimetres) or whose excitation is
     // very long (a maximum frequency far below the room's lowest mode); a
     // 10 s IR at 1 kHz and the default 8 points per wavelength needs about
-    // 1.5 * 10^5.
-    // The real budget is set in LF-Step 5.
+    // 1.5 * 10^5. The budget (WaveFieldBudget) is the limit that matters in
+    // practice.
     static constexpr std::size_t maxSampleCount = std::size_t { 1 } << 24;
 
     RoomDimensions room;
@@ -83,7 +110,19 @@ struct WaveFieldRequest
     // is the same to the bit for every count. How many the plug-in uses is
     // decided in LF-Step 6.
     std::size_t threadCount = 1;
+
+    // The limits of this request (LF-Step 5b). Not part of the result: a
+    // request that fits gives the same result under any budget.
+    WaveFieldBudget budget;
 };
+
+// The version of the results simulateWaveField gives (LF-Step 5b). Raised
+// whenever a change makes the result of the same request differ (the
+// scheme, the excitation, the wall fit, the reference), so that a result
+// kept from another version is never used (SimulationCache,
+// docs/wave-acoustics-design.md 7). 1: the solver of LF-Step 5
+// (FdtdParallelSolver) and the wall fit of LF-Step 2b.
+inline constexpr std::uint32_t waveFieldSolverVersion = 1;
 
 // How a face's material became a wall (the assumptions, for display).
 struct WaveFieldWall
@@ -162,6 +201,8 @@ struct WaveFieldResult
     std::size_t freeFieldSamples = 0;
 
     bool completed = false;
+    // waveFieldSolverVersion of the code that made it.
+    std::uint32_t solverVersion = 0;
 };
 
 // Constants of the free-field reference (docs/hybrid-ir-design.md 4.3).
@@ -192,6 +233,57 @@ inline constexpr std::size_t freeFieldMarginCells = 8;
 // when the rate or the time is not positive and finite.
 [[nodiscard]] std::vector<double> closeFreeFieldReference (std::span<const double> open, double sampleRateHz, double endSeconds);
 
+// Which limit of the budget a request exceeds. The memory comes first: it is
+// the limit that is never lifted.
+enum class WaveFieldBudgetCheck
+{
+    withinBudget,
+    overMemory,
+    overCellUpdates
+};
+
+// What a request will cost, before it runs (docs/wave-acoustics-design.md
+// 6.1; LF-Step 5b). The grids and the steps are those simulateWaveField
+// uses, to the cell and the step (the same code makes them).
+struct WaveFieldEstimate
+{
+    WaveFieldGridSummary grid;
+    // Time steps of the room's run.
+    std::size_t steps = 0;
+    // The free-field reference's grid and steps; empty and 0 without it.
+    WaveFieldGridSummary referenceGrid;
+    std::size_t referenceSteps = 0;
+    // Cells of the room's grid next to a face whose material absorbs
+    // anything (an absorption coefficient above 0), and those faces' cell
+    // faces (a cell in an edge or a corner has two or three).
+    std::size_t wallCellCount = 0;
+    std::size_t wallFaceCount = 0;
+    // cells x steps of the room plus those of the reference.
+    std::uint64_t cellUpdates = 0;
+    // The larger of the two phases (the room's solver is gone before the
+    // reference's is made):
+    //   room:      the pressure arrays (2 x cells x 8 bytes), the wall cells
+    //              (an index, p^{n-1} and an index while they are sorted:
+    //              24 bytes each), the wall state with the largest number of
+    //              branches (BoundaryFit::maxBranches, 3 doubles each,
+    //              per wall face) and the receiver signals (receivers x steps
+    //              x 8 bytes);
+    //   reference: its pressure arrays, the room's receiver signals and its
+    //              own (receivers x its steps x 8 bytes).
+    // Small arrays (the excitation, the branch coefficients, the source's
+    // weights) are left out. An upper bound of the wall state, since the
+    // fitted number of branches is not known before the fit.
+    std::size_t memoryBytes = 0;
+    // Against the request's budget.
+    WaveFieldBudgetCheck budgetCheck = WaveFieldBudgetCheck::withinBudget;
+};
+
+// The estimate of a request, without fitting the walls or allocating the
+// grids. Empty for the requests simulateWaveField finds not valid (the same
+// checks, a material's absorption coefficients included); a request over
+// its budget is estimated, with budgetCheck saying which limit it exceeds.
+[[nodiscard]] std::optional<WaveFieldEstimate> estimateWaveField (const WaveFieldRequest& request);
+
 // Simulates the request on the calling thread and threadCount - 1 workers
 // (FdtdParallelSolver: the fields of FdtdSolver to the bit). keepGoing, if
 // given, is asked on the calling thread before each time step and stops the
@@ -210,8 +302,10 @@ inline constexpr std::size_t freeFieldMarginCells = 8;
 // negative. With freeFieldReference also when the tail multiple is outside
 // its range, the top of the excitation does not propagate along every axis,
 // or the reference would exceed maxSampleCount samples or
-// FdtdGridSettings::maxCellCount cells. These checks come before any large
-// allocation. With the reference, keepGoing stops both runs and progress
+// FdtdGridSettings::maxCellCount cells. Also empty when the request is over
+// its budget (estimateWaveField says which limit). These checks come before
+// any large allocation and before the walls are fitted; keepGoing and
+// progress are not called then. With the reference, keepGoing stops both runs and progress
 // counts the updates of both (room first, then the reference); completed is
 // true only when both ran to the end.
 [[nodiscard]] std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& request, const std::function<bool()>& keepGoing = {},

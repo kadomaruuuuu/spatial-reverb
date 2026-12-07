@@ -93,6 +93,10 @@ struct Options
     // WaveImpulseResponseSettings::defaultMaximumFrequencyHz (400 Hz).
     std::optional<double> waveMaximumFrequencyHz;
     double wavePointsPerWavelength = WaveFieldRequest::defaultPointsPerWavelength;
+    // --wave-over-budget: compute a wave simulation over the limit of cell
+    // updates (WaveFieldBudget::maxCellUpdates); the memory limit stays
+    // (LF-Step 5b). Auto then lowers the crossover for the memory only.
+    bool waveOverBudget = false;
     bool help = false;
     bool listMaterials = false;
     bool quiet = false;
@@ -140,15 +144,24 @@ struct CrossoverChoice
     double crossoverHz = CrossoverSettings::minFrequencyHz;
     // Auto: what f_c was estimated from.
     std::optional<CrossoverEstimate> estimate;
+    // Auto without --wave-max-frequency: the estimate fitted to the budget
+    // of makeWaveSettings (fitCrossoverToBudget, LF-Step 5b); crossoverHz
+    // is its crossoverHz. When budget->fits is false, no low-frequency IR
+    // is made for the crossover and the output is the geometric IR.
+    std::optional<CrossoverBudgetChoice> budget;
     // Manual: the frequency given was outside [80, 500] Hz.
     bool clamped = false;
+
+    // False when Auto found nothing within the budget.
+    [[nodiscard]] bool combines() const noexcept { return ! budget || budget->fits; }
 };
 [[nodiscard]] std::optional<CrossoverChoice> chooseCrossover (const Options& options, const SimulationScene& scene);
 
 // The settings of the low-frequency IR of the options: --wave-max-frequency
 // (unset: 2 crossoverHz when it is given, otherwise 400 Hz),
 // --wave-points-per-wavelength, --rate and --length; the ear distance and
-// the lower edge are the defaults.
+// the lower edge are the defaults. The budget is the default one; with
+// --wave-over-budget, without the limit of cell updates.
 [[nodiscard]] WaveImpulseResponseSettings makeWaveSettings (const Options& options, std::optional<double> crossoverHz = std::nullopt);
 
 // The files to write: the output path, or three paths with -direct,

@@ -4,6 +4,9 @@
 #include "spatial/RoomModel.h"
 #include "spatial/WaveImpulseResponseGenerator.h"
 
+#include <cstddef>
+#include <optional>
+
 namespace spatial
 {
 
@@ -73,5 +76,39 @@ struct CrossoverEstimate
 // (flat up to f_max 2^(-1/3); WaveImpulseResponseGenerator.h), before it is
 // made.
 [[nodiscard]] bool crossoverFitsWaveMaximum (double crossoverHz, double maximumFrequencyHz) noexcept;
+
+// Auto within the budget (docs/wave-acoustics-design.md 6.2; LF-Step 5b,
+// owner's decision 2026-12-07). The candidates are the estimate f_c and then
+// f_c 2^(-k/24), k = 1, 2, ..., while above 80 Hz, and last 80 Hz itself;
+// each is checked with f_max = 2 f (defaultWaveMaximumFrequency) and the
+// other settings as given (estimateWaveField with settings.budget). The
+// first that fits is used. When none fits, the IR is the geometric one only.
+struct CrossoverBudgetChoice
+{
+    // The 1/24 octave step of the candidates.
+    static constexpr double stepsPerOctave = 24.0;
+
+    // False: no candidate fits; the IR is the geometric one only.
+    bool fits = false;
+    // The f_c used (fits); otherwise the last candidate, 80 Hz.
+    double crossoverHz = CrossoverSettings::minFrequencyHz;
+    // The f_c asked for (the Auto estimate).
+    double requestedHz = CrossoverSettings::minFrequencyHz;
+    // Candidates passed over before crossoverHz (0: the estimate fits).
+    std::size_t loweredSteps = 0;
+    // Why the estimate itself did not fit (withinBudget when it fits).
+    // Empty when no request or estimate could be made for it (a grid of
+    // more than FdtdGridSettings::maxCellCount cells, for instance), which
+    // counts as not fitting.
+    std::optional<WaveFieldBudgetCheck> requestedCheck;
+    // The estimate of crossoverHz (of 80 Hz when nothing fits; empty when
+    // none could be made for it).
+    std::optional<WaveFieldEstimate> estimate;
+};
+
+// The choice for f_c (clamped into [80, 500] Hz first). settings gives the
+// points per wavelength, the length, the host rate, the ear distance and the
+// budget; its maximumFrequencyHz is not used.
+[[nodiscard]] CrossoverBudgetChoice fitCrossoverToBudget (const SimulationScene& scene, const WaveImpulseResponseSettings& settings, double crossoverHz);
 
 } // namespace spatial
