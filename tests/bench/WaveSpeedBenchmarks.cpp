@@ -140,6 +140,8 @@ struct StageTimes
 StageTimes timeStages (const spatial::SimulationScene& scene, double maximumFrequencyHz, std::size_t threadCount)
 {
     spatial::WaveImpulseResponseSettings settings;
+    // Measurements run without the budget (LF-Step 5b).
+    settings.budget = spatial::WaveFieldBudget::unlimited();
     settings.maximumFrequencyHz = maximumFrequencyHz;
     settings.lengthSeconds = 2.0;
     settings.threadCount = threadCount;
@@ -247,6 +249,8 @@ TEST_CASE ("Wave IR independent runs report", "[report][wave-speed]")
         {
             const auto scene = plasterboardScene (size);
             spatial::WaveImpulseResponseSettings settings;
+            // Measurements run without the budget (LF-Step 5b).
+            settings.budget = spatial::WaveFieldBudget::unlimited();
             settings.maximumFrequencyHz = 400.0;
             settings.lengthSeconds = 2.0;
             settings.threadCount = threads;
@@ -295,6 +299,8 @@ TEST_CASE ("Wave IR stop response report", "[report][wave-speed]")
     for (const std::size_t threads : { std::size_t { 1 }, std::size_t { 8 }, std::size_t { 16 } })
     {
         spatial::WaveImpulseResponseSettings settings;
+        // Measurements run without the budget (LF-Step 5b).
+        settings.budget = spatial::WaveFieldBudget::unlimited();
         settings.maximumFrequencyHz = 400.0;
         settings.lengthSeconds = 2.0;
         settings.threadCount = threads;
@@ -445,6 +451,8 @@ TEST_CASE ("Wave IR room and reference at once report", "[report][wave-speed]")
     {
         const auto scene = plasterboardScene (room.size);
         spatial::WaveImpulseResponseSettings settings;
+        // Measurements run without the budget (LF-Step 5b).
+        settings.budget = spatial::WaveFieldBudget::unlimited();
         settings.maximumFrequencyHz = 400.0;
         settings.lengthSeconds = 2.0;
         const auto request = spatial::makeWaveFieldRequest (scene, settings);

@@ -203,6 +203,80 @@ TEST_CASE ("The CLI reads the crossover and derives the upper edge of the low-fr
     CHECK_FALSE (spatial::cli::chooseCrossover (parse ({ "-o", "x.wav" }).options, *built.scene).has_value());
 }
 
+TEST_CASE ("The CLI fits Auto to the budget of the low-frequency IR", "[cli]")
+{
+    // LF-Step 5b (owner's decision, 2026-12-07): Auto lowers f_c in 1/24
+    // octave steps to fit the budget; Manual is never changed; with
+    // --wave-max-frequency, f_max does not follow f_c and Auto is not
+    // fitted. A hall of marble: the estimate (f_max 2 f_c) is over 3e10
+    // cell updates for the default IR of 2 s.
+    CHECK_FALSE (parse ({ "-o", "x.wav" }).options.waveOverBudget);
+    const std::initializer_list<std::string_view> hall { "-o", "x.wav", "--room", "20,15,8", "--material", "marble", "--crossover", "auto" };
+    auto options = parse (hall).options;
+    const auto built = spatial::cli::makeScene (options);
+    REQUIRE (built.scene.has_value());
+    auto choice = spatial::cli::chooseCrossover (options, *built.scene);
+    REQUIRE (choice.has_value());
+    REQUIRE (choice->estimate.has_value());
+    REQUIRE (choice->budget.has_value());
+    CHECK (choice->budget->requestedHz == choice->estimate->crossoverHz);
+    CHECK (choice->budget->loweredSteps > 0);
+    CHECK (choice->budget->fits);
+    CHECK (choice->combines());
+    CHECK (choice->crossoverHz == choice->budget->crossoverHz);
+    CHECK (choice->crossoverHz < choice->estimate->crossoverHz);
+    const auto settings = spatial::cli::makeWaveSettings (options, choice->crossoverHz);
+    CHECK (settings.budget.maxCellUpdates == spatial::WaveFieldBudget::defaultMaxCellUpdates);
+    CHECK (settings.budget.maxMemoryBytes == spatial::WaveFieldBudget::defaultMaxMemoryBytes);
+    const auto request = spatial::makeWaveFieldRequest (*built.scene, settings);
+    REQUIRE (request.has_value());
+    CHECK (spatial::estimateWaveField (*request)->budgetCheck == spatial::WaveFieldBudgetCheck::withinBudget);
+
+    // --wave-over-budget lifts the limit of cell updates only.
+    std::vector<std::string_view> overBudget (hall);
+    overBudget.push_back ("--wave-over-budget");
+    options = parseArguments (overBudget).options;
+    CHECK (options.waveOverBudget);
+    choice = spatial::cli::chooseCrossover (options, *built.scene);
+    REQUIRE (choice.has_value());
+    CHECK (choice->crossoverHz == choice->estimate->crossoverHz);
+    CHECK (choice->budget->loweredSteps == 0);
+    CHECK (spatial::cli::makeWaveSettings (options).budget.maxCellUpdates == spatial::WaveFieldBudget::unlimited().maxCellUpdates);
+    CHECK (spatial::cli::makeWaveSettings (options).budget.maxMemoryBytes == spatial::WaveFieldBudget::defaultMaxMemoryBytes);
+
+    // An explicit upper edge: Auto is not fitted.
+    std::vector<std::string_view> explicitEdge (hall);
+    explicitEdge.insert (explicitEdge.end(), { "--wave-max-frequency", "1000" });
+    options = parseArguments (explicitEdge).options;
+    choice = spatial::cli::chooseCrossover (options, *built.scene);
+    REQUIRE (choice.has_value());
+    CHECK_FALSE (choice->budget.has_value());
+    CHECK (choice->combines());
+    CHECK (choice->crossoverHz == choice->estimate->crossoverHz);
+
+    // The largest room: even 80 Hz is over the budget, and the output is
+    // the geometric IR alone.
+    options = parse ({ "-o", "x.wav", "--room", "100,100,50", "--crossover", "auto" }).options;
+    const auto largest = spatial::cli::makeScene (options);
+    REQUIRE (largest.scene.has_value());
+    choice = spatial::cli::chooseCrossover (options, *largest.scene);
+    REQUIRE (choice.has_value());
+    REQUIRE (choice->budget.has_value());
+    CHECK_FALSE (choice->budget->fits);
+    CHECK_FALSE (choice->combines());
+    CHECK (choice->crossoverHz == 80.0);
+    REQUIRE (choice->budget->estimate.has_value());
+    CHECK (choice->budget->estimate->budgetCheck != spatial::WaveFieldBudgetCheck::withinBudget);
+
+    // Manual is kept, over the budget or not (main stops with the estimate).
+    options = parse ({ "-o", "x.wav", "--room", "20,15,8", "--material", "marble", "--crossover", "500" }).options;
+    choice = spatial::cli::chooseCrossover (options, *built.scene);
+    REQUIRE (choice.has_value());
+    CHECK (choice->crossoverHz == 500.0);
+    CHECK_FALSE (choice->budget.has_value());
+    CHECK (choice->combines());
+}
+
 TEST_CASE ("The CLI reads the late weight of the hybrid IR and needs the crossover for it", "[cli]")
 {
     // LF-Step 4, owner's decision 2026-12-06: amplitude by default; energy

@@ -180,6 +180,8 @@ struct RoomResult
 spatial::WaveImpulseResponse makeWave (const spatial::SimulationScene& scene, double maximumHz, double lengthSeconds, double* seconds = nullptr)
 {
     spatial::WaveImpulseResponseSettings settings;
+    // Measurements run without the budget (LF-Step 5b).
+    settings.budget = spatial::WaveFieldBudget::unlimited();
     settings.maximumFrequencyHz = maximumHz;
     settings.lengthSeconds = lengthSeconds;
     settings.sampleRateHz = hostRate;

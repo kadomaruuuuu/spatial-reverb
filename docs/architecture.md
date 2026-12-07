@@ -87,8 +87,10 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `AcousticExcitation` | 点音源の係数 `4πc²Δt²/V`、8 セルへの配分、励振（直流に零点を 2 つ持つ帯域制限パルス。LF-Step 3 で正式な形にした） | 格子、位置、`s^n` の列 |
 | `AcousticReceiver` | 受音点の線形補間の重みと読み出し | 格子、位置、音圧の場 → 音圧 |
 | `ModalAnalyzer` | 剛壁の直方体の連続系と離散系のモードの周波数、モードの一覧、スペクトルのピークの検出 | 格子（部屋）、モードの番号 → 周波数。時系列 → ピークの周波数 |
-| `WaveField` | 低域の波動音響の入口（6 節の 4。LF-Step 1。LF-Step 2 で 6 面の材質と壁の作り方の記録を、LF-Step 3 で自由音場の参照解を足した） | `WaveFieldRequest` → `WaveFieldResult`（作れない要求では空） |
-| `WaveImpulseResponseGenerator` | 低域 IR の生成（LF-Step 3。acoustic-model.md 8.11 節）: 受音点（中央と左右）、参照解の引き算、励振の除去と帯域の重み、時刻合わせとサンプルレートの変換、末尾の処理、結果の記録 | シーン、低域の設定 → 3 チャンネルの低域 IR と記録（作れなければ受け付けない） |
+| `WaveField` | 低域の波動音響の入口（6 節の 4。LF-Step 1。LF-Step 2 で 6 面の材質と壁の作り方の記録を、LF-Step 3 で自由音場の参照解を足した）。LF-Step 5b で予算（`WaveFieldBudget`）と見積もり（`estimateWaveField`）を足した（wave-acoustics-design.md 6 節） | `WaveFieldRequest` → `WaveFieldResult`（作れない要求と予算を超える要求では空）。`WaveFieldRequest` → 見積もり（格子、ステップ数、更新の回数、メモリ、予算の判定） |
+| `WaveImpulseResponseGenerator` | 低域 IR の生成（LF-Step 3。acoustic-model.md 8.11 節）: 受音点（中央と左右）、参照解の引き算、励振の除去と帯域の重み、時刻合わせとサンプルレートの変換、末尾の処理、結果の記録。LF-Step 5b で、キャッシュを通す `generateCachedWaveImpulseResponse` を足した | シーン、低域の設定 → 3 チャンネルの低域 IR と記録（作れなければ受け付けない） |
+| `SimulationCache` | 低域の計算の結果のキャッシュ（LF-Step 5b。wave-acoustics-design.md 7 節）。要求をキーに結果を持ち、件数とバイト数の上限を超えたら、いちばん長く使っていない結果から捨てる。メモリの中だけで、ロックを持たない | 要求 → 保存済みの結果（なければ空） |
+| `CrossoverFrequencyEstimator` | Auto のクロスオーバー周波数の推定と範囲（LF-Step 4）。LF-Step 5b で、予算に収まるまで 1/24 オクターブずつ下げる縮退（`fitCrossoverToBudget`）を足した | 部屋、媒質 → `f_c`。シーン、低域の設定、`f_c` → 予算に収まる `f_c`（なければ幾何音響だけ） |
 
 `RoomModel` の交差判定は「レイ → 最も近い衝突（点、面の番号、法線、材質）」という関数 1 つにまとめる。ISM だけは直方体専用の列挙を使う。
 
@@ -104,7 +106,7 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 - レイトレーシングは、32 のレイのグループを `std::thread` のワーカー（既定は CPU のスレッドの数）で分けて計算し、グループごとの結果を `RayGroupAccumulator` で足す（足す順はグループの番号順なので、スレッドの数によらず同じ結果）。プラグインのスレッドプール（Step 6）とは別の、簡単な実装である。
 - 再生の方式（Step 5b）: `--playback headphones`（既定）では、埋め込んだ HRTF を IR のサンプルレートで準備してから IR を作る。`--playback speakers` では HRTF を使わず、`--separation` の分離度でパンする。
 - 書き出すもの: 既定は Wet（初期反射＋後期残響）のステレオ。`--direct` で直接音を含め、`--split` で直接音、初期反射、後期残響を別ファイルにし、`--mono` でモノラルにする。
-- 終了コード: 0 は成功、1 は計算か書き出しの失敗、2 は引数の誤り。
+- 終了コード: 0 は成功、1 は計算か書き出しの失敗、2 は引数の誤り（LF-Step 5b から、低域の計算が予算を超えたときを含む。`--wave-over-budget` で更新の回数の上限だけを外せる）。
 
 ### 3.3 plugin
 
@@ -290,7 +292,7 @@ Step 9 の実装:
 1. **任意形状**: レイトレーシングは `RoomModel` の交差判定関数だけを使う。三角形メッシュ＋BVH の部屋は、この関数の別実装として足せる。遮蔽判定（衝突点から聴取点が見えるか）の呼び出し口も関数にしておく（直方体では常に真）。ISM は形状ごとの実装になる。
 2. **True Stereo と直接音モード**: IR 生成の出力を「音源 × チャンネルの IR の組」とし、時刻の原点を引数にする。`ConvolutionEngine` は IR の行列を受け取る。
 3. **コンボルバの差し替え**: `ConvolutionEngine` の公開インターフェースに JUCE の型を出さない。
-4. **低域の波動音響の入口**（LF-Step 1）: `core/include/spatial/WaveField.h` の `WaveFieldRequest`（部屋の寸法、音速、音源、受音点の列、上限周波数、1 波長あたりの点数、励振と直接音のあとに要る応答の長さ。計算の長さは入口が決める）、`WaveFieldResult`（受音点ごとの時系列、内部サンプルレート、有効帯域の上端、時刻の原点、入れた励振、格子の要約、最後まで計算したか）、関数 `simulateWaveField`。型に数値解法の名前（FDTD、格子のクラス）を出さない。`WaveField.h` は `Fdtd*.h` を読み込まない。仮想関数やインターフェースのクラスは作らない。別の数値解法（FEM、GPU の FDTD など）は、同じ型を受け取って返す別の関数として足す。LF-Step 1 では 6 面とも剛壁で、LF-Step 2 で 6 面の材質を入力に足した。LF-Step 3 で、自由音場の参照解（`freeFieldReference`。同じ格子間隔、時間刻み、励振で、壁のない場を計算する）を要求と結果に足した。参照解を入口の中で計算するのは、同じ離散の系を作るのに格子の詳細（セルの中での位置、格子間隔）が要り、呼ぶ側がそれを知らなくて済むようにするためである。
+4. **低域の波動音響の入口**（LF-Step 1）: `core/include/spatial/WaveField.h` の `WaveFieldRequest`（部屋の寸法、音速、音源、受音点の列、上限周波数、1 波長あたりの点数、励振と直接音のあとに要る応答の長さ。計算の長さは入口が決める）、`WaveFieldResult`（受音点ごとの時系列、内部サンプルレート、有効帯域の上端、時刻の原点、入れた励振、格子の要約、最後まで計算したか）、関数 `simulateWaveField`。型に数値解法の名前（FDTD、格子のクラス）を出さない。`WaveField.h` は `Fdtd*.h` を読み込まない。仮想関数やインターフェースのクラスは作らない。別の数値解法（FEM、GPU の FDTD など）は、同じ型を受け取って返す別の関数として足す。LF-Step 1 では 6 面とも剛壁で、LF-Step 2 で 6 面の材質を入力に足した。LF-Step 3 で、自由音場の参照解（`freeFieldReference`。同じ格子間隔、時間刻み、励振で、壁のない場を計算する）を要求と結果に足した。LF-Step 5b で、予算（`budget`。更新の回数とメモリの上限）を要求に、ソルバーの版（`solverVersion`）を結果に、見積もりの関数 `estimateWaveField` を足した。参照解を入口の中で計算するのは、同じ離散の系を作るのに格子の詳細（セルの中での位置、格子間隔）が要り、呼ぶ側がそれを知らなくて済むようにするためである。
 
 GPU 計算、HRTF、指向性のための仕組みは今は入れない。
 

@@ -169,6 +169,51 @@ const char* hybridStatusText (spatial::HybridIrStatus status)
     return "unknown";
 }
 
+const char* budgetCheckText (spatial::WaveFieldBudgetCheck check)
+{
+    switch (check)
+    {
+        case spatial::WaveFieldBudgetCheck::withinBudget: return "within the budget";
+        case spatial::WaveFieldBudgetCheck::overMemory: return "over the memory limit";
+        case spatial::WaveFieldBudgetCheck::overCellUpdates: return "over the limit of cell updates";
+    }
+    return "unknown";
+}
+
+constexpr double bytesPerMiB = 1024.0 * 1024.0;
+
+// The estimate against its limits, on one line (no newline).
+void printEstimate (std::FILE* stream, const spatial::WaveFieldEstimate& estimate, const spatial::WaveFieldBudget& budget)
+{
+    if (budget.maxCellUpdates == spatial::WaveFieldBudget::unlimited().maxCellUpdates)
+        std::fprintf (stream, "%.3g cell updates (no limit: --wave-over-budget)", static_cast<double> (estimate.cellUpdates));
+    else
+        std::fprintf (stream, "%.3g cell updates (limit %.3g)", static_cast<double> (estimate.cellUpdates), static_cast<double> (budget.maxCellUpdates));
+    std::fprintf (stream, ", %.1f MiB of memory (limit %.0f MiB)", static_cast<double> (estimate.memoryBytes) / bytesPerMiB,
+                  static_cast<double> (budget.maxMemoryBytes) / bytesPerMiB);
+}
+
+// Why Auto made no hybrid IR (no newline).
+std::string noCrossoverText (double requestedHz)
+{
+    char text[160];
+    if (requestedHz > spatial::CrossoverSettings::minFrequencyHz)
+        std::snprintf (text, sizeof text, "no crossover from %.1f Hz down to 80 Hz fits the budget of the low-frequency IR", requestedHz);
+    else
+        std::snprintf (text, sizeof text, "the crossover of 80 Hz, the lowest, does not fit the budget of the low-frequency IR");
+    return text;
+}
+
+void printBudgetLowering (const spatial::cli::CrossoverChoice& choice)
+{
+    if (! choice.budget || choice.budget->loweredSteps == 0)
+        return;
+    const auto& budget = *choice.budget;
+    std::printf ("            lowered from %.1f Hz in %zu steps of 1/24 octave: at %.1f Hz the low-frequency IR was %s\n", budget.requestedHz,
+                 budget.loweredSteps, budget.requestedHz,
+                 budget.requestedCheck ? budgetCheckText (*budget.requestedCheck) : "not possible (no grid could be made)");
+}
+
 void printHybridReport (const spatial::cli::CrossoverChoice& choice, const spatial::HybridImpulseResponse& hybrid, double seconds)
 {
     if (choice.estimate)
@@ -178,6 +223,7 @@ void printHybridReport (const spatial::cli::CrossoverChoice& choice, const spati
                      choice.estimate->volumeM3);
     else
         std::printf ("hybrid      crossover %.1f Hz (manual%s)\n", choice.crossoverHz, choice.clamped ? ", held within 80..500 Hz" : "");
+    printBudgetLowering (choice);
     std::printf ("            transition band %.1f .. %.1f Hz, weight half length %.2f ms, combined in %.3f s\n", hybrid.transitionLowerHz,
                  hybrid.transitionUpperHz, 1e3 * static_cast<double> (hybrid.weightHalfLengthSamples) / hybrid.response.sampleRateHz, seconds);
     const auto* lateDefault = hybrid.lateWeight == spatial::defaultHybridLateWeight ? "the default" : "to compare";
@@ -202,7 +248,8 @@ void printHybridReport (const spatial::cli::CrossoverChoice& choice, const spati
                                                      : " (mark above 1 %, a provisional guide)");
 }
 
-void printWaveReport (const spatial::cli::Options& options, const spatial::WaveImpulseResponse& wave, double seconds)
+void printWaveReport (const spatial::cli::Options& options, const spatial::WaveImpulseResponse& wave, double seconds,
+                      const spatial::WaveFieldEstimate& estimate, const spatial::WaveFieldBudget& budget)
 {
     const auto& grid = wave.grid;
     const auto& reference = wave.referenceGrid;
@@ -214,6 +261,9 @@ void printWaveReport (const spatial::cli::Options& options, const spatial::WaveI
     std::printf ("            free-field reference %zu x %zu x %zu cells (%zu cells, %.2f MB), %.4f s (tail %.4f s), top of the excitation %.1f Hz\n",
                  reference.cellCounts[0], reference.cellCounts[1], reference.cellCounts[2], reference.cellCount,
                  static_cast<double> (reference.memoryBytes) / 1e6, wave.referenceSeconds, wave.referenceTailSeconds, wave.excitationTopFrequencyHz);
+    std::printf ("            estimate before the run: ");
+    printEstimate (stdout, estimate, budget);
+    std::printf ("\n");
     double largestBandError = 0.0;
     bool withinTolerance = true;
     for (const auto& wall : wave.walls)
@@ -315,13 +365,38 @@ int main (int argc, char** argv)
                       spatial::minimumWaveMaximumFrequency (crossover->crossoverHz), crossover->crossoverHz);
         return 2;
     }
+    // Auto that found no crossover within the budget writes the geometric
+    // IR alone (wave-acoustics-design.md 6.2).
+    const auto combine = crossover && crossover->combines();
+    if (crossover && ! combine)
+        std::fprintf (stderr, "spatial_cli: %s; writing the geometric IR alone\n", noCrossoverText (crossover->budget->requestedHz).c_str());
     std::optional<spatial::WaveImpulseResponse> wave;
+    std::optional<spatial::WaveFieldEstimate> waveEstimate;
+    spatial::WaveImpulseResponseSettings waveSettings;
     double waveSeconds = 0.0;
-    if (! options.waveIr.empty() || crossover)
+    if (! options.waveIr.empty() || combine)
     {
+        waveSettings = spatial::cli::makeWaveSettings (options, crossover ? std::optional<double> (crossover->crossoverHz) : std::nullopt);
+        // The budget, before anything is computed (LF-Step 5b). A request
+        // the generator would refuse for other reasons is reported below.
+        if (const auto request = spatial::makeWaveFieldRequest (scene, waveSettings))
+            waveEstimate = spatial::estimateWaveField (*request);
+        if (waveEstimate && waveEstimate->budgetCheck != spatial::WaveFieldBudgetCheck::withinBudget)
+        {
+            std::fprintf (stderr, "spatial_cli: the low-frequency IR at %.1f Hz is %s: ", waveSettings.maximumFrequencyHz,
+                          budgetCheckText (waveEstimate->budgetCheck));
+            printEstimate (stderr, *waveEstimate, waveSettings.budget);
+            std::fprintf (stderr, "; grid %zu cells for %zu steps, free-field reference %zu cells for %zu steps.\n", waveEstimate->grid.cellCount,
+                          waveEstimate->steps, waveEstimate->referenceGrid.cellCount, waveEstimate->referenceSteps);
+            if (waveEstimate->budgetCheck == spatial::WaveFieldBudgetCheck::overCellUpdates)
+                std::fprintf (stderr, "spatial_cli: lower --crossover, --wave-max-frequency or --length, or add --wave-over-budget to compute it anyway\n");
+            else
+                std::fprintf (stderr, "spatial_cli: lower --crossover, --wave-max-frequency, --wave-points-per-wavelength or --length "
+                                      "(--wave-over-budget does not lift the memory limit)\n");
+            return 2;
+        }
         const auto waveStart = std::chrono::steady_clock::now();
-        wave = spatial::generateWaveImpulseResponse (scene, spatial::cli::makeWaveSettings (
-                                                                options, crossover ? std::optional<double> (crossover->crossoverHz) : std::nullopt));
+        wave = spatial::generateWaveImpulseResponse (scene, waveSettings);
         waveSeconds = secondsSince (waveStart);
         if (! wave->accepted)
         {
@@ -332,7 +407,7 @@ int main (int argc, char** argv)
     }
     std::optional<spatial::HybridImpulseResponse> hybrid;
     double hybridSeconds = 0.0;
-    if (crossover)
+    if (combine)
     {
         const auto hybridStart = std::chrono::steady_clock::now();
         hybrid = spatial::combineHybridImpulseResponse (geometric, *wave, crossover->crossoverHz,
@@ -405,10 +480,20 @@ int main (int argc, char** argv)
     if (! options.quiet)
     {
         printReport (scene, options, tracer, traced, response, traceSeconds, generateSeconds, hrtfSeconds, threads, built.positionsMoved);
-        if (wave)
-            printWaveReport (options, *wave, waveSeconds);
+        if (wave && waveEstimate)
+            printWaveReport (options, *wave, waveSeconds, *waveEstimate, waveSettings.budget);
         if (hybrid)
             printHybridReport (*crossover, *hybrid, hybridSeconds);
+        if (crossover && ! combine)
+        {
+            std::printf ("hybrid      not made: %s; the output is the geometric IR alone\n", noCrossoverText (crossover->budget->requestedHz).c_str());
+            if (crossover->budget->estimate)
+            {
+                std::printf ("            at 80 Hz: %s, ", budgetCheckText (crossover->budget->estimate->budgetCheck));
+                printEstimate (stdout, *crossover->budget->estimate, spatial::cli::makeWaveSettings (options).budget);
+                std::printf ("\n");
+            }
+        }
     }
     return 0;
 }

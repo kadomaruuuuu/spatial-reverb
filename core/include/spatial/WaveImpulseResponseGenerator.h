@@ -3,6 +3,7 @@
 #include "spatial/IrChannel.h"
 #include "spatial/IrTimeFrame.h"
 #include "spatial/LateReverb.h"
+#include "spatial/SimulationCache.h"
 #include "spatial/SimulationScene.h"
 #include "spatial/WaveField.h"
 
@@ -213,6 +214,9 @@ struct WaveImpulseResponseSettings
     // Threads of the wave simulation (WaveFieldRequest::threadCount). The
     // IR does not depend on it.
     std::size_t threadCount = 1;
+    // The budget of the wave simulation (WaveFieldRequest::budget, LF-Step
+    // 5b). The IR does not depend on it; a request over it is not computed.
+    WaveFieldBudget budget;
 };
 
 struct WaveReceiver
@@ -225,8 +229,8 @@ struct WaveReceiver
 struct WaveImpulseResponse
 {
     // False when the scene does not satisfy the position constraints, the
-    // wave simulation could not be made for it, or the run was stopped:
-    // then the channels are empty.
+    // wave simulation could not be made for it (over its budget included),
+    // or the run was stopped: then the channels are empty.
     bool accepted = false;
     double sampleRateHz = 0.0;
     IrTimeFrame timeFrame;
@@ -314,8 +318,42 @@ struct WaveImpulseResponse
 
 // The whole pipeline on the calling thread. keepGoing and progress go to
 // simulateWaveField; when keepGoing stops it, the result is not accepted.
+// Not accepted either when the request is over settings.budget
+// (estimateWaveField says by how much).
 [[nodiscard]] WaveImpulseResponse generateWaveImpulseResponse (const SimulationScene& scene, const WaveImpulseResponseSettings& settings,
                                                                const std::function<bool()>& keepGoing = {},
                                                                const std::function<void (double)>& progress = {});
+
+// The low-frequency IR through a cache (LF-Step 5b; docs/wave-acoustics-design.md 7).
+struct CachedWaveImpulseResponse
+{
+    WaveImpulseResponse response;
+    // True when the simulation came from the cache (none ran).
+    bool fromCache = false;
+    // f_max of the simulation used: settings.maximumFrequencyHz, or that of
+    // a kept result (the IR's band is then that one's). 0 when no request
+    // could be made.
+    double maximumFrequencyHz = 0.0;
+};
+
+// generateWaveImpulseResponse with a cache. The simulation of the request
+// (makeWaveFieldRequest) is taken from the cache when it is kept there.
+// Otherwise a kept result for the same scene and settings with another
+// maximum frequency, at least minimumMaximumFrequencyHz, is used: the lowest
+// such whose IR can be made with these settings (one it cannot be made from,
+// as when f_low is at or above its band, is passed over). Pass
+// minimumWaveMaximumFrequency(f_c), so that lowering the
+// crossover computes nothing again (wave-acoustics-design.md 7); a value
+// that is not below settings.maximumFrequencyHz, or NaN, allows the request
+// itself only. Otherwise the request is simulated (within settings.budget;
+// keepGoing and progress as in generateWaveImpulseResponse) and its result
+// kept when it is complete. The IR is built from the result with the
+// settings given (their host rate and f_low), so it is, to the bit, the IR
+// generateWaveImpulseResponse makes for the settings with the maximum
+// frequency of the result used.
+[[nodiscard]] CachedWaveImpulseResponse generateCachedWaveImpulseResponse (const SimulationScene& scene, const WaveImpulseResponseSettings& settings,
+                                                                          SimulationCache& cache, double minimumMaximumFrequencyHz,
+                                                                          const std::function<bool()>& keepGoing = {},
+                                                                          const std::function<void (double)>& progress = {});
 
 } // namespace spatial

@@ -30,6 +30,7 @@ add_executable(spatial_core_tests
     core/SimulationSceneTests.cpp
     core/SpinYieldBarrierTests.cpp
     core/VersionTests.cpp
+    core/WaveBudgetTests.cpp
     core/WaveFieldTests.cpp
     core/WaveImpulseResponseTests.cpp
     core/WavWriterTests.cpp)
@@ -74,6 +75,7 @@ endif()
 add_executable(spatial_core_bench
     bench/CoreBenchmarks.cpp
     bench/HybridBenchmarks.cpp
+    bench/WaveBudgetBenchmarks.cpp
     bench/WaveSpeedBenchmarks.cpp
     bench/WaveThreadBenchmarks.cpp)
 # spatial_cli_options and SPATIAL_SOURCE_DIR: the spatial presets are built
