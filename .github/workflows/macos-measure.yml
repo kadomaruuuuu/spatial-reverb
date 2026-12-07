@@ -1,0 +1,72 @@
+# The time of one step of the wave simulation's solver per thread count, and
+# of the barrier alone, on GitHub's macOS runner, started by hand only.
+#
+# The tests that run the solver on several threads were very slow on this
+# runner, and one of them reached ctest's limit of 600 s
+# (docs/known-limitations.md 2.15). The owner decided (2026-12-07,
+# docs/development-plan.md 6.7) to measure this first, then choose between a
+# longer limit for the test and another way for the threads to wait. Start a
+# run by adding the label "macos-measure" to a pull request (remove and add it
+# again to run once more), or with "Run workflow" once this file is on main.
+# macOS uses the organisation's free minutes ten times as fast as Linux.
+#
+# Only spatial_core_bench is built (the release preset without the plug-in,
+# so without JUCE), and only its report "[report][wave-threads]" runs; the
+# results are in the log (docs/wave-acoustics-benchmark.md 12). No test and no
+# pluginval run here; nothing is uploaded and nothing is cached: the program
+# contains the HRTF data set (docs/requirements.md 6.6), which is downloaded
+# from RIEC and checked against its SHA-256 at configure time.
+
+name: macOS measurement
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-measure-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: macOS (thread step time)
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'macos-measure'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Ninja and h5dump
+        run: |
+          brew install ninja hdf5
+          echo "SPATIAL_DOWNLOAD_CACHE=$RUNNER_TEMP/downloads" >> "$GITHUB_ENV"
+
+      - name: Show tool versions and the processors
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          c++ --version | head -n 1
+          h5dump --version
+          sysctl hw.ncpu hw.physicalcpu hw.logicalcpu machdep.cpu.brand_string
+          sysctl hw.nperflevels hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu || true
+
+      - name: Configure
+        run: cmake --preset release -DSPATIAL_BUILD_PLUGIN=OFF -DSPATIAL_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build --preset release --target spatial_core_bench
+
+      - name: Measure
+        run: build/release/tests/spatial_core_bench "[report][wave-threads]"
