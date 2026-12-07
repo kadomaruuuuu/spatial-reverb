@@ -1010,6 +1010,7 @@ LF-Step 6 に入れないもの（LF-Step 7）: Wave Acoustics の画面、Recal
 結果:
 
 - テスト: release と debug の ctest（Xvfb の上。557 件）ですべて合格した（12.4 秒、60.8 秒。performance.md 23 節）。asan、tsan、rtsan の構成で、足したテスト（core の `[wave-acoustics]` 9 件、プラグインの `[wave]` 18 件）が合格した。ThreadSanitizer、AddressSanitizer、UndefinedBehaviorSanitizer、RealtimeSanitizer の報告は 0 件だった。いちばん長いテストは、tsan でオフラインの待機の 24.5 秒。core-only の ctest（381 件）も合格した（43.1 秒）。ほかのテストのサニタイザの構成での実行は CI に任せた。pluginval（strictness 5、Xvfb の上）は release の VST3 で合格した
+- CI（2026-12-07、run 47810725949）: Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）がすべて合格した。Windows と macOS の確認（run 47814517960。ラベル `windows-macos`）も合格した。ctest は両方とも 553 件（Linux だけのテストを除く）で、Windows 136.6 秒、macOS 207.0 秒。足したテストでいちばん長いのは、どちらもオフラインの待機のテスト（3.66 秒、9.84 秒）。macOS（3 CPU なので低域は 1 スレッド）では、計算中の `processBlock` のテストが 8.94 秒だった。pluginval（strictness 10）も両方で合格した。
 - v1.0.0 との一致: 既定の空間の 4 秒の出力が、v1.0.0、LF-Step 6、v1.0.0 の状態を LF-Step 6 で読んだもの、LF-Step 6 の状態を v1.0.0 で読んだもの、の 4 通りでビット単位で同じだった。
 - 出荷時の 9 部屋（wave-acoustics-benchmark.md 13.1 節）: 低域を含む IR が届くまで、Manual 200 Hz で 0.30〜1.20 秒、Auto で 0.67〜8.07 秒（Off は 0.035〜0.29 秒）。Manual 200 Hz は、大きくて IR の長い 4 部屋（Chamber Hall、Concert Hall、Stone Church、Gymnasium）で更新の回数の予算を超え、幾何音響だけになった。Auto は 9 部屋とも収まり、2 部屋で下げた。
 - キャッシュ（13.2 節）: サンプルレートを変えた IR は、低域を計算し直さず、低域 IR を 12.0〜23.3 ms で作った。
