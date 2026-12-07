@@ -909,6 +909,8 @@ Windows と macOS の確認（2026-12-07、run 47734806297。Pull Request にラ
 - macOS の計測は新しいワークフロー（`.github/workflows/macos-measure.yml`。Pull Request のラベル `macos-measure`）で動かす。いまの `cross-platform.yml` には足さない（Windows と macOS の確認のたびに計測の時間がかからないように）。
 - 結果を見て、テストの上限を延ばすか、待ち方を変えるかの案を示す。それまでテストとソルバーは変えない。開発機の結果は wave-acoustics-benchmark.md 12 節。
 
+macOS の計測の結果（Pull Request #25、run 47762367054、2026-12-07。wave-acoustics-benchmark.md 12.2 節）: ランナーの CPU は 3 つ（Apple M1、仮想）。`std::barrier` の待ち合わせ 1 回は、3 スレッドまでは 1 µs 以下で、CPU の数を超える 4〜8 スレッドで 17〜43 µs、16 スレッドで 42.6 ms だった。比べた 2 つの待ち方は、どのスレッドの数でも 37 µs 以下だった。時間切れになったテストのスレッドの数は半分以上が CPU の数を超えるので、`std::barrier` の待ち方が遅さの主な原因と考えられる（ソルバーの 1 ステップの中央値は 16 スレッドで 0.16〜1.1 ms で、待ち合わせだけのときほど遅くなかった。1 回しか測っていない）。
+
 所有者が決めること（LF-Step 5b、6 で）:
 
 - 予算の上限とキャッシュの上限（LF-Step 5b。10 節の値から案を示す）。
