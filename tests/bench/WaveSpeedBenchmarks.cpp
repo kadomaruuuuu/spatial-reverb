@@ -68,7 +68,16 @@ double mebibytes (double bytes)
 std::vector<std::size_t> benchThreadCounts()
 {
     std::vector<std::size_t> counts;
-    if (const auto* text = std::getenv ("SPATIAL_BENCH_THREADS"))
+#if defined(_MSC_VER)
+    // C4996 suggests _dupenv_s; the value is only read here, once.
+    #pragma warning(push)
+    #pragma warning(disable : 4996)
+#endif
+    const auto* text = std::getenv ("SPATIAL_BENCH_THREADS");
+#if defined(_MSC_VER)
+    #pragma warning(pop)
+#endif
+    if (text != nullptr)
     {
         std::stringstream stream (text);
         std::string item;
