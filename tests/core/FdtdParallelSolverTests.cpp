@@ -32,9 +32,15 @@ namespace
 {
 constexpr double soundSpeed = 343.21;
 
+// The data of an empty span may be null, which memcmp must not get even for
+// 0 bytes (UndefinedBehaviorSanitizer reports it): two empty spans are equal.
 bool sameBits (std::span<const double> a, std::span<const double> b)
 {
-    return a.size() == b.size() && std::memcmp (a.data(), b.data(), a.size() * sizeof (double)) == 0;
+    if (a.size() != b.size())
+        return false;
+    if (a.empty())
+        return true;
+    return std::memcmp (a.data(), b.data(), a.size() * sizeof (double)) == 0;
 }
 
 const spatial::AcousticMaterial& preset (std::string_view id)
