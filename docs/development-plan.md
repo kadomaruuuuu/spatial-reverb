@@ -879,6 +879,8 @@ Pull Request #22 を作った（2026-12-07）。
 
 PR #22 のレビュー（2026-12-07）: CI の `asan` の構成で、テスト「計算の関数が `runFdtd` と同じ」が失敗した。テストの補助関数 `sameBits` が、中断を 0 回目に求めた場合の空の信号にも `memcmp` を呼び、null のポインターを渡したのを UndefinedBehaviorSanitizer が報告した（製品のソルバーの不具合ではない）。長さが等しく空のときは `memcmp` を呼ばずに一致とするように直した。手元の `asan` の ctest 513 件が合格した（Xvfb の上、`SPATIAL_REQUIRE_DISPLAY=1`、187 秒）。
 
+直したあとの CI（2026-12-07、run 47727921530）: Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）がすべて合格した。`rtsan` の構成は Clang でビルドするので、ビット単位の一致のテストは Clang でも通った（known-limitations.md 2.15 節）。Windows と macOS の確認（`cross-platform.yml`）は動かしていない。
+
 所有者が決めること（LF-Step 5b、6 で）:
 
 - 予算の上限とキャッシュの上限（LF-Step 5b。10 節の値から案を示す）。
