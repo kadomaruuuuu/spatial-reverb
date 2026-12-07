@@ -540,8 +540,8 @@ v1.0.0 のあとに足す機能。低い周波数を 3 次元の FDTD（時間�
 | 4b | 後期の重みの既定をエネルギー相補にする | マージされた（2026-12-06、Pull Request #20。所有者の決定、2026-12-06。6.5 節） |
 | 2b | 吸音の壁の当てはめの直し（材質ごとに上限周波数によらない連続時間の当てはめ） | マージされた（2026-12-07、Pull Request #21。所有者の決定、2026-12-06。6.6 節） |
 | 5 | 性能: 更新の組み替え、並列化、計測 | マージされた（2026-12-07、Pull Request #22。所有者の決定、2026-12-07。6.7 節） |
-| 5b | 性能: 予算の見積もりと上限、Auto の縮退、キャッシュ | 実装済み、レビュー待ち（所有者の決定、2026-12-07。Pull Request #24。6.8 節） |
-| 6 | プラグインへの統合 | 未着手 |
+| 5b | 性能: 予算の見積もりと上限、Auto の縮退、キャッシュ | マージされた（2026-12-07、Pull Request #24。所有者の決定、2026-12-07。6.8 節） |
+| 6 | プラグインへの統合 | 実装済み、レビュー待ち（所有者の決定、2026-12-07。Pull Request #27。6.9 節） |
 | 7 | GUI | 未着手 |
 | 8 | 品質の検証 | 未着手 |
 
@@ -975,3 +975,51 @@ PR #24 のレビュー（2026-12-07）で、キャッシュの使い方につい
 
 - プラグインでの予算の超過と縮退の表示、Recalculate、縮退とキャッシュのつなぎ方（LF-Step 6、7）。
 - 画面用の音場のデータを含めたキャッシュの上限（LF-Step 7）。
+
+### 6.9 LF-Step 6（プラグインへの統合）
+
+LF-Step 5b と、そのあとの PR #25、#26 のマージのあとで計画を示し（2026-12-07）、所有者が推す案をすべて認めた（2026-12-07）。ブランチは `lf-step-6-plugin-integration`（Pull Request #27）。決まったこと:
+
+1. スレッドの数は `clamp(論理コア数 / 2, 1, 8)`。格子の大きさでは変えない。wave-acoustics-benchmark.md 10.2 節で 1 スレッドと比べられる 11 条件では、8 スレッドの全体の時間がどれも 1 スレッド以下だった。16 スレッドは、小さい部屋 2 つで 1 スレッドより遅く、20×15×8 m・800 Hz で 8 スレッドより 2 割遅かった。半分にするのは、DAW とレイトレーシングのプールにコアを残すため。
+2. インスタンスの計算は、プロセスの中で 1 つずつにする（インスタンスで共有する順番待ち。レイトレーシングのプールと同じく、最後のインスタンスが手放すと消える）。1 回の計算がメモリを最大 512 MiB 使えることと、同時に動かすとそれぞれが遅くなること（10.3 節）が理由。待っている間は、動いている計算の進捗で生存通知を更新する。
+3. ドラッグの要求では低域を計算せず、幾何音響だけの IR を出す。通常の要求では、低域がそろってから 1 回だけ切り替える（wave-acoustics-design.md 11 節の 8）。
+4. 初期値は Off。On にするかは LF-Step 8 の検証のあとで決める（同 11 節の 9）。
+5. 状態: 空間の設定の JSON に `waveAcoustics`（`enabled`、`crossover`（`"auto"` か `"manual"`）、`crossoverHz`（80〜500 Hz に収める））を足す。初期値は Off、Manual、200 Hz。項目がない古い状態は Off と読む。形式の版（1）は上げない（v1.0.0 は知らない項目を読み飛ばす）。上限周波数（`2 f_c`）、1 波長あたりの点数（8 点）、計算する長さ（IR の長さ）は固定し、保存しない。空間プリセットには入れない。
+6. 予算の超過: Manual では値を変えず、幾何音響だけの IR に戻し、理由と見積もりを管理スレッドから読めるようにする（Recalculate は LF-Step 7）。Auto は core と同じく 80 Hz まで下げる。縮退は予算だけで決め、そのあとでキャッシュを引く。キャッシュはインスタンスごとに 1 つ（4 件、32 MiB）。
+7. サンプルレートが分かる前（`prepareToPlay` の前）にも、低域を計算してキャッシュに入れる。
+8. 低域だけの失敗（NaN や Inf、低域 IR や合成が作れない、スレッドを作れない）は、幾何音響だけの IR に戻し、理由を記録する。メモリの確保の失敗だけは、いまの `outOfMemory` のエラーと同じ扱いにする。
+
+LF-Step 6 に入れないもの（LF-Step 7）: Wave Acoustics の画面、Recalculate、Cancel、推定時間の表示、品質の段階、Export Wave IR、user-guide.md。画面に足したのは、ヘッダーの段階の表示（順番待ちと、計算の進捗）だけである。そのため、LF-Step 6 で低域を On にする手段は、状態の読み込み（とテスト）だけである。
+
+行ったこと:
+
+- core: `WaveAcousticsEngine`（`core/include/spatial/WaveAcousticsEngine.h`）を足した。低域の設定の型（`WaveAcousticsSettings`）、計画（Manual の予算の確認、Auto の推定と縮退）、キャッシュを通した低域 IR の生成、合成と有限の確認、幾何音響だけに戻す理由（`WaveAcousticsOutcome`）と記録（`WaveAcousticsReport`）。既存の関数（`fitCrossoverToBudget`、`generateCachedWaveImpulseResponse`、`combineHybridImpulseResponse`）をつなぐだけで、式は足していない（acoustic-model.md と references.md は変えていない）。`generateCachedWaveImpulseResponse` に、キャッシュにないときだけ計算の前に呼ぶ関数（`beforeSimulation`）を足した。偽を返すと計算しない。プラグインはここで順番を待つ。
+- プラグイン: `SimulationSettings::waveAcoustics` と、低域の入力を比べる `sameWaveInputs`（`sameImpulseResponseInputs` には入れ、`sameRayTracingInputs` には入れない）。`SimulationManager` に、低域の 2 つの段階（`waitingForWaveSimulation`、`waveSimulation`）、低域の中断（`cancelWave`）、低域の記録（`offeredWaveReport`）、時間（`waveWaitingSeconds`、`waveSimulationSeconds`）、計算の回数と進捗、テスト用の関数（`waveProgressHook`、`impulseResponseHook`）を足した。順番待ち（`WaveSimulationGate`）。ドラッグの要求の設定で低域を Off にする（`dragRequestSettings`）。状態の読み書き（`SpaceState`）、ヘッダーの文言（`StatusDescription`）。オーディオスレッドのコードは変えていない。
+- テスト 27 件（core 9 件、プラグイン 18 件。test-strategy.md 5.13 節、wave-acoustics-validation.md 8.1 節）。計測の報告 `"[report][wave]"`（`tests/bench/PluginBenchmarks.cpp`。wave-acoustics-benchmark.md 13 節）。
+- v1.0.0 との一致を 1 回確かめた（wave-acoustics-validation.md 8.1 節）。
+- 文書: threading-model.md（1〜3、5 節）、wave-acoustics-design.md（4.2、5、6.2、7、8、10、11 節）、known-limitations.md（2.17 節を足し、2.13〜2.16 節を直した）、test-strategy.md 5.13 節、wave-acoustics-benchmark.md 13 節、performance.md 23 節、architecture.md、hybrid-ir-design.md、README、CLAUDE.md。
+
+計画との違い:
+
+- 計画では、`WaveAcousticsEngine` が「計算が要るか」を先に返し、プラグインはキャッシュにないときだけ順番待ちに並ぶ、としていた。キャッシュを引くのは `generateCachedWaveImpulseResponse` の中なので、先に尋ねる関数を別に作る代わりに、キャッシュにないときだけ呼ぶ関数（`beforeSimulation`）を渡す形にした。キャッシュを 2 回引かないためである。
+- 計画では、前に出した IR が低域を含んでいたかを記録し、「同じ IR なので作らない」の判断を誤らないようにする、としていた。低域の設定を `sameImpulseResponseInputs` に入れて比べる形にした（ドラッグの要求は低域が Off なので、通常の要求とは同じ IR にならない）。作業スレッドを作れなかったときだけは、同じ設定の要求でも作り直す（記録した理由で見分ける）。
+- 作業スレッドを作れなかったときのプラグインの扱いのテストは、最初の実装のあとで足した（それまでは core で印を渡すテストだけだった）。`std::thread` の失敗は起こせないので、順番を得たあとで段階の関数から `std::system_error` を投げる。
+- 場面を変えるテストに、出した IR が新しい場面の core の合成とビット単位で同じことの確認を足した（最初は、出した IR の設定と報告だけを見ていた）。
+- 計測の報告の 2 つの列（13.3 節の低域の時間、13.5 節の進捗）は、1 回目の計測のあとで直した。1 回目は、計算中の `processBlock` の表の低域の時間を、計算が終わる前に読んでいた（0 と出た）。
+
+結果:
+
+- テスト: release と debug の ctest（Xvfb の上。557 件）ですべて合格した（12.4 秒、60.8 秒。performance.md 23 節）。asan、tsan、rtsan の構成で、足したテスト（core の `[wave-acoustics]` 9 件、プラグインの `[wave]` 18 件）が合格した。ThreadSanitizer、AddressSanitizer、UndefinedBehaviorSanitizer、RealtimeSanitizer の報告は 0 件だった。いちばん長いテストは、tsan でオフラインの待機の 24.5 秒。core-only の ctest（381 件）も合格した（43.1 秒）。ほかのテストのサニタイザの構成での実行は CI に任せた。pluginval（strictness 5、Xvfb の上）は release の VST3 で合格した
+- CI（2026-12-07、run 47810725949）: Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）がすべて合格した。Windows と macOS の確認（run 47814517960。ラベル `windows-macos`）も合格した。ctest は両方とも 553 件（Linux だけのテストを除く）で、Windows 136.6 秒、macOS 207.0 秒。足したテストでいちばん長いのは、どちらもオフラインの待機のテスト（3.66 秒、9.84 秒）。macOS（3 CPU なので低域は 1 スレッド）では、計算中の `processBlock` のテストが 8.94 秒だった。pluginval（strictness 10）も両方で合格した。
+- v1.0.0 との一致: 既定の空間の 4 秒の出力が、v1.0.0、LF-Step 6、v1.0.0 の状態を LF-Step 6 で読んだもの、LF-Step 6 の状態を v1.0.0 で読んだもの、の 4 通りでビット単位で同じだった。
+- 出荷時の 9 部屋（wave-acoustics-benchmark.md 13.1 節）: 低域を含む IR が届くまで、Manual 200 Hz で 0.30〜1.20 秒、Auto で 0.67〜8.07 秒（Off は 0.035〜0.29 秒）。Manual 200 Hz は、大きくて IR の長い 4 部屋（Chamber Hall、Concert Hall、Stone Church、Gymnasium）で更新の回数の予算を超え、幾何音響だけになった。Auto は 9 部屋とも収まり、2 部屋で下げた。
+- キャッシュ（13.2 節）: サンプルレートを変えた IR は、低域を計算し直さず、低域 IR を 12.0〜23.3 ms で作った。
+- 計算中の `processBlock`（13.3 節）: 1、4 スレッドでは計算していないときとほぼ同じ。8 スレッドでは平均が 243.7 µs から 381.6 µs、p99 が 563.3 µs から 776.2 µs に増えた。最大はブロックの時間の 7.5 % 以下。計算中のプロセスの CPU は 102 %、356 %、685 %（1、4、8 スレッド）。
+- 複数のインスタンス（13.4 節）: すべての IR が届くまでの時間は、1、2、4 インスタンスで 0.76、1.47、2.86 秒で、数にほぼ比例した。
+- 生存通知のいちばん長い間隔は 265.1 ms（13.5 節）。上限の 10 秒は変えない。
+
+所有者に決めてほしいこと（LF-Step 7 の計画で）:
+
+- Manual の初期値 200 Hz は、出荷時の 4 部屋で予算を超え、幾何音響だけになる。画面にその旨と見積もりを出し、Recalculate で予算を外せるようにするか（推す案）、低域を On にしたときの初期値を Auto にするか、Manual の初期値を下げるか。
+- 低域を含む再計算の時間の目標（Auto で最大 8.07 秒。wave-acoustics-design.md 12 節の 8）。推定時間を画面に出すか。
+- 少ない CPU の機械での、計算中の `processBlock` の計測（LF-Step 8 で行うか）。

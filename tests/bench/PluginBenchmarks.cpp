@@ -8,6 +8,7 @@
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][roomview]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][presets]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][state]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][wave]"
 
 #include "AnalysisPanel.h"
 #include "DisplayAnalysis.h"
@@ -1026,4 +1027,284 @@ TEST_CASE ("State and preset sizes and times", "[report][state]")
         lists.push_back (timeMicroseconds ([&] { REQUIRE (manager.userPresets().size() == 100); }));
     std::cout << "userPresets() with 100 files median ms: " << std::setprecision (2) << median (lists) / 1000.0 << "\n";
     folder.deleteRecursively();
+}
+
+// ---- The low-frequency wave simulation in the plug-in (LF-Step 6, docs/wave-acoustics-benchmark.md 13) ----
+
+namespace
+{
+
+SimulationSettings withWave (SimulationSettings settings, spatial::CrossoverMode mode, double crossoverHz = 200.0)
+{
+    settings.waveAcoustics.enabled = true;
+    settings.waveAcoustics.crossoverMode = mode;
+    settings.waveAcoustics.crossoverHz = crossoverHz;
+    return settings;
+}
+
+const char* outcomeName (spatial::WaveAcousticsOutcome outcome)
+{
+    using Outcome = spatial::WaveAcousticsOutcome;
+    switch (outcome)
+    {
+        case Outcome::off:
+            return "off";
+        case Outcome::combined:
+            return "combined";
+        case Outcome::overBudget:
+            return "over_budget";
+        case Outcome::noCrossoverFits:
+            return "no_crossover_fits";
+        case Outcome::notComputable:
+            return "not_computable";
+        case Outcome::stopped:
+            return "stopped";
+        case Outcome::threadsUnavailable:
+            return "threads_unavailable";
+        case Outcome::waveFailed:
+            return "wave_failed";
+        case Outcome::hybridFailed:
+            return "hybrid_failed";
+        case Outcome::notFinite:
+            return "not_finite";
+    }
+    return "?";
+}
+
+// The longest time the heartbeat stood still in the two low-frequency
+// stages, polled every millisecond while waiting for the offer.
+struct HeartbeatGaps
+{
+    double simulationMs = 0.0;
+    double waitingMs = 0.0;
+    // The low band's progress when the longest gap in the simulation stage
+    // was seen: 0 before the first time step (the preparation), 1 after the
+    // last (the IR is built from the result), between them in the steps.
+    double simulationGapAtFraction = 0.0;
+
+    void poll (const SimulationManager& simulation)
+    {
+        const auto stage = simulation.stage();
+        const auto fraction = simulation.waveSimulationProgress();
+        const auto gapMs = std::chrono::duration<double, std::milli> (Clock::now() - simulation.lastHeartbeat()).count();
+        if (stage == SimulationManager::Stage::waveSimulation && gapMs > simulationMs)
+        {
+            simulationMs = gapMs;
+            simulationGapAtFraction = fraction;
+        }
+        else if (stage == SimulationManager::Stage::waitingForWaveSimulation)
+            waitingMs = std::max (waitingMs, gapMs);
+    }
+};
+
+bool waitForOfferPolling (SimulationManager& simulation, HeartbeatGaps& gaps, std::chrono::seconds limit = std::chrono::seconds (600))
+{
+    const auto end = Clock::now() + limit;
+    while (simulation.completedGeneration() != simulation.latestRequestedGeneration())
+    {
+        if (Clock::now() > end)
+            return false;
+        gaps.poll (simulation);
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+    return true;
+}
+
+std::unique_ptr<SpatialReverbProcessor> makeReadyProcessorWith (SimulationManager::Options options, const SimulationSettings& settings,
+                                                                double sampleRateHz, int blockSize)
+{
+    auto processor = std::make_unique<SpatialReverbProcessor> (std::move (options));
+    processor->simulation().setSettings (settings);
+    processor->setRateAndBufferSizeDetails (sampleRateHz, blockSize);
+    processor->setNonRealtime (true);
+    processor->prepareToPlay (sampleRateHz, blockSize);
+    processor->setNonRealtime (false);
+    return processor;
+}
+
+void printReport (const char* label, const SimulationManager& simulation, const HeartbeatGaps& gaps)
+{
+    const auto timings = simulation.lastTimings();
+    const auto report = simulation.offeredWaveReport();
+    std::cout << std::fixed << std::setprecision (1) << label << ' ' << timings.totalSeconds * 1000.0 << ' ' << timings.rayTracingSeconds * 1000.0 << ' '
+              << timings.waveWaitingSeconds * 1000.0 << ' ' << timings.waveSimulationSeconds * 1000.0 << ' ' << timings.impulseResponseSeconds * 1000.0
+              << ' ' << timings.convolverPreparationSeconds * 1000.0 << ' ';
+    if (report)
+        std::cout << outcomeName (report->outcome) << ' ' << std::setprecision (2) << report->requestedCrossoverHz << ' ' << report->crossoverHz << ' '
+                  << report->loweredSteps << ' ' << report->maximumFrequencyHz << ' ' << (report->fromCache ? "yes" : "no") << ' ' << report->threadCount
+                  << ' ' << report->grid.cellCount << ' '
+                  << (report->estimate ? static_cast<double> (report->estimate->memoryBytes) / (1024.0 * 1024.0) : 0.0);
+    else
+        std::cout << "off - - - - - - - -";
+    std::cout << ' ' << std::setprecision (1) << gaps.simulationMs << ' ' << std::setprecision (3) << gaps.simulationGapAtFraction << ' '
+              << std::setprecision (1) << gaps.waitingMs << std::endl;
+}
+
+const char* const reportColumns
+    = "total_ms ray_tracing_ms wave_wait_ms wave_ms ir_ms convolver_ms outcome requested_hz crossover_hz lowered_steps f_max_hz from_cache threads cells "
+      "estimate_mib max_beat_gap_simulation_ms gap_at_fraction max_beat_gap_waiting_ms";
+
+} // namespace
+
+// 1. Each factory preset (48 kHz, Normal, the speaker playback) with the low
+// band off, Manual 200 Hz and Auto: a new processor per mode (an empty
+// cache), its IR without the low band in place first, then the request with
+// it. The default thread count and budget.
+TEST_CASE ("Low band per factory preset", "[report][wave]")
+{
+    std::cout << "preset mode " << reportColumns << '\n';
+    using Mode = spatial::CrossoverMode;
+    for (const auto& preset : spatial::plugin::PresetManager::factoryPresets())
+    {
+        const auto base = spatial::plugin::applyPreset (spatial::plugin::defaultSimulationSettings(), preset);
+        for (const auto& [name, settings] : { std::pair { "off", base }, std::pair { "manual_200", withWave (base, Mode::manual, 200.0) },
+                                              std::pair { "auto", withWave (base, Mode::automatic) } })
+        {
+            auto ready = base;
+            ready.scene.listener.orientation.yawDegrees += 1.0;
+            auto processor = makeReadyProcessor (ready, 48000.0, 512);
+            REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+            HeartbeatGaps gaps;
+            processor->simulation().setSettings (settings);
+            REQUIRE (waitForOfferPolling (processor->simulation(), gaps));
+            const auto label = std::string ("\"") + preset.name.toStdString() + "\" " + name;
+            printReport (label.c_str(), processor->simulation(), gaps);
+        }
+    }
+}
+
+// 2. The same low band from the cache: the IR at 44.1 kHz after the one at
+// 48 kHz (room 03, Manual 200 Hz).
+TEST_CASE ("Low band from the cache at another sample rate", "[report][wave]")
+{
+    std::cout << "step " << reportColumns << '\n';
+    const auto settings = withWave (spatial::plugin::defaultSimulationSettings(), spatial::CrossoverMode::manual, 200.0);
+    auto processor = makeReadyProcessor (settings, 48000.0, 512);
+    REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+    printReport ("48000_first", processor->simulation(), {});
+    for (const auto rate : { 44100.0, 96000.0 })
+    {
+        processor->releaseResources();
+        processor->setRateAndBufferSizeDetails (rate, 512);
+        processor->setNonRealtime (true);
+        processor->prepareToPlay (rate, 512);
+        REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+        printReport (rate < 48000.0 ? "44100_cache" : "96000_cache", processor->simulation(), {});
+    }
+}
+
+// 3. processBlock while the low band is simulated, paced like an audio
+// callback (one 512-sample block every 10.67 ms at 48 kHz, 20 s at most):
+// the distribution of its time and the CPU time of the process, idle and
+// during the simulation, with 1, 4 and 8 threads (room 03, Manual 200 Hz;
+// each run on a new processor, so the cache is empty).
+TEST_CASE ("processBlock during a low-frequency simulation", "[report][wave]")
+{
+    std::cout << "threads phase blocks mean_us p50_us p99_us p99.9_us max_us max_%_of_block process_cpu_% wave_ms\n";
+    // wave_ms is the job's time in the simulation stage, read once its IR is
+    // offered ("-" for the idle phase).
+    constexpr double rateHz = 48000.0;
+    constexpr int blockSize = 512;
+    const auto blockDuration = std::chrono::duration<double> (blockSize / rateHz);
+    const auto base = spatial::plugin::defaultSimulationSettings();
+    for (const std::size_t threads : { std::size_t { 1 }, std::size_t { 4 }, std::size_t { 8 } })
+    {
+        SimulationManager::Options options;
+        options.waveThreadCount = threads;
+        auto processor = makeReadyProcessorWith (options, base, rateHz, blockSize);
+        REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        juce::MidiBuffer midi;
+        std::mt19937 random (5);
+        std::uniform_real_distribution<float> noise (-0.5f, 0.5f);
+        const auto run = [&] (const char* phase, const std::function<bool()>& goOn) -> std::string {
+            std::vector<double> timesUs;
+            const auto cpuStart = processCpuSeconds();
+            const auto wallStart = Clock::now();
+            auto next = Clock::now();
+            const auto end = wallStart + std::chrono::seconds (20);
+            while (goOn() && Clock::now() < end)
+            {
+                for (int channel = 0; channel < 2; ++channel)
+                    for (int sample = 0; sample < blockSize; ++sample)
+                        buffer.setSample (channel, sample, noise (random));
+                const auto start = Clock::now();
+                processor->processBlock (buffer, midi);
+                timesUs.push_back (std::chrono::duration<double, std::micro> (Clock::now() - start).count());
+                next += std::chrono::duration_cast<Clock::duration> (blockDuration);
+                std::this_thread::sleep_until (next);
+            }
+            const auto wallSeconds = std::chrono::duration<double> (Clock::now() - wallStart).count();
+            const auto cpu = 100.0 * (processCpuSeconds() - cpuStart) / wallSeconds;
+            REQUIRE (! timesUs.empty());
+            const auto blocks = timesUs.size();
+            const auto d = summarise (std::move (timesUs));
+            const auto blockUs = 1.0e6 * blockSize / rateHz;
+            std::ostringstream line;
+            line << std::fixed << std::setprecision (1) << threads << ' ' << phase << ' ' << blocks << ' ' << d.meanUs << ' ' << d.p50Us << ' '
+                 << d.p99Us << ' ' << d.p999Us << ' ' << d.maxUs << ' ' << 100.0 * d.maxUs / blockUs << ' ' << cpu;
+            return line.str();
+        };
+
+        auto idleBlocks = 0;
+        const auto idle = run ("idle", [&] { return ++idleBlocks <= 1000; });
+        processor->simulation().setSettings (withWave (base, spatial::CrossoverMode::manual, 200.0));
+        const auto end = Clock::now() + std::chrono::seconds (30);
+        while (processor->simulation().stage() != SimulationManager::Stage::waveSimulation && Clock::now() < end)
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        REQUIRE (processor->simulation().stage() == SimulationManager::Stage::waveSimulation);
+        const auto simulating = run ("simulating", [&] { return processor->simulation().stage() == SimulationManager::Stage::waveSimulation; });
+        REQUIRE (waitForOffer (processor->simulation()));
+        std::cout << idle << " -\n"
+                  << simulating << ' ' << std::setprecision (1) << processor->simulation().lastTimings().waveSimulationSeconds * 1000.0 << std::endl;
+    }
+}
+
+// 4. 1, 2 and 4 instances asking for their low band at once (room 03 with
+// the listener turned per instance, Manual 200 Hz): the time until every
+// instance's IR is offered, and each instance's wait for its turn. The
+// instances share the process's gate (one simulation at a time).
+TEST_CASE ("Low band of several instances at once", "[report][wave]")
+{
+    std::cout << "instances all_ms instance " << reportColumns << '\n';
+    for (const auto count : { 1, 2, 4 })
+    {
+        std::vector<std::unique_ptr<SpatialReverbProcessor>> processors;
+        std::vector<SimulationSettings> settings;
+        for (int i = 0; i < count; ++i)
+        {
+            auto base = spatial::plugin::defaultSimulationSettings();
+            base.scene.listener.orientation.yawDegrees += static_cast<double> (i);
+            processors.push_back (makeReadyProcessor (base, 48000.0, 512));
+            // Another position per instance, so that no two simulations are
+            // the same.
+            base.scene.listener.positionM.x -= 0.1 * static_cast<double> (i);
+            settings.push_back (withWave (base, spatial::CrossoverMode::manual, 200.0));
+        }
+        std::vector<HeartbeatGaps> gaps (static_cast<std::size_t> (count));
+        const auto start = Clock::now();
+        for (int i = 0; i < count; ++i)
+            processors[static_cast<std::size_t> (i)]->simulation().setSettings (settings[static_cast<std::size_t> (i)]);
+        const auto end = Clock::now() + std::chrono::seconds (600);
+        auto allDone = false;
+        while (! allDone && Clock::now() < end)
+        {
+            allDone = true;
+            for (int i = 0; i < count; ++i)
+            {
+                auto& simulation = processors[static_cast<std::size_t> (i)]->simulation();
+                gaps[static_cast<std::size_t> (i)].poll (simulation);
+                allDone = allDone && simulation.completedGeneration() == simulation.latestRequestedGeneration();
+            }
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        }
+        REQUIRE (allDone);
+        const auto allMs = std::chrono::duration<double, std::milli> (Clock::now() - start).count();
+        for (int i = 0; i < count; ++i)
+        {
+            const auto label = std::to_string (count) + ' ' + std::to_string (static_cast<long long> (allMs)) + ' ' + std::to_string (i);
+            printReport (label.c_str(), processors[static_cast<std::size_t> (i)]->simulation(), gaps[static_cast<std::size_t> (i)]);
+        }
+    }
 }

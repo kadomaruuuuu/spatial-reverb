@@ -3,6 +3,7 @@
 #include <spatial/ImpulseResponseGenerator.h>
 #include <spatial/RayTracingEngine.h>
 #include <spatial/SimulationScene.h>
+#include <spatial/WaveAcousticsEngine.h>
 
 #include <cstdint>
 #include <optional>
@@ -33,6 +34,10 @@ struct SimulationSettings
     // Step 7, 2026-12-03); the CLI's default stays the headphones.
     PlaybackMode playback = PlaybackMode::speakers;
     double stereoSeparation = defaultStereoSeparation;
+    // The low-frequency wave simulation (LF-Step 6; off by default, owner's
+    // decision 2026-12-07). Saved with the space, not in the presets. It
+    // changes neither the ray tracing nor the IR's geometric part.
+    WaveAcousticsSettings waveAcoustics {};
 };
 
 // Limits of the detail panel that the core does not set
@@ -84,7 +89,14 @@ struct AudioSpec
 // not count.
 [[nodiscard]] bool sameRayTracingInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept;
 
-// True when the two settings give the same IR at the same audio settings.
+// True when the two settings give the same low-frequency band: both with it
+// off, or the same scene, IR length and low-frequency settings
+// (sameWaveAcousticsEffect). The ray tracing settings and the playback mode
+// do not count.
+[[nodiscard]] bool sameWaveInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept;
+
+// True when the two settings give the same IR at the same audio settings:
+// the same ray tracing inputs, playback mode and low-frequency band.
 [[nodiscard]] bool sameImpulseResponseInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept;
 
 // The space the plug-in plays until it has a space editor and presets

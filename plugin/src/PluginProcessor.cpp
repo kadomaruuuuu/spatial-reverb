@@ -128,6 +128,11 @@ SimulationSettings SpatialReverbProcessor::dragRequestSettings (const Simulation
     result.customRayCount.reset();
     result.customMaxReflections.reset();
     result.irLengthSeconds = std::min (result.irLengthSeconds, dragMaxIrLengthSecondsAt (sampleRateHz));
+    // No low band during a drag (docs/wave-acoustics-design.md 11, item 8;
+    // owner's decision 2026-12-07): the geometric IR follows the pointer,
+    // and the request after the drag switches once to the IR with the low
+    // band.
+    result.waveAcoustics.enabled = false;
     return result;
 }
 

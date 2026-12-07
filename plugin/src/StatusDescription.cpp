@@ -79,6 +79,10 @@ juce::String stageText (SimulationManager::Stage stage)
             return {};
         case Stage::rayTracing:
             return ui ("レイトレーシング");
+        case Stage::waitingForWaveSimulation:
+            return ui ("低域の計算の順番を待っています");
+        case Stage::waveSimulation:
+            return ui ("低域の計算");
         case Stage::impulseResponse:
             return ui ("IR を生成");
         case Stage::waitingForSlot:
@@ -138,9 +142,10 @@ static StatusView describeSimulation (const StatusInputs& inputs)
         view.kind = StatusKind::computing;
         view.title = ui ("計算中");
         view.detail = stageText (inputs.stage);
-        if (inputs.stage == Stage::rayTracing)
+        if (inputs.stage == Stage::rayTracing || inputs.stage == Stage::waveSimulation)
         {
-            view.progress = juce::jlimit (0.0, 1.0, inputs.rayTracingProgress);
+            const auto fraction = inputs.stage == Stage::rayTracing ? inputs.rayTracingProgress : inputs.waveSimulationProgress;
+            view.progress = juce::jlimit (0.0, 1.0, fraction);
             view.detail << " " << juce::String (juce::roundToInt (*view.progress * 100.0)) << " %";
         }
         return view;
@@ -185,6 +190,7 @@ StatusInputs readStatus (SpatialReverbProcessor& processor)
     inputs.stage = simulation.stage();
     inputs.errorReason = simulation.errorReason();
     inputs.rayTracingProgress = simulation.rayTracingProgress();
+    inputs.waveSimulationProgress = simulation.waveSimulationProgress();
     inputs.hasAudioSettings = simulation.audioSpec().has_value();
     inputs.editPending = processor.hasPendingSpaceRequest();
     inputs.dragging = processor.isDraggingSpace();

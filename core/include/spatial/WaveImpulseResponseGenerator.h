@@ -34,8 +34,8 @@ namespace spatial
 //    samples does not depend on the rate (1 / r for a path of r metres, as
 //    in the geometric IR);
 // 6. the last 20 ms faded out (applyIrFadeOut). No normalisation.
-// It is not yet part of the plug-in's IR: HybridIrCombiner.h combines it
-// with the geometric IR (LF-Step 4); the plug-in uses that in LF-Step 6.
+// HybridIrCombiner.h combines it with the geometric IR (LF-Step 4); the
+// plug-in does so through WaveAcousticsEngine.h (LF-Step 6).
 
 // The band of the low-frequency IR.
 struct WaveBand
@@ -350,10 +350,15 @@ struct CachedWaveImpulseResponse
 // kept when it is complete. The IR is built from the result with the
 // settings given (their host rate and f_low), so it is, to the bit, the IR
 // generateWaveImpulseResponse makes for the settings with the maximum
-// frequency of the result used.
+// frequency of the result used. beforeSimulation, if given, is called once
+// on the calling thread just before a simulation starts (never when the
+// cache gives the result; LF-Step 6: the plug-in waits there for its turn,
+// WaveSimulationGate); when it returns false nothing is simulated and the
+// IR is not accepted, as when keepGoing stops the run.
 [[nodiscard]] CachedWaveImpulseResponse generateCachedWaveImpulseResponse (const SimulationScene& scene, const WaveImpulseResponseSettings& settings,
                                                                           SimulationCache& cache, double minimumMaximumFrequencyHz,
                                                                           const std::function<bool()>& keepGoing = {},
-                                                                          const std::function<void (double)>& progress = {});
+                                                                          const std::function<void (double)>& progress = {},
+                                                                          const std::function<bool()>& beforeSimulation = {});
 
 } // namespace spatial
