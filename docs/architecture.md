@@ -38,7 +38,7 @@ spatial-reverb/
 
 | ターゲット | 種類 | 依存 |
 |---|---|---|
-| `spatial_core` | 静的ライブラリ | C++20 標準ライブラリのみ |
+| `spatial_core` | 静的ライブラリ | C++20 標準ライブラリのみ（LF-Step 5 から、FDTD のスレッドのために `Threads::Threads` をリンクする） |
 | `SpatialReverb` | JUCE プラグイン（VST3、Standalone） | `spatial_core`、JUCE |
 | `spatial_embed_bytes` | 実行ファイル（ビルドのときだけ使う道具。`hrtf/tools/EmbedBytes.cpp`） | C++20 標準ライブラリのみ |
 | `spatial_hrtf_data` | 静的ライブラリ（RIEC の被験者 080 の測定をバイト列として埋め込み、`HrirMeasurement` として返す。Step 5b） | `spatial_core`。構成のときに取り出したファイル（references.md 3 節） |
@@ -80,7 +80,8 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `SimulationScene` | 上記の入力をまとめた値型（部屋、音源、聴取者、媒質、設定）。位置の制約を守る関数。JSON との変換 | Step 2 では部屋、音源、聴取者、媒質と位置の制約まで。設定と JSON は後の Step（Step 5 の CLI はコマンドの引数でシーンを受け取り、JSON は使わない） |
 | `WavWriter` | 32 bit float の WAV 書き出し（Step 5。CLI 用。数十行で書けるので外部ライブラリは使わない） | チャンネルの波形、サンプルレート → WAV のバイト列、ファイル |
 | `FdtdGrid` | 低域の FDTD の格子（LF-Step 1。acoustic-model.md 8.1 節）: 軸ごとの格子数と間隔、時間刻み、安定条件、セルの中心、点を囲む 8 セルの重み（壁の外は鏡像）、分散関係からの位相速度 | 部屋の寸法、音速、上限周波数、1 波長あたりの点数（または格子数と時間刻み）→ 格子（作れなければ空） |
-| `FdtdSolver` | 7 点の更新（LF-Step 1。倍精度、1 スレッド）、吸音の壁（LF-Step 2）、離散のエネルギー（壁に蓄えた分を含む）、`runFdtd`（音源を入れて受音点を記録する。中断と進捗は `RayTracingEngine` と同じ形） | 格子、6 面のアドミタンス（既定は剛壁）、音源、受音点、ステップ数 → 受音点ごとの時系列 |
+| `FdtdSolver` | 7 点の更新（LF-Step 1。倍精度、1 スレッド）、吸音の壁（LF-Step 2）、離散のエネルギー（壁に蓄えた分を含む）、`runFdtd`（音源を入れて受音点を記録する。中断と進捗は `RayTracingEngine` と同じ形）。LF-Step 5 からは参照実装で、テストで比べる相手（入口は `FdtdParallelSolver` を使う） | 格子、6 面のアドミタンス（既定は剛壁）、音源、受音点、ステップ数 → 受音点ごとの時系列 |
+| `FdtdParallelSolver` | 入口が使うソルバー（LF-Step 5。fdtd-numerical-scheme.md 15 節）: `FdtdSolver` と同じ式で、壁のセルの並べ方とループを組み替え、計算ごとに作るスレッドで z の板と壁のセルの範囲に分けて計算する。結果は `FdtdSolver` とビット単位で同じ。`runFdtdParallel` | `FdtdSolver` と同じものとスレッドの数 → 受音点ごとの時系列 |
 | `FdtdBoundaryCondition` | 吸音の壁に接するセルの更新、枝の状態、壁に蓄えたエネルギー（LF-Step 2。acoustic-model.md 8.9 節）。`FdtdSolver` の中で使う | 格子、6 面のアドミタンス、音圧の場 → 壁際のセルの音圧 |
 | `AcousticImpedanceModel` | 拡散入射の吸音率、その逆算、材質の吸音率への回路の当てはめと、前提と誤差の記録（LF-Step 2。acoustic-model.md 8.10 節） | 材質の吸音率、上限周波数、時間刻み → アドミタンスと当てはめの記録（作れなければ空） |
 | `AcousticExcitation` | 点音源の係数 `4πc²Δt²/V`、8 セルへの配分、励振（直流に零点を 2 つ持つ帯域制限パルス。LF-Step 3 で正式な形にした） | 格子、位置、`s^n` の列 |
@@ -92,6 +93,8 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 `RoomModel` の交差判定は「レイ → 最も近い衝突（点、面の番号、法線、材質）」という関数 1 つにまとめる。ISM だけは直方体専用の列挙を使う。
 
 進捗の通知とキャンセルは、`RayTracingEngine` などの関数に「続けてよいかを返す関数」と「進捗を受け取る関数」を引数で渡す形にする。core はスレッドの作り方を決めない（並列実行の単位＝レイのグループを計算する関数を公開し、どのスレッドで呼ぶかは呼び出し側が決める）。
+
+例外は低域の FDTD だけである（LF-Step 5。所有者の決定、2026-12-07）。`FdtdParallelSolver` は、計算ごとに要求された数のスレッドを core の中で作り、ステップごとに `std::barrier` で待ち合わせ、計算が終わるか中断されたら止める。1 ステップが短く、すべてのスレッドが毎ステップ待ち合わせる計算なので、呼び出し側のプールに仕事として渡す形にはしなかった（wave-acoustics-design.md 8 節）。スレッドの数は要求に入れ、既定は 1（呼び出したスレッドだけ）。中断と進捗の関数は、呼び出したスレッドで呼ぶ。
 
 ### 3.2 cli（Step 5）
 

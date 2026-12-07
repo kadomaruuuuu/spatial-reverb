@@ -3,7 +3,7 @@
 #include "spatial/AcousticExcitation.h"
 #include "spatial/AcousticReceiver.h"
 #include "spatial/FdtdGrid.h"
-#include "spatial/FdtdSolver.h"
+#include "spatial/FdtdParallelSolver.h"
 #include "spatial/Fft.h"
 
 #include <algorithm>
@@ -154,6 +154,8 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
     if (request.receiverPositionsM.empty() || ! std::isfinite (request.durationSeconds) || request.durationSeconds <= 0.0
         || request.durationSeconds > WaveFieldRequest::maxDurationSeconds)
         return std::nullopt;
+    if (request.threadCount < 1 || request.threadCount > FdtdParallelSolver::maxThreadCount)
+        return std::nullopt;
     if (request.freeFieldReference
         && ! (request.freeFieldTailMultiple >= WaveFieldRequest::minFreeFieldTailMultiple
               && request.freeFieldTailMultiple <= WaveFieldRequest::maxFreeFieldTailMultiple))
@@ -266,7 +268,7 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
             roomProgress = progress;
     }
 
-    auto run = runFdtd (*grid, admittances, source, receivers, sampleCount, keepGoing, roomProgress);
+    auto run = runFdtdParallel (*grid, admittances, source, receivers, sampleCount, request.threadCount, keepGoing, roomProgress);
 
     WaveFieldResult result;
     result.receiverSignals = std::move (run.receiverSignals);
@@ -298,7 +300,8 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
             std::function<void (double)> referenceProgress;
             if (progress)
                 referenceProgress = [&progress, roomShare] (double fraction) { progress (roomShare + (1.0 - roomShare) * fraction); };
-            auto reference = runFdtd (*referenceGrid, referenceSource, referenceReceivers, referenceSamples, keepGoing, referenceProgress);
+            auto reference = runFdtdParallel (*referenceGrid, FdtdWalls {}, referenceSource, referenceReceivers, referenceSamples, request.threadCount,
+                                              keepGoing, referenceProgress);
             result.freeFieldSignals = std::move (reference.receiverSignals);
             result.completed = reference.completed;
         }

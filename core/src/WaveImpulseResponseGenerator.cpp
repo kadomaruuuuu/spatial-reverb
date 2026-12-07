@@ -406,6 +406,7 @@ std::optional<WaveFieldRequest> makeWaveFieldRequest (const SimulationScene& sce
     request.pointsPerWavelength = settings.pointsPerWavelength;
     request.freeFieldReference = true;
     request.freeFieldTailMultiple = 1.0;
+    request.threadCount = settings.threadCount;
 
     const auto grid = FdtdGrid::create (request.room, request.speedOfSoundMetresPerSecond, { request.maximumFrequencyHz, request.pointsPerWavelength });
     if (! grid)

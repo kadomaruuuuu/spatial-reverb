@@ -210,6 +210,9 @@ struct WaveImpulseResponseSettings
     double earDistanceM = LateReverbSettings::defaultEarDistanceM;
     // f_low.
     double lowerEdgeHz = defaultLowerEdgeHz;
+    // Threads of the wave simulation (WaveFieldRequest::threadCount). The
+    // IR does not depend on it.
+    std::size_t threadCount = 1;
 };
 
 struct WaveReceiver

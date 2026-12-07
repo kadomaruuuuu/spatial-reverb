@@ -270,7 +270,11 @@ double energyBetween (std::span<const double> signal, std::size_t first, std::si
 
 std::vector<float> toFloat (std::span<const double> values)
 {
-    return { values.begin(), values.end() };
+    // Each value converted on purpose (MSVC warns of the implicit
+    // conversion in the range constructor, C4244).
+    std::vector<float> result (values.size());
+    std::transform (values.begin(), values.end(), result.begin(), [] (double value) { return static_cast<float> (value); });
+    return result;
 }
 
 // 1/3-octave levels (thirdOctaveSpectrum) of a + b.

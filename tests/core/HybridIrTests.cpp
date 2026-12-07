@@ -272,7 +272,11 @@ std::vector<double> decayingNoise (std::mt19937& generator, std::size_t count, s
 
 std::vector<float> toFloat (std::span<const double> values)
 {
-    return { values.begin(), values.end() };
+    // Each value converted on purpose (MSVC warns of the implicit
+    // conversion in the range constructor, C4244).
+    std::vector<float> result (values.size());
+    std::transform (values.begin(), values.end(), result.begin(), [] (double value) { return static_cast<float> (value); });
+    return result;
 }
 
 // A mono geometric IR of count samples at hostRate (the tests give it
@@ -1548,7 +1552,10 @@ TEST_CASE ("Hybrid IR: E2: with the energy weights the late part follows its for
     CHECK (hybrid.response.early[0] == amplitude.response.early[0]);
     CHECK_THAT (hybrid.cutBeforeOrigin[0].early, WithinRel (amplitude.cutBeforeOrigin[0].early, 1e-12));
     CHECK_THAT (hybrid.endLoss[0].early, WithinRel (amplitude.endLoss[0].early, 1e-12));
-    CHECK (hybrid.lowEnergy[0] == amplitude.lowEnergy[0]);
+    // The energy of x_low differed in the last digit on macOS (ARM, Apple
+    // Clang): the same rounding, within 1e-12 relative (owner's decision,
+    // 2026-12-07, validation 6.2).
+    CHECK_THAT (hybrid.lowEnergy[0], WithinRel (amplitude.lowEnergy[0], 1e-12));
 
     const auto taps = spatial::crossoverWeightTaps (hostRate, crossoverHz);
     const auto weights = spatial::crossoverEnergyWeightTaps (hostRate, crossoverHz);
