@@ -30,6 +30,7 @@ add_library(spatial_core STATIC
     src/Reflection.cpp
     src/ReflectionRenderer.cpp
     src/RoomModel.cpp
+    src/SimulationCache.cpp
     src/SimulationScene.cpp
     src/Version.cpp
     src/WaveField.cpp

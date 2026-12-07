@@ -407,6 +407,7 @@ std::optional<WaveFieldRequest> makeWaveFieldRequest (const SimulationScene& sce
     request.freeFieldReference = true;
     request.freeFieldTailMultiple = 1.0;
     request.threadCount = settings.threadCount;
+    request.budget = settings.budget;
 
     const auto grid = FdtdGrid::create (request.room, request.speedOfSoundMetresPerSecond, { request.maximumFrequencyHz, request.pointsPerWavelength });
     if (! grid)
@@ -550,6 +551,64 @@ WaveImpulseResponse generateWaveImpulseResponse (const SimulationScene& scene, c
     if (! result)
         return {};
     return buildWaveImpulseResponse (scene, settings, *request, *result);
+}
+
+CachedWaveImpulseResponse generateCachedWaveImpulseResponse (const SimulationScene& scene, const WaveImpulseResponseSettings& settings,
+                                                             SimulationCache& cache, double minimumMaximumFrequencyHz,
+                                                             const std::function<bool()>& keepGoing, const std::function<void (double)>& progress)
+{
+    CachedWaveImpulseResponse cached;
+    const auto request = makeWaveFieldRequest (scene, settings);
+    if (! request)
+        return cached;
+
+    if (const auto* kept = cache.find (*request))
+    {
+        // Returned even when the IR cannot be made: a new simulation of the
+        // same request gives the same result, and the same IR.
+        cached.response = buildWaveImpulseResponse (scene, settings, *request, *kept);
+        cached.fromCache = true;
+        cached.maximumFrequencyHz = settings.maximumFrequencyHz;
+        return cached;
+    }
+
+    if (minimumMaximumFrequencyHz < settings.maximumFrequencyHz)
+    {
+        for (const auto frequencyHz : cache.maximumFrequenciesHz (*request))
+        {
+            if (! (frequencyHz >= minimumMaximumFrequencyHz))
+                continue;
+            // The request of these settings at that maximum frequency must
+            // be the one kept (the duration follows the grid's rate).
+            auto other = settings;
+            other.maximumFrequencyHz = frequencyHz;
+            const auto otherRequest = makeWaveFieldRequest (scene, other);
+            if (! otherRequest)
+                continue;
+            if (const auto* kept = cache.find (*otherRequest))
+            {
+                // A result whose IR cannot be made with these settings (f_low
+                // at or above its band, say) is passed over: the next one, or
+                // the simulation of the request, may make it, as it would
+                // without the cache.
+                auto response = buildWaveImpulseResponse (scene, other, *otherRequest, *kept);
+                if (! response.accepted)
+                    continue;
+                cached.response = std::move (response);
+                cached.fromCache = true;
+                cached.maximumFrequencyHz = frequencyHz;
+                return cached;
+            }
+        }
+    }
+
+    cached.maximumFrequencyHz = settings.maximumFrequencyHz;
+    auto result = simulateWaveField (*request, keepGoing, progress);
+    if (! result)
+        return cached;
+    cached.response = buildWaveImpulseResponse (scene, settings, *request, *result);
+    cache.store (*request, std::move (*result));
+    return cached;
 }
 
 } // namespace spatial
