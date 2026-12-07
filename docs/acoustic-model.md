@@ -909,7 +909,7 @@ Eyring : T60 = 0.161·V / (−S·ln(1 − ᾱ) + 4·m·V)
 
 低い周波数を 3 次元の FDTD で計算する部分の、LF-Step 1（剛壁）、LF-Step 2（吸音の壁、8.9、8.10 節）、LF-Step 3（低域 IR、8.11 節）、LF-Step 4（ハイブリッド IR、8.12 節）で実装した式をまとめる。設計と導き方は [fdtd-numerical-scheme.md](fdtd-numerical-scheme.md)、[acoustic-boundary-conditions.md](acoustic-boundary-conditions.md)、[hybrid-ir-design.md](hybrid-ir-design.md)、検証は [wave-acoustics-validation.md](wave-acoustics-validation.md) にある。出典の R22〜R36 は references.md 5 節。空気の吸収はない。低域 IR は `spatial_cli` の `--wave-ir` で WAV に書け、`--crossover` で幾何音響の IR と合成できるが、プラグインの IR にはまだ使っていない（プラグインに入れるのは LF-Step 6）。
 
-コード: `core/include/spatial/FdtdGrid.h`、`FdtdSolver.h`、`FdtdBoundaryCondition.h`、`AcousticImpedanceModel.h`、`AcousticExcitation.h`、`AcousticReceiver.h`、`ModalAnalyzer.h`、`WaveField.h`、`WaveImpulseResponseGenerator.h`、`CrossoverFrequencyEstimator.h`、`HybridIrCombiner.h`。
+コード: `core/include/spatial/FdtdGrid.h`、`FdtdSolver.h`、`FdtdBoundaryCondition.h`、`FdtdParallelSolver.h`（LF-Step 5。8.2、8.9 節と同じ式を、組み替えたループと複数のスレッドで計算する。結果は `FdtdSolver` とビット単位で同じ。fdtd-numerical-scheme.md 15 節）、`AcousticImpedanceModel.h`、`AcousticExcitation.h`、`AcousticReceiver.h`、`ModalAnalyzer.h`、`WaveField.h`、`WaveImpulseResponseGenerator.h`、`CrossoverFrequencyEstimator.h`、`HybridIrCombiner.h`。
 
 ### 8.1 格子と時間刻み（`FdtdGrid`）
 

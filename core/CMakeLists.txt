@@ -13,6 +13,7 @@ add_library(spatial_core STATIC
     src/CrossoverFrequencyEstimator.cpp
     src/FdtdBoundaryCondition.cpp
     src/FdtdGrid.cpp
+    src/FdtdParallelSolver.cpp
     src/FdtdSolver.cpp
     src/Fft.cpp
     src/Geometry.cpp
@@ -45,5 +46,10 @@ target_compile_definitions(spatial_core PRIVATE
     SPATIAL_VERSION_PATCH=${PROJECT_VERSION_PATCH}
     SPATIAL_VERSION_STRING="${PROJECT_VERSION}")
 set_target_properties(spatial_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The wave simulation's solver starts its own threads for each run
+# (FdtdParallelSolver; owner's decision, 2026-12-07).
+find_package(Threads REQUIRED)
+target_link_libraries(spatial_core PUBLIC Threads::Threads)
 
 spatial_enable_strict_warnings(spatial_core)

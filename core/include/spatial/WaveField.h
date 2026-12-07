@@ -76,6 +76,13 @@ struct WaveFieldRequest
     // low-frequency IR uses 1; the convergence checks of the reference
     // length use more (docs/wave-acoustics-validation.md 5, item 4b).
     double freeFieldTailMultiple = 1.0;
+
+    // Threads the runs use: the calling thread and threadCount - 1 workers
+    // started for each run (FdtdParallelSolver; owner's decision,
+    // 2026-12-07). From 1 to FdtdParallelSolver::maxThreadCount. The result
+    // is the same to the bit for every count. How many the plug-in uses is
+    // decided in LF-Step 6.
+    std::size_t threadCount = 1;
 };
 
 // How a face's material became a wall (the assumptions, for display).
@@ -185,10 +192,16 @@ inline constexpr std::size_t freeFieldMarginCells = 8;
 // when the rate or the time is not positive and finite.
 [[nodiscard]] std::vector<double> closeFreeFieldReference (std::span<const double> open, double sampleRateHz, double endSeconds);
 
-// Simulates the request on the calling thread. keepGoing, if given, is asked
-// before each time step and stops the run when it returns false (the result
-// then has completed = false); progress, if given, receives the fraction
-// done. Empty when the request is not valid: a grid cannot be made for it
+// Simulates the request on the calling thread and threadCount - 1 workers
+// (FdtdParallelSolver: the fields of FdtdSolver to the bit). keepGoing, if
+// given, is asked on the calling thread before each time step and stops the
+// run when it returns false (the result then has completed = false; the
+// workers are stopped before it returns); progress, if given, receives the
+// fraction done on the calling thread. Throws what std::thread throws
+// (std::system_error) when a worker cannot be started, after stopping the
+// workers already started. Empty when the request is not valid:
+// the thread count is 0 or above FdtdParallelSolver::maxThreadCount, a grid
+// cannot be made for it
 // (see FdtdGrid::create), there is no receiver, a position is outside the
 // room or not finite, the duration is not positive or above
 // maxDurationSeconds, the excitation cannot be made for the grid's sample
