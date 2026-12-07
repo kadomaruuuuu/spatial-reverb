@@ -9,14 +9,16 @@
 //   build/release/tests/spatial_core_bench "[report][wave-threads]"
 // The macOS runner runs it through .github/workflows/macos-measure.yml.
 //
-// The two other barriers below exist only here, to compare with std::barrier;
-// the solver keeps std::barrier.
+// The solver waited with std::barrier until the owner chose, from the
+// results, to wait with spatial::SpinYieldBarrier (2026-12-07). std::barrier
+// and the mutex and condition variable below exist only here, to compare.
 
 #include <spatial/AcousticExcitation.h>
 #include <spatial/AcousticImpedanceModel.h>
 #include <spatial/AcousticMaterial.h>
 #include <spatial/FdtdGrid.h>
 #include <spatial/FdtdParallelSolver.h>
+#include <spatial/SpinYieldBarrier.h>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -124,40 +126,7 @@ private:
     std::size_t currentGeneration = 0;
 };
 
-// A barrier that spins on an atomic, then yields the processor between
-// tries: the waiting threads stay runnable.
-class SpinYieldBarrier
-{
-public:
-    static constexpr int spinsBeforeYield = 1000;
-
-    explicit SpinYieldBarrier (std::size_t threadCount) : total (threadCount) {}
-
-    void arriveAndWait()
-    {
-        const auto generation = currentGeneration.load (std::memory_order_acquire);
-        if (arrived.fetch_add (1, std::memory_order_acq_rel) + 1 == total)
-        {
-            arrived.store (0, std::memory_order_relaxed);
-            currentGeneration.fetch_add (1, std::memory_order_release);
-            return;
-        }
-        int spins = 0;
-        while (currentGeneration.load (std::memory_order_acquire) == generation)
-        {
-            if (spins < spinsBeforeYield)
-                ++spins;
-            else
-                std::this_thread::yield();
-        }
-    }
-
-private:
-    std::size_t total;
-    std::atomic<std::size_t> arrived { 0 };
-    std::atomic<std::size_t> currentGeneration { 0 };
-};
-
+// The solver's barrier until 2026-12-07.
 class StdBarrier
 {
 public:
@@ -297,9 +266,9 @@ TEST_CASE ("FDTD thread step time report", "[report][wave-threads]")
 }
 
 // The barrier alone: threadCount threads passing it together with no work
-// between, for std::barrier (the solver's), a mutex and a condition variable
-// (the threads sleep), and spinning then yielding (the threads stay
-// runnable). Up to 200,000 rounds or 2 s per case; the time per round is
+// between, for std::barrier (the solver's until 2026-12-07), a mutex and a
+// condition variable (the threads sleep), and spatial::SpinYieldBarrier (the
+// solver's since; spinning then yielding, the threads stay runnable). Up to 200,000 rounds or 2 s per case; the time per round is
 // the mean. A step of the solver waits three times.
 TEST_CASE ("Barrier wait time report", "[report][wave-threads]")
 {
@@ -312,7 +281,7 @@ TEST_CASE ("Barrier wait time report", "[report][wave-threads]")
     {
         const auto standard = timeBarrier<StdBarrier> (threads, limitSeconds, maxRounds);
         const auto sleeping = timeBarrier<SleepingBarrier> (threads, limitSeconds, maxRounds);
-        const auto spinning = timeBarrier<SpinYieldBarrier> (threads, limitSeconds, maxRounds);
+        const auto spinning = timeBarrier<spatial::SpinYieldBarrier> (threads, limitSeconds, maxRounds);
         std::cout << "  " << std::setw (2) << threads << " threads: std::barrier " << microseconds (standard.secondsPerRound) << " ("
                   << standard.rounds << " rounds), mutex and condition variable " << microseconds (sleeping.secondsPerRound) << " ("
                   << sleeping.rounds << "), spin then yield " << microseconds (spinning.secondsPerRound) << " (" << spinning.rounds << ")\n";

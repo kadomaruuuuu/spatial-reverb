@@ -46,7 +46,7 @@ FdtdParallelSolver::FdtdParallelSolver (const FdtdGrid& grid, const FdtdWalls& w
       fieldPrevious (fieldB.data()),
       halfTimeStep (0.5 * grid.timeStepSeconds()),
       threads (clampThreads (threadCount)),
-      stepBarrier (static_cast<std::ptrdiff_t> (threads))
+      stepBarrier (threads)
 {
     const auto& counts = grid.cellCounts();
     const auto nx = counts[0];
@@ -200,8 +200,8 @@ FdtdParallelSolver::FdtdParallelSolver (const FdtdGrid& grid, const FdtdWalls& w
         // them with stopping set, without the ones that did not start.
         stopping = true;
         for (auto missing = workers.size() + 1; missing < threads; ++missing)
-            stepBarrier.arrive_and_drop();
-        stepBarrier.arrive_and_wait();
+            stepBarrier.arriveAndDrop();
+        stepBarrier.arriveAndWait();
         for (auto& worker : workers)
             worker.join();
         throw;
@@ -218,7 +218,7 @@ void FdtdParallelSolver::stopWorkers() noexcept
     if (workers.empty())
         return;
     stopping = true;
-    stepBarrier.arrive_and_wait();
+    stepBarrier.arriveAndWait();
     for (auto& worker : workers)
         worker.join();
     workers.clear();
@@ -248,13 +248,13 @@ void FdtdParallelSolver::work (std::size_t thread) noexcept
     const auto& share = shares[thread];
     for (;;)
     {
-        stepBarrier.arrive_and_wait();
+        stepBarrier.arriveAndWait();
         if (stopping)
             break;
         updatePlanes (share);
-        stepBarrier.arrive_and_wait();
+        stepBarrier.arriveAndWait();
         correctWalls (share);
-        stepBarrier.arrive_and_wait();
+        stepBarrier.arriveAndWait();
     }
     workersRunning.fetch_sub (1);
 }
@@ -270,11 +270,11 @@ void FdtdParallelSolver::advance (std::span<const FdtdCellWeight> injection, dou
     }
     else
     {
-        stepBarrier.arrive_and_wait();
+        stepBarrier.arriveAndWait();
         updatePlanes (shares[0]);
-        stepBarrier.arrive_and_wait();
+        stepBarrier.arriveAndWait();
         correctWalls (shares[0]);
-        stepBarrier.arrive_and_wait();
+        stepBarrier.arriveAndWait();
     }
     std::swap (fieldCurrent, fieldPrevious);
     ++stepIndex;
