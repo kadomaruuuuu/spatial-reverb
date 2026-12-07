@@ -564,6 +564,8 @@ CachedWaveImpulseResponse generateCachedWaveImpulseResponse (const SimulationSce
 
     if (const auto* kept = cache.find (*request))
     {
+        // Returned even when the IR cannot be made: a new simulation of the
+        // same request gives the same result, and the same IR.
         cached.response = buildWaveImpulseResponse (scene, settings, *request, *kept);
         cached.fromCache = true;
         cached.maximumFrequencyHz = settings.maximumFrequencyHz;
@@ -585,7 +587,14 @@ CachedWaveImpulseResponse generateCachedWaveImpulseResponse (const SimulationSce
                 continue;
             if (const auto* kept = cache.find (*otherRequest))
             {
-                cached.response = buildWaveImpulseResponse (scene, other, *otherRequest, *kept);
+                // A result whose IR cannot be made with these settings (f_low
+                // at or above its band, say) is passed over: the next one, or
+                // the simulation of the request, may make it, as it would
+                // without the cache.
+                auto response = buildWaveImpulseResponse (scene, other, *otherRequest, *kept);
+                if (! response.accepted)
+                    continue;
+                cached.response = std::move (response);
                 cached.fromCache = true;
                 cached.maximumFrequencyHz = frequencyHz;
                 return cached;

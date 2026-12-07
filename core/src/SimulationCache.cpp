@@ -42,8 +42,10 @@ const WaveFieldResult* SimulationCache::find (const WaveFieldRequest& request)
     const auto found = std::find_if (entries.begin(), entries.end(), [&request] (const Entry& entry) { return sameRequest (entry.request, request); });
     if (found == entries.end())
         return nullptr;
-    // The most recently used goes last.
-    std::rotate (found, found + 1, entries.end());
+    // The most recently used goes last. splice moves the node only: the
+    // result stays at its address, and pointers find gave before still
+    // point to their own results.
+    entries.splice (entries.end(), entries, found);
     return &entries.back().result;
 }
 
@@ -72,7 +74,7 @@ bool SimulationCache::store (const WaveFieldRequest& request, WaveFieldResult re
     while (! entries.empty() && (entries.size() + 1 > maxEntries || totalBytes + size > maxBytes))
     {
         totalBytes -= entries.front().bytes;
-        entries.erase (entries.begin());
+        entries.pop_front();
     }
     entries.push_back ({ request, std::move (result), size });
     totalBytes += size;

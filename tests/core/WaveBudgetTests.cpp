@@ -515,6 +515,34 @@ TEST_CASE ("Simulation cache keeps complete results of this version only", "[fdt
     CHECK (cache.store (request, *result));
 }
 
+// SimulationCache.h: a pointer find gives stays valid, and points to its own
+// result, until the next store or clear, whatever is found in between.
+TEST_CASE ("Simulation cache keeps found results in place until a store", "[fdtd][cache]")
+{
+    const auto requestAt = [] (double maximumFrequencyHz) {
+        auto request = makeRequest();
+        request.maximumFrequencyHz = maximumFrequencyHz;
+        return request;
+    };
+    spatial::SimulationCache cache;
+    for (const auto f : { 100.0, 110.0, 120.0 })
+        REQUIRE (cache.store (requestAt (f), fakeResult (10, f)));
+
+    const auto* at100 = cache.find (requestAt (100.0));
+    const auto* at110 = cache.find (requestAt (110.0));
+    REQUIRE (at100 != nullptr);
+    REQUIRE (at110 != nullptr);
+    // Finding them again, in another order, and the third, moves no result.
+    CHECK (cache.find (requestAt (100.0)) == at100);
+    const auto* at120 = cache.find (requestAt (120.0));
+    REQUIRE (at120 != nullptr);
+    CHECK (cache.find (requestAt (110.0)) == at110);
+    CHECK (cache.maximumFrequenciesHz (requestAt (100.0)).size() == 3);
+    CHECK (at100->receiverSignals[0] == std::vector<double> (10, 100.0));
+    CHECK (at110->receiverSignals[0] == std::vector<double> (10, 110.0));
+    CHECK (at120->receiverSignals[0] == std::vector<double> (10, 120.0));
+}
+
 TEST_CASE ("Simulation cache drops the least recently used beyond its limits", "[fdtd][cache]")
 {
     const auto requestAt = [] (double maximumFrequencyHz) {
@@ -648,6 +676,50 @@ TEST_CASE ("Simulation cache is used when the crossover is lowered", "[fdtd][cac
     CHECK (at95.fromCache);
     CHECK (at95.maximumFrequencyHz == 180.0);
     checkSameResponse (at95.response, exact.response);
+}
+
+// Design 7: a kept result whose IR cannot be made with the settings (here
+// f_low above its band) is passed over for the next one, or for the
+// simulation of the request, as without the cache.
+TEST_CASE ("Simulation cache passes over a kept result its IR cannot be made from", "[fdtd][cache]")
+{
+    const auto scene = makeScene ({ 3.1, 2.4, 2.2 }, preset ("plasterboard"), { 0.8, 0.7, 1.1 }, { 2.2, 1.6, 1.2 });
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    auto settings = makeSettings (200.0, 0.3);
+    settings.lowerEdgeHz = 170.0;
+    auto at160 = settings;
+    at160.maximumFrequencyHz = 160.0;
+    auto at180 = settings;
+    at180.maximumFrequencyHz = 180.0;
+
+    spatial::SimulationCache cache;
+    REQUIRE (spatial::generateCachedWaveImpulseResponse (scene, makeSettings (160.0, 0.3), cache, nan).response.accepted);
+    REQUIRE (cache.size() == 1);
+    // The premise: f_low of 170 Hz is above the band of the 160 Hz result,
+    // and buildWaveImpulseResponse refuses it.
+    const auto request160 = spatial::makeWaveFieldRequest (scene, at160);
+    REQUIRE (request160.has_value());
+    const auto* kept160 = cache.find (*request160);
+    REQUIRE (kept160 != nullptr);
+    REQUIRE_FALSE (spatial::buildWaveImpulseResponse (scene, at160, *request160, *kept160).accepted);
+
+    // Only that result kept: 200 Hz is simulated, and its IR is that of
+    // generateWaveImpulseResponse.
+    const auto computed = spatial::generateCachedWaveImpulseResponse (scene, settings, cache, 150.0);
+    CHECK_FALSE (computed.fromCache);
+    CHECK (computed.maximumFrequencyHz == 200.0);
+    checkSameResponse (computed.response, spatial::generateWaveImpulseResponse (scene, settings));
+    CHECK (cache.size() == 2);
+
+    // With 160 and 180 Hz kept, the next one, 180 Hz, is used.
+    spatial::SimulationCache both;
+    REQUIRE (spatial::generateCachedWaveImpulseResponse (scene, makeSettings (160.0, 0.3), both, nan).response.accepted);
+    REQUIRE (spatial::generateCachedWaveImpulseResponse (scene, makeSettings (180.0, 0.3), both, nan).response.accepted);
+    const auto next = spatial::generateCachedWaveImpulseResponse (scene, settings, both, 150.0);
+    CHECK (next.fromCache);
+    CHECK (next.maximumFrequencyHz == 180.0);
+    checkSameResponse (next.response, spatial::generateWaveImpulseResponse (scene, at180));
+    CHECK (both.size() == 2);
 }
 
 TEST_CASE ("Simulation cache keeps no stopped or refused run", "[fdtd][cache]")

@@ -3,6 +3,7 @@
 #include "spatial/WaveField.h"
 
 #include <cstddef>
+#include <list>
 #include <vector>
 
 namespace spatial
@@ -38,7 +39,8 @@ public:
     explicit SimulationCache (std::size_t maxEntries = defaultMaxEntries, std::size_t maxBytes = defaultMaxBytes);
 
     // The result kept for an equal request, which becomes the most recently
-    // used; null when there is none. Valid until the next store or clear.
+    // used; null when there is none. Valid until the next store or clear:
+    // find and maximumFrequenciesHz do not move or drop results.
     [[nodiscard]] const WaveFieldResult* find (const WaveFieldRequest& request);
 
     // The maximum frequencies of the results kept for requests equal to
@@ -74,8 +76,9 @@ private:
     std::size_t maxEntries;
     std::size_t maxBytes;
     std::size_t totalBytes = 0;
-    // The least recently used first.
-    std::vector<Entry> entries;
+    // The least recently used first. A list, so that find marks an entry
+    // used by moving its node (splice), and the results stay where they are.
+    std::list<Entry> entries;
 };
 
 } // namespace spatial

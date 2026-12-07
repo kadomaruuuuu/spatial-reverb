@@ -927,7 +927,7 @@ LF-Step 5b に入れないもの: プラグインへの統合、スレッドの�
 - Auto の縮退 `fitCrossoverToBudget`（`CrossoverFrequencyEstimator.h`）を足した。
 - `SimulationCache`（`SimulationCache.h`）と、キャッシュを通して低域 IR を作る `generateCachedWaveImpulseResponse` を足した。結果にソルバーの版（`waveFieldSolverVersion`、いまは 1）を記録する（wave-acoustics-design.md 7 節）。
 - CLI: `--crossover auto` は、`--wave-max-frequency` がなければ縮退する。下げた値と理由を表に出し、80 Hz でも収まらなければ幾何音響だけの IR を書く（標準エラーにも出す）。そのほかの低域の計算は、予算を超えたら見積もりを出して止まる（終了コード 2）。`--wave-over-budget` を足した。低域の表に見積もりと予算の行を足した。
-- テスト 13 件（test-strategy.md 5.12 節、wave-acoustics-validation.md 7.2 節）。計測の報告 `"[report][wave-budget]"`（`tests/bench/WaveBudgetBenchmarks.cpp`。wave-acoustics-benchmark.md 11 節）。
+- テスト 15 件（test-strategy.md 5.12 節、wave-acoustics-validation.md 7.2 節。うち 2 件は PR #24 のレビューで足した）。計測の報告 `"[report][wave-budget]"`（`tests/bench/WaveBudgetBenchmarks.cpp`。wave-acoustics-benchmark.md 11 節）。
 
 計画との違い:
 
@@ -942,7 +942,13 @@ LF-Step 5b に入れないもの: プラグインへの統合、スレッドの�
 - メモリの見積もりと計測のヒープの最大の差は、LF-Step 5 の 10.2 節の 12 条件で −0.4〜+4.1 % だった（許容差 10 %）。
 - 既定の予算で、石膏ボードの 5 つの部屋（3 節の 4 つと 10×8×4 m、IR 2 秒）は、Auto の推定が予算に収まった。大理石の 8×6×3.5 m、10×8×4 m、20×15×8 m は、更新の回数の上限で 8、13、26 段下がった（500.0 Hz から 396.9 Hz、500.0 Hz から 343.5 Hz、436.2 Hz から 205.9 Hz）。幾何音響だけになる場合はなかった。選ぶ時間は最大 7.8 ms。
 - 小さい部屋の短い IR では、候補を上げても更新の回数が減ることがあった（5×4×3 m、IR 0.5 秒）。
-- テストは、release と debug の ctest（525 件）ですべて合格した（Xvfb の上。10.7 秒、51.7 秒。performance.md 22 節）。キャッシュから低域 IR を作る時間は 0.012〜0.015 秒で、部屋の大きさによらなかった（計算する場合は 0.39〜5.9 秒。wave-acoustics-benchmark.md 11.4 節）。
+- テストは、release と debug の ctest（527 件。PR #24 のレビューで足した 2 件を含む）ですべて合格した（Xvfb の上。10.7 秒、51.4 秒。performance.md 22 節）。キャッシュから低域 IR を作る時間は 0.012〜0.015 秒で、部屋の大きさによらなかった（計算する場合は 0.39〜5.9 秒。wave-acoustics-benchmark.md 11.4 節）。
+
+PR #24 のレビュー（2026-12-07）で、キャッシュの使い方について 2 件を直した。
+
+- クロスオーバーを下げたときに選んだ保存済みの結果から IR を作れないと（`f_low` がその結果の上限周波数以上のとき）、次の結果も、要求の上限周波数での計算も試さずに失敗を返していた。キャッシュがなければ作れる IR が、キャッシュがあると作れなかった。IR を作れない結果は飛ばし、次の結果か、要求の上限周波数での計算に進むようにした。
+- `SimulationCache::find` が返すポインターは「次の `store` か `clear` まで使える」としていたが、別の `find` が使った順を記録するときに要素を動かし（`std::rotate`）、前に返したポインターが別の結果を指すことがあった。結果を動かさない形（`std::list` の `splice`）にし、契約は変えていない。
+- どちらにも、直す前のコードで失敗することを確かめたテストを足した（test-strategy.md 5.12 節）。
 
 所有者が決めること（LF-Step 6、7 で）:
 

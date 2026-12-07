@@ -340,7 +340,9 @@ struct CachedWaveImpulseResponse
 // (makeWaveFieldRequest) is taken from the cache when it is kept there.
 // Otherwise a kept result for the same scene and settings with another
 // maximum frequency, at least minimumMaximumFrequencyHz, is used: the lowest
-// such. Pass minimumWaveMaximumFrequency(f_c), so that lowering the
+// such whose IR can be made with these settings (one it cannot be made from,
+// as when f_low is at or above its band, is passed over). Pass
+// minimumWaveMaximumFrequency(f_c), so that lowering the
 // crossover computes nothing again (wave-acoustics-design.md 7); a value
 // that is not below settings.maximumFrequencyHz, or NaN, allows the request
 // itself only. Otherwise the request is simulated (within settings.budget;
