@@ -28,6 +28,7 @@ add_executable(spatial_core_tests
     core/ReflectionTests.cpp
     core/RoomModelTests.cpp
     core/SimulationSceneTests.cpp
+    core/SpinYieldBarrierTests.cpp
     core/VersionTests.cpp
     core/WaveBudgetTests.cpp
     core/WaveFieldTests.cpp

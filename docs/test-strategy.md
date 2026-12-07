@@ -408,6 +408,14 @@ Step 10 で足したテストは 7 件（PR #12 のレビューで足した 1 �
 | スレッド数の範囲 | 入口は 0 と上限を超える数を受け付けない |
 | 設定から要求へ | `WaveImpulseResponseSettings::threadCount` が要求に入る（既定は 1） |
 
+2026-12-07 に待ち合わせを `std::barrier` から `SpinYieldBarrier` に変えたとき（所有者の決定。wave-acoustics-benchmark.md 12 節）、待ち合わせそのもののテスト 3 件を足した（タグ `[fdtd][barrier]`。`tests/core/SpinYieldBarrierTests.cpp`。`spatial_core_tests` に入る）。値は atomic にしていないので、待ち合わせが順序を保てなければ、ThreadSanitizer の構成でデータ競合として報告される。上の 7 件は変えずに、新しい待ち合わせで通ることを確かめた。
+
+| 確かめること | 方法 |
+|---|---|
+| 書いた値が待ち合わせのあとに見える | スレッド数 1、2、3、4、8、16 で 1 万回、各スレッドが自分の値を書いてから待ち合わせ、全スレッドの値を読む。もう一度待ち合わせてから次の回の値を書く |
+| 抜けたあとも続く | 4 スレッドのうち 1 本が 100 回目に抜け（`arriveAndDrop`）、残りの 3 本で 1,000 回目まで待ち合わせる。抜けたスレッドの値は 100 のまま見える |
+| 始まらなかったスレッドの分を抜けさせる | 6 本の予定で 2 本だけ始め、呼び出したスレッドが残りの 3 本の分を抜けさせてから、3 本で 1,000 回待ち合わせる（`FdtdParallelSolver` がスレッドを作れなかったときと同じ順） |
+
 ### 5.12 LF-Step 5b で入れたテスト
 
 予算、縮退、キャッシュ（wave-acoustics-design.md 6、7 節）のテスト 14 件（タグ `[fdtd][budget]` と `[fdtd][cache]`。`tests/core/WaveBudgetTests.cpp`。`spatial_core_tests` に入る）と、CLI のテスト 1 件（`tests/cli/CliOptionsTests.cpp`）。許容差は所有者が決め（2026-12-07）、テストを書く前に決めた。許容差、方法、結果は wave-acoustics-validation.md 7.2 節にある。メモリの見積もりと計測のヒープの比較は、ctest では動かさない計測の報告で行う（wave-acoustics-benchmark.md 11.1 節）。既存のテストは変えていない。計測の報告（`spatial_core_bench`）は、予算をなくした要求で動かすようにした（予算の上限を超える条件を測るため。`WaveFieldBudget::unlimited()`）。

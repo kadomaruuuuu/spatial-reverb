@@ -5,9 +5,9 @@
 #include "spatial/FdtdBoundaryCondition.h"
 #include "spatial/FdtdGrid.h"
 #include "spatial/FdtdSolver.h"
+#include "spatial/SpinYieldBarrier.h"
 
 #include <array>
-#include <barrier>
 #include <cstddef>
 #include <functional>
 #include <span>
@@ -50,8 +50,10 @@ namespace spatial
 //   2. barrier; each thread corrects the wall cells of its range;
 //   3. barrier; advance returns on the calling thread.
 // The workers then wait at a third barrier for the next advance (or the
-// destructor). The barriers are std::barrier. With one thread there are no
-// workers and no barriers.
+// destructor). The barriers are SpinYieldBarrier: std::barrier until
+// 2026-12-07, whose waits were very slow on macOS with more threads than
+// processors (docs/wave-acoustics-benchmark.md 12). With one thread there
+// are no workers and no barriers.
 class FdtdParallelSolver
 {
 public:
@@ -153,7 +155,7 @@ private:
     std::span<const FdtdCellWeight> stepInjection;
     double stepAmount = 0.0;
     bool stopping = false;
-    std::barrier<> stepBarrier;
+    SpinYieldBarrier stepBarrier;
     std::vector<std::thread> workers;
 };
 

@@ -913,6 +913,17 @@ Pull Request #22 はマージされた（2026-12-07、`89284a9`）。
 
 macOS の計測の結果（Pull Request #25、run 47762367054、2026-12-07。wave-acoustics-benchmark.md 12.2 節）: ランナーの CPU は 3 つ（Apple M1、仮想）。`std::barrier` の待ち合わせ 1 回は、3 スレッドまでは 1 µs 以下で、CPU の数を超える 4〜8 スレッドで 17〜43 µs、16 スレッドで 42.6 ms だった。比べた 2 つの待ち方は、どのスレッドの数でも 37 µs 以下だった。時間切れになったテストのスレッドの数は半分以上が CPU の数を超えるので、`std::barrier` の待ち方が遅さの主な原因と考えられる（ソルバーの 1 ステップの中央値は 16 スレッドで 0.16〜1.1 ms で、待ち合わせだけのときほど遅くなかった。1 回しか測っていない）。
 
+macOS の計測の結果を見たうえでの所有者の決定（2026-12-07）:
+
+- ソルバーの待ち合わせを、`std::barrier` から回ってから yield する形に変える（案は 3 つ: 回ってから yield、mutex と condition_variable、テストの上限を延ばしてソルバーは変えない）。ソルバーの設計の変更なので、Pull Request #25 とは別の Pull Request で行う（ブランチ `fdtd-spin-yield-barrier`。#25 のブランチから分けた）。計算の順序は変えない。テストと ctest の上限 600 秒は変えずに、macOS の確認で通るかを確かめる。
+- 速さの許容差: 開発機の `"FDTD solver step speed report"` の 13 万セル以上の条件で、変える前より 10 % を超えて遅くならないこと（中央値）。
+
+実装（2026-12-07）: `SpinYieldBarrier`（`core/include/spatial/SpinYieldBarrier.h`）を足し、`FdtdParallelSolver` の `std::barrier` を置き換えた。待つあいだは段の番号を relaxed で 1,000 回読み、そのあとは `yield` する。最初は acquire で読む形にしたが、ThreadSanitizer の構成で 16〜26 スレッドの待ち合わせ 1 回が 1〜6 ms かかり、足したテストが終わらなかったので、relaxed で読み、番号が変わってから acquire で 1 回読む形にした（wave-acoustics-benchmark.md 12.3 節）。速さは許容差に収まった（13 万セル以上の 2〜8 スレッドで変える前の 0.976〜1.160 倍、16 スレッドで 1.066〜2.109 倍）。開発機で 3 つの論理 CPU に絞ると、小さい格子の 1 ステップが前より遅い条件がある（known-limitations.md 2.15 節）。
+
+変えたあとの macOS の結果（PR #26。wave-acoustics-benchmark.md 12.4 節）: Windows と macOS の確認（run 47777212533）で、時間切れになっていたビット単位の一致のテストは 6.88 秒、入口の結果がスレッドの数によらないテストは 3.00 秒で合格し、ctest の全体は 119.9 秒だった。失敗は SimulationManager の連続した要求のテストの 1 件だけで、PR #23 で直すテストである（このブランチには #23 が入っていない）。Windows は ctest と pluginval が合格した。macOS の計測（run 47782105253）では、4 スレッド以上の 1 ステップの中央値が、1 セル・7 スレッドを除いて変える前より小さくなり、`SpinYieldBarrier` の待ち合わせ 1 回はどのスレッドの数でも 47 µs 以下だった。
+
+最初の確認では、2 つのラベルを同時に付けたため、ジョブを飛ばした実行が、実行中の確認と計測を止めた（どちらのワークフローも `concurrency` の `cancel-in-progress` が真）。片方が終わってから付け直して動かした。CLAUDE.md に、2 つのラベルを同時に付けないことを書いた。
+
 所有者が決めること（LF-Step 5b、6 で）:
 
 - 予算の上限とキャッシュの上限（LF-Step 5b。10 節の値から案を示す）。LF-Step 5b で決まった（6.8 節）。

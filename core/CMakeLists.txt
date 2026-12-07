@@ -32,6 +32,7 @@ add_library(spatial_core STATIC
     src/RoomModel.cpp
     src/SimulationCache.cpp
     src/SimulationScene.cpp
+    src/SpinYieldBarrier.cpp
     src/Version.cpp
     src/WaveField.cpp
     src/WaveImpulseResponseGenerator.cpp
