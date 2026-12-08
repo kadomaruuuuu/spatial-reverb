@@ -420,4 +420,37 @@ HybridImpulseResponse combineHybridImpulseResponse (const ImpulseResponse& geome
     return combineHybridImpulseResponse (geometric, makeHybridLowInput (wave), crossoverHz, lateWeight);
 }
 
+ImpulseResponse makeWaveOnlyImpulseResponse (const ImpulseResponse& geometric, const WaveImpulseResponse& wave)
+{
+    if (! geometric.accepted || ! wave.accepted || geometric.sampleRateHz != wave.sampleRateHz
+        || irSampleCount (geometric.timeFrame, geometric.sampleRateHz) != irSampleCount (wave.timeFrame, wave.sampleRateHz)
+        || ! (std::abs (geometric.timeFrame.originSeconds - wave.timeFrame.originSeconds) <= 1e-9))
+        return {};
+
+    const auto rate = geometric.sampleRateHz;
+    const auto samples = irSampleCount (geometric.timeFrame, rate);
+    const auto low = makeHybridLowInput (wave);
+    auto result = geometric;
+    for (const auto channel : allIrChannels)
+    {
+        const auto c = channelIndex (channel);
+        if (channel != IrChannel::mono && geometric.direct[c].empty() && geometric.early[c].empty() && geometric.late[c].empty())
+            continue; // a channel the geometric IR does not have (as the combination)
+        const auto& values = low.channels[c];
+        std::vector<double> early (samples);
+        std::vector<double> late (samples);
+        for (std::size_t n = 0; n < samples; ++n)
+        {
+            const auto i = low.leadSamples + n;
+            const auto x = i < values.size() ? values[i] : 0.0;
+            const auto weight = earlyWindowWeight (static_cast<double> (n) / rate);
+            early[n] = weight * x;
+            late[n] = (1.0 - weight) * x;
+        }
+        result.early[c] = toTrimmedFloat (early);
+        result.late[c] = toTrimmedFloat (late);
+    }
+    return result;
+}
+
 } // namespace spatial

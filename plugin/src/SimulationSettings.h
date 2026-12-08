@@ -11,6 +11,24 @@
 namespace spatial::plugin
 {
 
+// What the Wet IR is made of while the low band is in it: the audition of
+// LF-Step 7b (owner's decision 2026-12-08; docs/hybrid-ir-design.md 9,
+// docs/gui-design.md 13). Only for listening and comparing: not a parameter,
+// not saved in the state or the presets (a plug-in opened, or a state
+// loaded, plays hybrid). It changes neither the ray tracing nor the low band,
+// only which of the IRs made from them is offered, and only when the low
+// band is in the IR (with the low band off, or the geometric IR for a
+// reason, it makes no difference).
+enum class WaveAudition : int
+{
+    // The hybrid IR (the default).
+    hybrid,
+    // The geometric IR alone, as with the low band off.
+    geometricOnly,
+    // The low-frequency IR alone (makeWaveOnlyImpulseResponse).
+    waveOnly
+};
+
 // Everything that decides the IR, apart from the audio settings: the space
 // and the simulation settings (docs/architecture.md 5.1, "空間の状態"), and the
 // playback mode (Step 5b). Not automatable (docs/requirements.md 6.3).
@@ -38,6 +56,8 @@ struct SimulationSettings
     // decision 2026-12-07). Saved with the space, not in the presets. It
     // changes neither the ray tracing nor the IR's geometric part.
     WaveAcousticsSettings waveAcoustics {};
+    // The audition (LF-Step 7b). Never saved: see WaveAudition.
+    WaveAudition audition = WaveAudition::hybrid;
 };
 
 // Limits of the detail panel that the core does not set
@@ -96,7 +116,8 @@ struct AudioSpec
 [[nodiscard]] bool sameWaveInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept;
 
 // True when the two settings give the same IR at the same audio settings:
-// the same ray tracing inputs, playback mode and low-frequency band.
+// the same ray tracing inputs, playback mode and low-frequency band, and,
+// with the low band on, the same audition.
 [[nodiscard]] bool sameImpulseResponseInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept;
 
 // The space the plug-in plays until it has a space editor and presets

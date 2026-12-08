@@ -242,4 +242,17 @@ struct HybridCutMark
                                                                   double crossoverHz,
                                                                   HybridLateWeight lateWeight = defaultHybridLateWeight);
 
+// The low-frequency IR alone, for the audition Wave Only (LF-Step 7b, owner's
+// decision 2026-12-08; docs/hybrid-ir-design.md 9): the geometric IR with
+// its early and late parts replaced by w_e(t) x(t) and (1 - w_e(t)) x(t),
+// where x is the low-frequency input from t_wet = 0 (makeHybridLowInput:
+// the low-frequency IR before its conversion to float, faded at its end).
+// What lies before t_wet = 0 is cut, as in the combination; no crossover
+// weight is applied, and nothing is normalised. The direct sound and the
+// rest are the geometric IR's (the direct sound is the Dry signal). A channel
+// the geometric IR does not have stays empty. Not accepted unless both IRs
+// are accepted and have the same sample rate and time frame (as
+// combineHybridImpulseResponse).
+[[nodiscard]] ImpulseResponse makeWaveOnlyImpulseResponse (const ImpulseResponse& geometric, const WaveImpulseResponse& wave);
+
 } // namespace spatial

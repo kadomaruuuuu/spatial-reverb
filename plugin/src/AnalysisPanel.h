@@ -33,6 +33,13 @@ public:
     void showAnalysis (std::shared_ptr<const DisplayAnalysis> analysis, bool forOlderSettings = false);
     [[nodiscard]] const DisplayAnalysis* shownAnalysis() const noexcept { return shown.get(); }
     [[nodiscard]] bool showsOlderAnalysis() const noexcept { return shownForOlderSettings; }
+    // True while the analysis shown is that of the IR offered last and the
+    // audio thread has not taken that IR yet (the IR before sounds).
+    [[nodiscard]] bool showsAnalysisBeforeItSounds() const noexcept { return shownBeforeItSounds; }
+    // The note beside the tabs (the audition of the IR that sounds, the
+    // older analysis, the analysis of an IR that waits, the waveform's time
+    // origin), as painted.
+    [[nodiscard]] juce::String captionText() const;
 
     enum class View
     {
@@ -90,6 +97,9 @@ private:
     Tab currentTab = Tab::analysis;
     WaveformScale scale = WaveformScale::linear;
     std::optional<std::size_t> edcBand;
+    bool shownBeforeItSounds = false;
+    // SimulationManager::soundingAudition, read by update.
+    std::optional<WaveAudition> soundingAudition;
 
     juce::TextButton analysisTab;
     juce::TextButton waveTab;

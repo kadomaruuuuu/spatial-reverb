@@ -115,7 +115,8 @@ bool sameWaveInputs (const SimulationSettings& a, const SimulationSettings& b) n
 
 bool sameImpulseResponseInputs (const SimulationSettings& a, const SimulationSettings& b) noexcept
 {
-    return sameRayTracingInputs (a, b) && a.playback == b.playback && sameWaveInputs (a, b);
+    return sameRayTracingInputs (a, b) && a.playback == b.playback && sameWaveInputs (a, b)
+        && (! a.waveAcoustics.enabled || a.audition == b.audition);
 }
 
 SimulationSettings defaultSimulationSettings()

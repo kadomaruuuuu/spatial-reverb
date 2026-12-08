@@ -317,3 +317,174 @@ TEST_CASE ("The analysis stops part way when asked to, and gives the same values
         CHECK (asked == stopAt);
     }
 }
+
+// ---------------------------------------------------------------------------
+// The low-frequency decay (LF-Step 7b, owner's decision 2026-12-08;
+// docs/acoustic-model.md 8.14).
+
+TEST_CASE ("The low decay band filters are power complementary and share their upper bands with the analysis bands", "[core][analysis]")
+{
+    using spatial::lowDecayBandCount;
+    const auto power = [] (double weight) { return weight * weight; };
+    for (auto frequencyHz = 1.0; frequencyHz < 48000.0; frequencyHz *= 1.01)
+    {
+        CAPTURE (frequencyHz);
+        const auto low = spatial::lowDecayBandWeights (frequencyHz);
+        const auto analysis = spatial::analysisBandWeights (frequencyHz);
+        auto sum = 0.0;
+        for (std::size_t band = 0; band < simulationBandCount; ++band)
+        {
+            CHECK (low[band] >= 0.0);
+            sum += power (low[band]);
+            // Nothing beyond the band above 500 Hz.
+            if (band > lowDecayBandCount)
+                CHECK (low[band] == 0.0);
+        }
+        CHECK_THAT (sum, WithinAbs (1.0, 1e-12));
+        // 250 and 500 Hz are the analysis bands 250 and 500 Hz, to the bit;
+        // the band above them holds the analysis bands from 1 kHz up.
+        CHECK (low[3] == analysis[1]);
+        CHECK (low[4] == analysis[2]);
+        auto above = 0.0;
+        for (std::size_t band = 3; band < simulationBandCount; ++band)
+            above += power (analysis[band]);
+        CHECK_THAT (power (low[lowDecayBandCount]), WithinAbs (above, 1e-12));
+        // 125 Hz is the analysis band 125 Hz above its own lower crossover
+        // (89 Hz plus 1/6 octave), and starts there instead of at 0 Hz.
+        if (frequencyHz >= spatial::lowDecayBandLowerEdgeHz (2) * std::pow (2.0, 1.0 / 6.0))
+            CHECK (low[2] == analysis[0]);
+        if (frequencyHz <= spatial::lowDecayBandLowerEdgeHz (2) * std::pow (2.0, -1.0 / 6.0))
+            CHECK (low[2] == 0.0);
+    }
+    for (std::size_t band = 0; band < lowDecayBandCount; ++band)
+        CHECK (spatial::lowDecayBandWeights (spatial::lowDecayExactFrequenciesHz[band])[band] == 1.0);
+    // The 31.5 Hz band reaches down to 0 Hz.
+    CHECK (spatial::lowDecayBandWeights (0.5)[0] == 1.0);
+}
+
+TEST_CASE ("The low decay bands shown are those whose lower edge is below the crossover", "[core][analysis]")
+{
+    CHECK (spatial::lowDecayBandLowerEdgeHz (0) == 0.0);
+    CHECK_THAT (spatial::lowDecayBandLowerEdgeHz (1), WithinRel (44.668359215096, 1e-12));
+    CHECK_THAT (spatial::lowDecayBandLowerEdgeHz (2), WithinRel (89.125093813375, 1e-12));
+    CHECK_THAT (spatial::lowDecayBandLowerEdgeHz (3), WithinRel (177.82794100389, 1e-12));
+    CHECK_THAT (spatial::lowDecayBandLowerEdgeHz (4), WithinRel (354.81338923358, 1e-12));
+    // f_c from 80 to 500 Hz (CrossoverSettings).
+    CHECK (spatial::lowDecayBandCountBelow (80.0) == 2);
+    CHECK (spatial::lowDecayBandCountBelow (89.0) == 2);
+    CHECK (spatial::lowDecayBandCountBelow (90.0) == 3);
+    CHECK (spatial::lowDecayBandCountBelow (100.0) == 3);
+    CHECK (spatial::lowDecayBandCountBelow (177.0) == 3);
+    CHECK (spatial::lowDecayBandCountBelow (178.0) == 4);
+    CHECK (spatial::lowDecayBandCountBelow (200.0) == 4);
+    CHECK (spatial::lowDecayBandCountBelow (355.0) == 5);
+    CHECK (spatial::lowDecayBandCountBelow (500.0) == 5);
+    // At least the lowest band.
+    CHECK (spatial::lowDecayBandCountBelow (0.0) == 1);
+}
+
+TEST_CASE ("T30, T20 and EDT of an exponential decay in the low decay bands are its RT60", "[core][analysis]")
+{
+    // As "T30, T20 and EDT of an exponential decay are its RT60": the mean
+    // over 16 seeds within 4 standard errors of RT60, or within 1 %.
+    using spatial::lowDecayBandCount;
+    constexpr int seeds = 16;
+    for (const auto reverberationSeconds : { 0.4, 1.0, 2.5 })
+    {
+        CAPTURE (reverberationSeconds);
+        const auto lengthSeconds = std::min (10.0, 1.1 * reverberationSeconds + 0.3);
+        std::array<std::array<std::vector<double>, lowDecayBandCount>, 3> ratios;
+        for (std::uint64_t seed = 1; seed <= seeds; ++seed)
+        {
+            const auto decay = spatial::analyzeLowDecay (decayingNoise (reverberationSeconds, lengthSeconds, -400.0, seed), sampleRate, lengthSeconds,
+                                                         lowDecayBandCount);
+            REQUIRE (decay.has_value());
+            for (std::size_t band = 0; band < lowDecayBandCount; ++band)
+            {
+                CAPTURE (seed, band);
+                const auto& result = decay->bands[band];
+                REQUIRE (result.t30Seconds.has_value());
+                REQUIRE (result.t20Seconds.has_value());
+                REQUIRE (result.edtSeconds.has_value());
+                ratios[0][band].push_back (*result.t30Seconds / reverberationSeconds);
+                ratios[1][band].push_back (*result.t20Seconds / reverberationSeconds);
+                ratios[2][band].push_back (*result.edtSeconds / reverberationSeconds);
+                const auto& edc = decay->edcDb[band];
+                REQUIRE (! edc.empty());
+                CHECK (edc.front() <= 0.0f);
+                for (std::size_t i = 1; i < edc.size(); ++i)
+                    CHECK (edc[i] <= edc[i - 1]);
+            }
+            // The band above 500 Hz and the rest are not analysed.
+            for (std::size_t band = lowDecayBandCount; band < simulationBandCount; ++band)
+            {
+                CHECK (decay->edcDb[band].empty());
+                CHECK_FALSE (decay->bands[band].t30Seconds.has_value());
+            }
+        }
+        for (std::size_t measure = 0; measure < ratios.size(); ++measure)
+        {
+            for (std::size_t band = 0; band < lowDecayBandCount; ++band)
+            {
+                const auto& values = ratios[measure][band];
+                auto mean = 0.0;
+                for (const auto value : values)
+                    mean += value / seeds;
+                auto variance = 0.0;
+                for (const auto value : values)
+                    variance += (value - mean) * (value - mean) / (seeds - 1);
+                const auto standardError = std::sqrt (variance / seeds);
+                CAPTURE (measure, band, mean, standardError);
+                CHECK (std::abs (mean - 1.0) <= std::max (4.0 * standardError, 0.01));
+            }
+        }
+    }
+}
+
+TEST_CASE ("The low decay analyses only the bands asked for, the same as with all of them, and stops when asked to", "[core][analysis]")
+{
+    const auto lengthSeconds = 1.2;
+    const auto waveform = decayingNoise (0.8, lengthSeconds);
+    const auto all = spatial::analyzeLowDecay (waveform, sampleRate, lengthSeconds, spatial::lowDecayBandCount);
+    REQUIRE (all.has_value());
+    // More than there are: all of them.
+    const auto more = spatial::analyzeLowDecay (waveform, sampleRate, lengthSeconds, simulationBandCount);
+    REQUIRE (more.has_value());
+    for (const std::size_t count : { std::size_t { 1 }, std::size_t { 2 }, std::size_t { 3 } })
+    {
+        CAPTURE (count);
+        const auto some = spatial::analyzeLowDecay (waveform, sampleRate, lengthSeconds, count);
+        REQUIRE (some.has_value());
+        for (std::size_t band = 0; band < simulationBandCount; ++band)
+        {
+            CAPTURE (band);
+            if (band < count)
+            {
+                CHECK (some->edcDb[band] == all->edcDb[band]);
+                CHECK (some->bands[band].t30Seconds == all->bands[band].t30Seconds);
+                CHECK (some->bands[band].edtSeconds == all->bands[band].edtSeconds);
+            }
+            else
+            {
+                CHECK (some->edcDb[band].empty());
+                CHECK_FALSE (some->bands[band].t30Seconds.has_value());
+            }
+        }
+    }
+    for (std::size_t band = 0; band < simulationBandCount; ++band)
+        CHECK (more->edcDb[band] == all->edcDb[band]);
+
+    // Stopped at each point it asks: nothing.
+    auto points = 0;
+    REQUIRE (spatial::analyzeLowDecay (waveform, sampleRate, lengthSeconds, 3, [&points] {
+                 ++points;
+                 return false;
+             }).has_value());
+    CHECK (points > 0);
+    for (auto stopAt = 1; stopAt <= points; ++stopAt)
+    {
+        auto asked = 0;
+        CAPTURE (stopAt);
+        CHECK_FALSE (spatial::analyzeLowDecay (waveform, sampleRate, lengthSeconds, 3, [&] { return ++asked == stopAt; }).has_value());
+    }
+}

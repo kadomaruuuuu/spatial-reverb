@@ -92,19 +92,41 @@ std::optional<WaveDisplay> makeWaveDisplay (const SimulationSettings& settings, 
     display.numChannels = numChannels == 1 ? 1 : 2;
     display.waitingSeconds = inputs.waitingSeconds;
     display.simulationSeconds = inputs.simulationSeconds;
+    display.audition = inputs.audition;
 
     const auto& report = inputs.report;
     const auto crossoverHz = report.crossoverHz > 0.0 ? report.crossoverHz : clampCrossoverFrequency (settings.waveAcoustics.crossoverHz);
     display.highHz = report.maximumFrequencyHz > 0.0 ? report.maximumFrequencyHz : defaultWaveMaximumFrequency (crossoverHz);
     display.frequenciesHz = logFrequencies (waveDisplayLowHz, display.highHz, waveSpectrumPointCount);
 
-    // The spectra of the mono Wet IRs (docs/dsp-design.md 2: no direct sound).
+    // The spectra and the decays of the mono Wet IRs (docs/dsp-design.md 2:
+    // no direct sound).
+    const auto rate = offered.sampleRateHz;
+    const auto lengthSeconds = offered.timeFrame.lengthSeconds;
+    display.decayBandCount = lowDecayBandCountBelow (crossoverHz);
     if (inputs.geometric != nullptr)
-        display.geometricDb = displayLevels (combineParts (*inputs.geometric, IrChannel::mono, false), offered.sampleRateHz, display.frequenciesHz);
+    {
+        const auto mono = combineParts (*inputs.geometric, IrChannel::mono, false);
+        display.geometricDb = displayLevels (mono, rate, display.frequenciesHz);
+        if (stopped())
+            return std::nullopt;
+        auto decay = analyzeLowDecay (mono, rate, lengthSeconds, display.decayBandCount, shouldStop);
+        if (! decay)
+            return std::nullopt;
+        display.geometricDecay = std::move (*decay);
+    }
     if (stopped())
         return std::nullopt;
-    if (report.outcome == WaveAcousticsOutcome::combined)
-        display.hybridDb = displayLevels (combineParts (offered, IrChannel::mono, false), offered.sampleRateHz, display.frequenciesHz);
+    if (report.outcome == WaveAcousticsOutcome::combined && inputs.hybrid != nullptr)
+    {
+        const auto mono = combineParts (*inputs.hybrid, IrChannel::mono, false);
+        display.hybridDb = displayLevels (mono, rate, display.frequenciesHz);
+        if (stopped())
+            return std::nullopt;
+        display.hybridDecay = analyzeLowDecay (mono, rate, lengthSeconds, display.decayBandCount, shouldStop);
+        if (! display.hybridDecay)
+            return std::nullopt;
+    }
     if (stopped())
         return std::nullopt;
 
@@ -120,6 +142,9 @@ std::optional<WaveDisplay> makeWaveDisplay (const SimulationSettings& settings, 
         const auto& mono = wave->channels[channelIndex (IrChannel::mono)];
         display.waveDb = displayLevels (mono, wave->sampleRateHz, display.frequenciesHz);
         if (stopped())
+            return std::nullopt;
+        display.waveDecay = analyzeLowDecay (mono, wave->sampleRateHz, lengthSeconds, display.decayBandCount, shouldStop);
+        if (! display.waveDecay)
             return std::nullopt;
 
         auto peaks = findProminentPeaks (levelSpectrum (mono, wave->sampleRateHz, crossoverHz * 1.1), waveDisplayLowHz, crossoverHz);

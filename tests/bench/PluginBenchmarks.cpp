@@ -44,6 +44,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -1333,10 +1334,30 @@ TEST_CASE ("Low band display per factory preset", "[report][wave-display]")
         bytes += static_cast<double> (display.peaks.capacity() * sizeof (spatial::SpectralPeak));
         for (const auto& channel : display.waveChannels)
             bytes += static_cast<double> (channel.capacity() * sizeof (float));
+        // The decays of the low bands (LF-Step 7b).
+        for (const auto* decay : { &display.geometricDecay, display.waveDecay ? &*display.waveDecay : nullptr,
+                                   display.hybridDecay ? &*display.hybridDecay : nullptr })
+            if (decay != nullptr)
+                for (const auto& edc : decay->edcDb)
+                    bytes += static_cast<double> (edc.capacity() * sizeof (float));
         return bytes;
     };
 
-    std::cout << "preset mode outcome crossover_hz display_ms theory_rows theory_total peak_rows display_kib\n";
+    // The audition switches (LF-Step 7b) of the Auto IRs, printed after the
+    // displays: from the request to the offer, with the ray tracing and the
+    // low band kept.
+    struct Switch
+    {
+        std::string label;
+        const char* audition = "";
+        double totalMs = 0.0;
+        double irMs = 0.0;
+        double convolverMs = 0.0;
+        bool kept = false;
+    };
+    std::vector<Switch> switches;
+
+    std::cout << "preset mode outcome crossover_hz display_ms theory_rows theory_total peak_rows decay_bands display_kib\n";
     using Mode = spatial::CrossoverMode;
     std::shared_ptr<const spatial::plugin::WaveDisplay> largest;
     std::unique_ptr<SpatialReverbProcessor> largestProcessor;
@@ -1360,7 +1381,37 @@ TEST_CASE ("Low band display per factory preset", "[report][wave-display]")
             REQUIRE (display != nullptr);
             std::cout << std::fixed << std::setprecision (1) << '"' << preset.name << "\" " << name << ' ' << outcomeName (display->report.outcome) << ' '
                       << display->report.crossoverHz << ' ' << display->analysisSeconds * 1000.0 << ' ' << display->theory.modes.size() << ' ' << display->theory.totalCount << ' '
-                      << display->peaks.size() << ' ' << displayBytes (*display) / 1024.0 << std::endl;
+                      << display->peaks.size() << ' ' << display->decayBandCount << ' ' << displayBytes (*display) / 1024.0 << std::endl;
+            if (std::string_view (name) == "auto" && display->report.outcome == spatial::WaveAcousticsOutcome::combined)
+            {
+                using spatial::plugin::WaveAudition;
+                const auto traced = simulation.rayTracingCount();
+                const auto simulated = simulation.waveSimulationCount();
+                for (const auto& [auditionName, audition] : { std::pair { "geometric_only", WaveAudition::geometricOnly },
+                                                              std::pair { "wave_only", WaveAudition::waveOnly }, std::pair { "hybrid", WaveAudition::hybrid } })
+                {
+                    auto chosen = settings;
+                    chosen.audition = audition;
+                    simulation.setSettings (chosen);
+                    while (simulation.completedGeneration() != simulation.latestRequestedGeneration())
+                    {
+                        REQUIRE (Clock::now() < end);
+                        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+                    }
+                    const auto timings = simulation.lastTimings();
+                    switches.push_back ({ '"' + preset.name.toStdString() + '"', auditionName, timings.totalSeconds * 1000.0,
+                                          timings.impulseResponseSeconds * 1000.0, timings.convolverPreparationSeconds * 1000.0,
+                                          simulation.offeredAudition() == audition && simulation.rayTracingCount() == traced
+                                              && simulation.waveSimulationCount() == simulated });
+                }
+                // Back to the hybrid display before the largest is chosen.
+                while (simulation.latestWaveDisplay() == nullptr || simulation.latestWaveDisplay()->generation != simulation.offeredGeneration()
+                       || simulation.stage() != SimulationManager::Stage::idle)
+                {
+                    REQUIRE (Clock::now() < end);
+                    std::this_thread::sleep_for (std::chrono::milliseconds (1));
+                }
+            }
             if (largest == nullptr || displayBytes (*display) > displayBytes (*largest))
             {
                 largest = display;
@@ -1369,6 +1420,11 @@ TEST_CASE ("Low band display per factory preset", "[report][wave-display]")
             }
         }
     }
+
+    std::cout << "audition preset to total_ms ir_ms convolver_ms kept\n";
+    for (const auto& entry : switches)
+        std::cout << std::fixed << std::setprecision (1) << "switch " << entry.label << ' ' << entry.audition << ' ' << entry.totalMs << ' ' << entry.irMs
+                  << ' ' << entry.convolverMs << ' ' << (entry.kept ? "yes" : "no") << std::endl;
 
     REQUIRE (largest != nullptr);
     // The panel shows the results while the space it edits has the low band

@@ -157,6 +157,41 @@ juce::String missingWaveText (const WaveAcousticsReport& report)
     return waveLeftOut (report) ? ui ("低域を入れられませんでした") : ui ("低域を計算していません");
 }
 
+juce::String auditionName (WaveAudition audition)
+{
+    switch (audition)
+    {
+        case WaveAudition::hybrid:
+            return ui ("合成");
+        case WaveAudition::geometricOnly:
+            return ui ("幾何音響だけ");
+        case WaveAudition::waveOnly:
+            return ui ("低域だけ");
+    }
+    return {};
+}
+
+juce::String auditionNote (std::optional<WaveAudition> sounding)
+{
+    if (! sounding || *sounding == WaveAudition::hybrid)
+        return {};
+    return ui ("聴き比べ: ") + auditionName (*sounding);
+}
+
+juce::String analysedAuditionNote (std::optional<WaveAudition> analysed)
+{
+    if (! analysed || *analysed == WaveAudition::hybrid)
+        return {};
+    return ui ("聴き比べ: ") + auditionName (*analysed) + ui ("の IR の分析");
+}
+
+juce::String decaySecondsText (std::optional<double> seconds)
+{
+    if (! seconds || ! std::isfinite (*seconds))
+        return ui ("—");
+    return juce::String (*seconds, 2) + ui (" 秒");
+}
+
 juce::String waveOutcomeText (WaveAcousticsOutcome outcome)
 {
     switch (outcome)
@@ -252,17 +287,34 @@ WaveStatusView describeWaveStatus (const WaveStatusInputs& inputs)
         return view;
     }
 
+    // Made, but not taken by the audio thread yet: nothing below may say
+    // that it sounds (a review of LF-Step 7b).
+    if (! inputs.offeredSounds)
+    {
+        view.tone = WaveStatusTone::computing;
+        view.title = ui ("IR を切り替え中");
+        view.detail = ui ("オーディオの処理が新しい IR を受け取るのを待っています。それまでは前の IR が鳴っています");
+        return view;
+    }
+
     const auto& report = *inputs.offered;
     if (report.outcome == WaveAcousticsOutcome::combined)
     {
         view.tone = WaveStatusTone::combined;
-        view.title = ui ("低域を含む IR が鳴っています");
+        // The audition (LF-Step 7b): the IR offered may be one of the two the
+        // hybrid IR is made from.
+        const auto audition = inputs.offeredAudition.value_or (WaveAudition::hybrid);
+        view.title = audition == WaveAudition::geometricOnly ? ui ("聴き比べ: 幾何音響だけの IR が鳴っています")
+                   : audition == WaveAudition::waveOnly      ? ui ("聴き比べ: 低域だけの IR が鳴っています")
+                                                             : ui ("低域を含む IR が鳴っています");
         view.detail = ui ("クロスオーバー ") + hertzText (report.crossoverHz)
                     + (report.crossoverMode == CrossoverMode::automatic ? ui ("（Auto）") : ui ("（Manual）"));
         if (const auto lowered = loweringText (report); lowered.isNotEmpty())
             view.detail << ui ("。予算に収めるため下げました: ") << lowered;
         if (report.fromCache)
             view.detail << ui ("。キャッシュの結果から作りました");
+        if (audition != WaveAudition::hybrid)
+            view.detail << ui ("。「合成」に戻すと、低域を含む IR が鳴ります");
         return view;
     }
 
@@ -311,10 +363,15 @@ WaveStatusInputs readWaveStatus (SpatialReverbProcessor& processor)
     inputs.progress = simulation.waveSimulationProgress();
     inputs.stageElapsedSeconds = std::max (0.0, std::chrono::duration<double> (Clock::now() - simulation.waveStageStart()).count());
     inputs.editPending = processor.hasPendingSpaceRequest();
+    // The generation offered before the one adopted: a slot adopted after
+    // the first read is at least as new.
+    const auto offeredGeneration = simulation.offeredGeneration();
+    inputs.offeredSounds = simulation.soundingGeneration() >= offeredGeneration;
     inputs.offered = simulation.offeredWaveReport();
     const auto offered = simulation.offeredSettings();
     inputs.offeredIsCurrent = offered && sameImpulseResponseInputs (*offered, processor.spaceSettings());
     inputs.lastSpeed = simulation.lastWaveSpeed();
+    inputs.offeredAudition = simulation.offeredAudition();
     return inputs;
 }
 
