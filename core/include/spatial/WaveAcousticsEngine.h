@@ -25,11 +25,11 @@ namespace spatial
 // thread calls it (one engine, and so one cache, per instance); it is not
 // thread-safe.
 //
-// What is fixed (LF-Step 6; the quality levels and the length come with the
-// screen in LF-Step 7): f_max = 2 f_c (defaultWaveMaximumFrequency), 8 points
-// per wavelength, the IR's length, f_low = 20 Hz, the ear distance of the
-// late reverberation and the late part's energy weights
-// (defaultHybridLateWeight).
+// What is fixed (LF-Step 6; kept in LF-Step 7, owner's decision 2026-12-07:
+// the screen shows them as values only): f_max = 2 f_c
+// (defaultWaveMaximumFrequency), 8 points per wavelength, the IR's length,
+// f_low = 20 Hz, the ear distance of the late reverberation and the late
+// part's energy weights (defaultHybridLateWeight).
 
 enum class CrossoverMode
 {
@@ -38,7 +38,8 @@ enum class CrossoverMode
 };
 
 // The settings saved with the space (docs/wave-acoustics-design.md 5.1;
-// owner's decision 2026-12-07): off by default, Manual at 200 Hz.
+// owner's decisions 2026-12-07): off by default, Manual at 200 Hz, within
+// the budget.
 struct WaveAcousticsSettings
 {
     static constexpr double defaultCrossoverHz = 200.0;
@@ -48,10 +49,16 @@ struct WaveAcousticsSettings
     // Manual's f_c; clamped into [80, 500] Hz when used
     // (clampCrossoverFrequency). Auto does not use it.
     double crossoverHz = defaultCrossoverHz;
+    // The user lifted the limit of the cell updates (LF-Step 7: the screen's
+    // "更新の回数の上限を外す"; the CLI's --wave-over-budget). The memory
+    // limit stays: Manual is then refused only over the memory, and Auto
+    // lowers f_c for the memory only.
+    bool allowOverBudget = false;
 };
 
 // True when the two settings make the same IR: both off, or both on with
-// the same mode and, for Manual, the same clamped f_c. Exact comparison.
+// the same mode, the same allowOverBudget and, for Manual, the same clamped
+// f_c. Exact comparison.
 [[nodiscard]] bool sameWaveAcousticsEffect (const WaveAcousticsSettings& a, const WaveAcousticsSettings& b) noexcept;
 
 // What became of the low band.
@@ -71,6 +78,9 @@ enum class WaveAcousticsOutcome
     notComputable,
     // keepGoing (or beforeSimulation) stopped it: no IR for this request.
     stopped,
+    // The caller gave the low band up on the user's request (the plug-in's
+    // Cancel, LF-Step 7); the geometric IR. The engine never sets it.
+    cancelled,
     // A worker thread of the simulation could not be started
     // (std::system_error); the geometric IR.
     threadsUnavailable,
@@ -97,8 +107,10 @@ struct WaveAcousticsReport
     std::optional<CrossoverEstimate> automatic;
     std::size_t loweredSteps = 0;
     // The estimate of the request at crossoverHz (empty when none could be
-    // made).
+    // made), and the budget it was checked against (allowOverBudget lifts
+    // its cell updates).
     std::optional<WaveFieldEstimate> estimate;
+    WaveFieldBudget budget;
     // f_max of the simulation used (that of a kept result when the crossover
     // was lowered), whether it came from the cache, the threads it was asked
     // to run on and its grid.
@@ -147,7 +159,9 @@ public:
 
     // The crossover and the budget: Manual clamps f_c and refuses a request
     // over the budget; Auto estimates f_c (estimateCrossoverFrequency) and
-    // lowers it within the budget (fitCrossoverToBudget). sampleRateHz is the
+    // lowers it within the budget (fitCrossoverToBudget). The budget is the
+    // engine's, without the limit of the cell updates when
+    // settings.allowOverBudget. sampleRateHz is the
     // host's rate (the low-frequency IR is made at it; the simulation does not
     // depend on it).
     [[nodiscard]] WaveAcousticsPlan plan (const SimulationScene& scene, double irLengthSeconds, const WaveAcousticsSettings& settings,

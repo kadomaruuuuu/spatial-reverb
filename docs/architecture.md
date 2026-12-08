@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。LF-Step 1 で、低域の波動音響シミュレーションの剛壁の FDTD（3.1 節の表の下の 6 つ）と、4 つ目の拡張の口（6 節）を足した。LF-Step 6 で、低域をプラグインに入れる部品（3.1 節の `WaveAcousticsEngine`、3.3 節の `WaveSimulationGate`）を足した。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。LF-Step 1 で、低域の波動音響シミュレーションの剛壁の FDTD（3.1 節の表の下の 6 つ）と、4 つ目の拡張の口（6 節）を足した。LF-Step 6 で、低域をプラグインに入れる部品（3.1 節の `WaveAcousticsEngine`、3.3 節の `WaveSimulationGate`）を足した。LF-Step 7 で、音響分析パネルの低域のタブ（`WavePanel`、`WaveDisplay`、`WaveDescription`。3.3 節）を足した。
 
 ## 1. リポジトリ構成
 
@@ -86,7 +86,7 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `AcousticImpedanceModel` | 拡散入射の吸音率、その逆算、材質の吸音率への回路の当てはめと、前提と誤差の記録（LF-Step 2。acoustic-model.md 8.10 節） | 材質の吸音率、上限周波数、時間刻み → アドミタンスと当てはめの記録（作れなければ空） |
 | `AcousticExcitation` | 点音源の係数 `4πc²Δt²/V`、8 セルへの配分、励振（直流に零点を 2 つ持つ帯域制限パルス。LF-Step 3 で正式な形にした） | 格子、位置、`s^n` の列 |
 | `AcousticReceiver` | 受音点の線形補間の重みと読み出し | 格子、位置、音圧の場 → 音圧 |
-| `ModalAnalyzer` | 剛壁の直方体の連続系と離散系のモードの周波数、モードの一覧、スペクトルのピークの検出 | 格子（部屋）、モードの番号 → 周波数。時系列 → ピークの周波数 |
+| `ModalAnalyzer` | 剛壁の直方体の連続系と離散系のモードの周波数、モードの一覧、スペクトルのピークの検出。LF-Step 7 で、格子なしの連続のモードの一覧（種類つき）、レベルのスペクトル、山の高さで選ぶピークを足した（画面の低域のタブ用。acoustic-model.md 8.13 節） | 格子（部屋）、モードの番号 → 周波数。時系列 → ピークの周波数 |
 | `WaveField` | 低域の波動音響の入口（6 節の 4。LF-Step 1。LF-Step 2 で 6 面の材質と壁の作り方の記録を、LF-Step 3 で自由音場の参照解を足した）。LF-Step 5b で予算（`WaveFieldBudget`）と見積もり（`estimateWaveField`）を足した（wave-acoustics-design.md 6 節） | `WaveFieldRequest` → `WaveFieldResult`（作れない要求と予算を超える要求では空）。`WaveFieldRequest` → 見積もり（格子、ステップ数、更新の回数、メモリ、予算の判定） |
 | `WaveImpulseResponseGenerator` | 低域 IR の生成（LF-Step 3。acoustic-model.md 8.11 節）: 受音点（中央と左右）、参照解の引き算、励振の除去と帯域の重み、時刻合わせとサンプルレートの変換、末尾の処理、結果の記録。LF-Step 5b で、キャッシュを通す `generateCachedWaveImpulseResponse` を足した | シーン、低域の設定 → 3 チャンネルの低域 IR と記録（作れなければ受け付けない） |
 | `SimulationCache` | 低域の計算の結果のキャッシュ（LF-Step 5b。wave-acoustics-design.md 7 節）。要求をキーに結果を持ち、件数とバイト数の上限を超えたら、いちばん長く使っていない結果から捨てる。メモリの中だけで、ロックを持たない | 要求 → 保存済みの結果（なければ空） |
@@ -121,7 +121,8 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `PresetManager` | 空間プリセットとユーザープリセットの読み書き |
 | `PluginEditor` | GUI 全体 |
 | `RoomViewport` | 空間エディタ（疑似 3D、上面、正面、側面） |
-| `AnalysisPanel` | IR 波形、EDC、指標の表示 |
+| `AnalysisPanel` | IR 波形、EDC、指標の表示。LF-Step 7 から「音響分析 | 低域」のタブ |
+| `WavePanel` | 低域のタブ（LF-Step 7。gui-design.md 12 節） |
 
 GUI は `SimulationManager` が公開する結果（読み取り専用）と、`SimulationScene` の編集操作だけを使う。音響計算のコードを直接呼ばない。
 
@@ -203,6 +204,20 @@ Step 10 で変えたもの（品質改善。performance.md 15 節、threading-mo
 | `PluginProcessor.{h,cpp}`（変更） | ドラッグの要求の IR の上限をサンプル数で決める（`dragMaxIrLengthSecondsAt`。48 kHz 以下は 2 秒、96 kHz で 1 秒）。`dragRequestSettings` は標本化周波数も受け取る |
 | `scripts/install-local.sh` | リリースのビルドを `~/.vst3` と `~/.local/bin` に入れる（Linux だけ。開発中のシンボリックリンクを置き換える） |
 | `.github/workflows/cross-platform.yml` | Windows と macOS のビルド、テスト、pluginval（GitHub のランナー。手で始めるときだけ） |
+
+LF-Step 7 で作ったもの、変えたもの（`plugin/src/`。gui-design.md 12 節、threading-model.md 2、3 節）:
+
+| ファイル | 内容 |
+|---|---|
+| `WavePanel.{h,cpp}` | 低域のタブの中身（設定、状態、周波数特性、モードの一覧、計算の値、書き出し） |
+| `WaveDisplay.{h,cpp}` | 低域の表示のデータ（3 つの周波数特性、モードの理論値とピーク、書き出し用の低域 IR、計算の報告）を作る。管理スレッドで呼ぶ。JUCE の描画を使わない |
+| `WaveDescription.{h,cpp}` | 低域の状態の表示（題、詳しい文、色、出すボタン）と、数、メモリ、時間、計算の値の文を決める（部品に依存しない関数。テストで文を照合する） |
+| `AnalysisPanel.{h,cpp}`（変更） | 上端の見出しを「音響分析 | 低域」のタブに替え、低域のタブを縦にスクロールする枠に入れる |
+| `SimulationManager.{h,cpp}`（変更） | 低域の中止（`cancelWaveSimulation`）と再計算（`recalculateWave`）、分析の段階で表示のデータを作って公開（`latestWaveDisplay`）、段階の始まりの時刻、予算、最後の計算の速さ、テスト用の関数（合成の前の低域を変える `waveLowBandHook`） |
+| `WaveSimulationGate.{h,cpp}`（変更） | プロセスで最後に終わった低域の計算の速さ（`recordSpeed`、`lastSpeed`） |
+| `PluginProcessor.{h,cpp}`（変更） | 中止と再計算をメッセージスレッドから呼ぶ口 |
+| `SpaceState.cpp`（変更） | 状態の `waveAcoustics.allowOverBudget` |
+| core `WaveAcousticsEngine`、`WaveField`、`ModalAnalyzer`（変更） | 更新の回数の上限を外す設定、中止の理由、確かめた予算、見積もりの内部サンプルレート、モードの一覧とスペクトルとピーク |
 
 ## 4. 依存の向き
 

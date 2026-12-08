@@ -2,6 +2,7 @@
 
 #include "EditorTheme.h"
 #include "PluginProcessor.h"
+#include "WavePanel.h"
 
 #include <algorithm>
 #include <array>
@@ -14,6 +15,9 @@ namespace
 {
 constexpr int viewRadioGroup = 0x4156;
 constexpr int scaleRadioGroup = 0x4157;
+constexpr int tabRadioGroup = 0x4158;
+constexpr int analysisTabWidth = 76;
+constexpr int waveTabWidth = 52;
 constexpr int allBandsItemId = 100;
 constexpr double edcRangeDb = 80.0;
 constexpr double spectrumRangeDb = 60.0;
@@ -390,6 +394,7 @@ private:
 
 AnalysisPanel::AnalysisPanel (SpatialReverbProcessor& processorIn)
     : processor (processorIn),
+      wave (std::make_unique<WavePanel> (processorIn)),
       plot (std::make_unique<Plot> (*this)),
       rt60Chart (std::make_unique<Rt60Chart> (*this)),
       table (std::make_unique<BandTable> (*this))
@@ -401,6 +406,19 @@ AnalysisPanel::AnalysisPanel (SpatialReverbProcessor& processorIn)
         button.setRadioGroupId (group);
         addAndMakeVisible (button);
     };
+    setUpRadio (analysisTab, ui ("音響分析"), "tab_analysis", tabRadioGroup);
+    setUpRadio (waveTab, ui ("低域"), "tab_wave", tabRadioGroup);
+    analysisTab.setConnectedEdges (juce::Button::ConnectedOnRight);
+    waveTab.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    waveTab.setTooltip (ui ("低域の波動音響（FDTD）の設定、状態、周波数特性、モード、計算の値"));
+    analysisTab.onClick = [this] { if (analysisTab.getToggleState()) setTab (Tab::analysis); };
+    waveTab.onClick = [this] { if (waveTab.getToggleState()) setTab (Tab::wave); };
+    waveView.setViewedComponent (wave.get(), false);
+    waveView.setScrollBarsShown (true, false);
+    waveView.setScrollBarThickness (8);
+    wave->onHeightChanged = [this] { layoutWavePanel(); };
+    addChildComponent (waveView);
+
     setUpRadio (waveformButton, ui ("IR 波形"), "view_waveform", viewRadioGroup);
     setUpRadio (edcButton, "EDC", "view_edc", viewRadioGroup);
     setUpRadio (spectrumButton, ui ("周波数特性"), "view_spectrum", viewRadioGroup);
@@ -449,6 +467,8 @@ AnalysisPanel::~AnalysisPanel() = default;
 
 void AnalysisPanel::update()
 {
+    if (currentTab == Tab::wave)
+        wave->update();
     auto latest = processor.simulation().latestAnalysis();
     // By generation, not by the space settings: the same space makes another
     // IR at another sample rate or channel count.
@@ -470,6 +490,26 @@ void AnalysisPanel::setView (View newView)
     updateControls();
     resized();
     repaint();
+}
+
+void AnalysisPanel::setTab (Tab newTab)
+{
+    currentTab = newTab;
+    if (currentTab == Tab::wave)
+        wave->update();
+    updateControls();
+    resized();
+    repaint();
+}
+
+void AnalysisPanel::layoutWavePanel()
+{
+    const auto width = std::max (1, waveView.getWidth() - waveView.getScrollBarThickness());
+    if (wave->getWidth() != width)
+        wave->setSize (width, std::max (1, wave->getHeight()));
+    const auto height = std::max (1, wave->preferredHeight());
+    if (wave->getHeight() != height)
+        wave->setSize (width, height);
 }
 
 void AnalysisPanel::setWaveformScale (WaveformScale newScale)
@@ -494,9 +534,16 @@ void AnalysisPanel::updateControls()
     linearButton.setToggleState (scale == WaveformScale::linear, juce::dontSendNotification);
     decibelButton.setToggleState (scale == WaveformScale::decibels, juce::dontSendNotification);
     bandBox.setSelectedId (edcBand ? static_cast<int> (*edcBand) + 1 : allBandsItemId, juce::dontSendNotification);
-    linearButton.setVisible (currentView == View::waveform);
-    decibelButton.setVisible (currentView == View::waveform);
-    bandBox.setVisible (currentView == View::edc);
+    analysisTab.setToggleState (currentTab == Tab::analysis, juce::dontSendNotification);
+    waveTab.setToggleState (currentTab == Tab::wave, juce::dontSendNotification);
+    const auto analysing = currentTab == Tab::analysis;
+    for (auto* component : std::initializer_list<juce::Component*> { &waveformButton, &edcButton, &spectrumButton, plot.get(), rt60Chart.get(),
+                                                                     &rt60NoteLabel, table.get() })
+        component->setVisible (analysing);
+    linearButton.setVisible (analysing && currentView == View::waveform);
+    decibelButton.setVisible (analysing && currentView == View::waveform);
+    bandBox.setVisible (analysing && currentView == View::edc);
+    waveView.setVisible (! analysing);
 }
 
 juce::Rectangle<float> AnalysisPanel::plotArea() const
@@ -541,7 +588,10 @@ CellText AnalysisPanel::tableCell (int row, std::size_t band) const
 
 void AnalysisPanel::paint (juce::Graphics& g)
 {
-    drawPanel (g, getLocalBounds(), ui ("音響分析"));
+    // The tabs stand for the title.
+    drawPanel (g, getLocalBounds(), {});
+    if (currentTab == Tab::wave)
+        return;
 
     if (shown != nullptr && shownForOlderSettings)
     {
@@ -582,7 +632,7 @@ void AnalysisPanel::paint (juce::Graphics& g)
 
 juce::String AnalysisPanel::getTooltip()
 {
-    if (shown == nullptr)
+    if (shown == nullptr || currentTab == Tab::wave)
         return {};
     const auto position = getMouseXYRelative();
     if (! summaryArea.contains (position))
@@ -605,8 +655,15 @@ juce::String AnalysisPanel::getTooltip()
 void AnalysisPanel::resized()
 {
     auto area = getLocalBounds().reduced (10, 6);
-    captionArea = area.removeFromTop (20).withTrimmedLeft (90);
+    auto tabs = area.removeFromTop (20);
+    analysisTab.setBounds (tabs.removeFromLeft (analysisTabWidth));
+    waveTab.setBounds (tabs.removeFromLeft (waveTabWidth));
+    captionArea = tabs.withTrimmedLeft (8);
     area.removeFromTop (4);
+
+    // The low band's tab takes all of the panel below the tabs.
+    waveView.setBounds (area.withTrimmedRight (-6));
+    layoutWavePanel();
 
     auto controls = area.removeFromTop (24);
     waveformButton.setBounds (controls.removeFromLeft (72));

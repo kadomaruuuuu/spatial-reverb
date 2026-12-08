@@ -13,6 +13,7 @@
 #include "DisplayPaths.h"
 #include "RayTracingPool.h"
 #include "SimulationSettings.h"
+#include "WaveDisplay.h"
 #include "WaveSimulationGate.h"
 
 #include <spatial/Hrtf.h>
@@ -163,6 +164,11 @@ public:
         // Tests: called on the management thread with every progress report
         // of a running simulation.
         std::function<void (double)> waveProgressHook;
+        // Tests: called on the management thread with the low band of a
+        // request (simulated or from the cache) before it is combined with
+        // the geometric IR; it may change it (a low band the combination
+        // refuses).
+        std::function<void (WaveAcousticsLowBand&)> waveLowBandHook;
         // Tests: called on the management thread with the IR of each slot
         // (the hybrid one when the low band is combined) and its request's
         // generation, before the slot is made.
@@ -220,6 +226,23 @@ public:
     // Ends an interruption of the waits (prepareToPlay with the same audio
     // settings).
     void resumeWaits() noexcept;
+
+    // ---- The low band's Cancel and Recalculate (the message thread; LF-Step 7) ----
+
+    // Gives up the low band of the request being computed: its simulation,
+    // or its wait for the turn, stops, and its IR is the geometric one (the
+    // report's outcome is cancelled). Later requests with the same
+    // low-frequency inputs (sameWaveInputs) do not compute it either, until
+    // recalculateWave (for this session: it is not saved). Nothing happens
+    // when no request with the low band on is being computed.
+    void cancelWaveSimulation();
+    // Ends a cancel and requests the latest settings again. The IR is made
+    // again also when it is the same as the one offered last, if that one
+    // has no low band because of a cancel, the simulation's threads or a
+    // failure of the low-frequency IR or the combination.
+    void recalculateWave();
+    // True when the settings' low band is not computed because of a cancel.
+    [[nodiscard]] bool waveCancelledFor (const SimulationSettings& settings) const;
     // Makes a running and every later wait return (releaseResources), until
     // resumeWaits or setAudioSpec.
     void interruptWaits() noexcept;
@@ -266,7 +289,16 @@ public:
     [[nodiscard]] int waveSimulationCount() const noexcept { return waveRuns.load(); }
     // The share of the running low-frequency simulation done (0 to 1).
     [[nodiscard]] double waveSimulationProgress() const noexcept { return waveFraction.load(); }
+    // When the current low-frequency stage (the wait for the turn, or the
+    // simulation) began. Stored before the stage, so a thread that reads the
+    // stage first sees its own start.
+    [[nodiscard]] std::chrono::steady_clock::time_point waveStageStart() const noexcept;
     [[nodiscard]] std::size_t waveThreadCount() const noexcept { return waveEngine.threadCount(); }
+    // The budget of one simulation (without allowOverBudget).
+    [[nodiscard]] const WaveFieldBudget& waveBudget() const noexcept { return waveEngine.budget(); }
+    // The speed of the last simulation in the process that ran to the end
+    // (WaveSimulationGate::lastSpeed), in cell updates per second.
+    [[nodiscard]] std::optional<double> lastWaveSpeed() const noexcept { return waveGate->lastSpeed(); }
     [[nodiscard]] std::chrono::steady_clock::time_point lastHeartbeat() const noexcept;
     [[nodiscard]] Timings lastTimings() const;
     // The settings of the last slot offered (empty before the first).
@@ -294,6 +326,11 @@ public:
     // Display analyses stopped part way because a newer request came
     // (docs/threading-model.md 2, Step 10).
     [[nodiscard]] int stoppedAnalysisCount() const noexcept { return analysesStopped.load(); }
+    // The low band's display (LF-Step 7) of the last IR with the low band on
+    // that was analysed, or null; made with its display analysis, so their
+    // generations tell the same.
+    [[nodiscard]] std::shared_ptr<const WaveDisplay> latestWaveDisplay() const;
+    [[nodiscard]] std::uint64_t waveDisplayCount() const noexcept { return waveDisplaysPublished.load(); }
 
     // ---- The paths of the room view (the message thread) ----
 
@@ -336,8 +373,11 @@ private:
         std::shared_ptr<const DisplayPaths> paths;
         // The low band of this IR, when its settings had it on. A request
         // for the same IR makes it again when the threads of the simulation
-        // could not be started (the IR is the geometric one then).
+        // could not be started (the IR is the geometric one then), or after
+        // recalculateWave.
         std::optional<WaveAcousticsReport> wave;
+        // What the low band's display is made from, kept with `unanalysed`.
+        std::optional<WaveDisplayInputs> unanalysedWave;
     };
 
     enum class AnalysisOutcome
@@ -375,7 +415,7 @@ private:
     bool runHook (Stage stage, const std::function<bool()>& shouldStop);
     void fail (const Request& request, ErrorReason reason);
     AnalysisOutcome analyse (const SimulationSettings& settings, std::uint64_t generation, const ImpulseResponse& response, const AudioSpec& spec,
-                             const std::function<bool()>& isStale);
+                             const std::function<bool()>& isStale, const WaveDisplayInputs* wave);
     void finishIdle() noexcept;
     void setStage (Stage stage) noexcept;
     void heartbeat() noexcept;
@@ -431,6 +471,12 @@ private:
     std::atomic<bool> cancelWave { false };
     std::atomic<int> waveRuns { 0 };
     std::atomic<double> waveFraction { 0.0 };
+    std::atomic<std::int64_t> waveStageStartNanoseconds { 0 };
+    // The low-frequency inputs the user cancelled (under requestMutex), and
+    // the generation from which a request makes an IR again that lacks its
+    // low band (recalculateWave).
+    std::optional<SimulationSettings> cancelledWave;
+    std::atomic<std::uint64_t> waveRetryGeneration { 0 };
     std::atomic<bool> shuttingDown { false };
     std::atomic<bool> waitsInterrupted { false };
     std::atomic<int> slotCount { 0 };
@@ -446,6 +492,8 @@ private:
     // const result, swapped under a mutex; the audio thread never touches it).
     mutable std::mutex analysisMutex;
     std::shared_ptr<const DisplayAnalysis> analysis;
+    std::shared_ptr<const WaveDisplay> waveDisplay;
+    std::atomic<std::uint64_t> waveDisplaysPublished { 0 };
 
     // The paths of the room view, the same way.
     mutable std::mutex pathsMutex;

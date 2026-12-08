@@ -216,15 +216,17 @@ const char* crossoverModeName (CrossoverMode mode) noexcept
     return mode == CrossoverMode::automatic ? "auto" : "manual";
 }
 
-// The low-frequency settings (LF-Step 6; owner's decision 2026-12-07):
-// enabled, the crossover mode and Manual's f_c. Version 1 of the format
-// stays: v1.0.0 skips items it does not know.
+// The low-frequency settings (LF-Step 6; owner's decisions 2026-12-07):
+// enabled, the crossover mode, Manual's f_c and (LF-Step 7) whether the
+// limit of the cell updates is lifted. Version 1 of the format stays:
+// v1.0.0 skips items it does not know.
 juce::var waveAcousticsObject (const WaveAcousticsSettings& settings)
 {
     auto object = std::make_unique<juce::DynamicObject>();
     object->setProperty ("enabled", settings.enabled);
     object->setProperty ("crossover", crossoverModeName (settings.crossoverMode));
     object->setProperty ("crossoverHz", settings.crossoverHz);
+    object->setProperty ("allowOverBudget", settings.allowOverBudget);
     return object.release();
 }
 
@@ -255,7 +257,8 @@ bool sameNumber (double a, double b) noexcept
 // The low-frequency settings of a state. A state without them (v1.0.0, or
 // a version before LF-Step 6) has the low band off; so does anything but
 // true for "enabled". An unknown crossover mode is Manual; f_c is clamped
-// into [80, 500] Hz (200 Hz when it is missing).
+// into [80, 500] Hz (200 Hz when it is missing). The limit of the cell
+// updates is lifted only for true (missing in the states of LF-Step 6).
 WaveAcousticsSettings waveAcousticsOf (const juce::var& value)
 {
     WaveAcousticsSettings settings;
@@ -267,6 +270,8 @@ WaveAcousticsSettings waveAcousticsOf (const juce::var& value)
         settings.crossoverMode = CrossoverMode::automatic;
     settings.crossoverHz = numberOr (value, "crossoverHz", WaveAcousticsSettings::defaultCrossoverHz, CrossoverSettings::minFrequencyHz,
                                      CrossoverSettings::maxFrequencyHz);
+    const auto overBudget = value.getProperty ("allowOverBudget", {});
+    settings.allowOverBudget = overBudget.isBool() && static_cast<bool> (overBudget);
     return settings;
 }
 

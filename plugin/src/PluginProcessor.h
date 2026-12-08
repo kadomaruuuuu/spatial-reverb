@@ -112,6 +112,14 @@ public:
     // during a drag: its last position still waits for the chosen quality.
     [[nodiscard]] bool hasPendingSpaceRequest() const noexcept { return spaceEditWaiting.load(); }
 
+    // ---- The low band's Cancel and Recalculate (the message thread; LF-Step 7) ----
+
+    // Gives up the low band being computed (SimulationManager::cancelWaveSimulation).
+    void cancelWaveSimulation();
+    // Requests an edit that is still waiting, then has the manager compute
+    // the low band of the space again (SimulationManager::recalculateWave).
+    void recalculateWave();
+
     // ---- A drag in the room view (the message thread, docs/threading-model.md 2) ----
 
     // While a drag moves the source or the listener, the position is

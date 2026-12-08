@@ -51,4 +51,81 @@ struct RoomMode
 // findSpectralPeakHz maximises).
 [[nodiscard]] double windowedSpectrumPower (std::span<const double> signal, double sampleRateHz, double frequencyHz);
 
+// ---- The mode list of the low band's display (LF-Step 7) ----
+
+// A mode by how many of its numbers are not 0: axial (one), tangential (two)
+// or oblique (three) (R26 2.4).
+enum class RoomModeKind
+{
+    axial,
+    tangential,
+    oblique
+};
+
+// The kind of (m_x, m_y, m_z); axial for (0, 0, 0).
+[[nodiscard]] RoomModeKind roomModeKind (const ModeOrder& order) noexcept;
+
+struct RoomModeList
+{
+    // The lowest modes, sorted as rigidRoomModes sorts them. Their
+    // discreteFrequencyHz is NaN: there is no grid.
+    std::vector<RoomMode> modes;
+    // Every mode up to the frequency (also those not in `modes`).
+    std::size_t totalCount = 0;
+};
+
+// The modes of the continuous rigid box (continuousModeFrequencyHz), without a
+// grid: every mode except (0, 0, 0) whose frequency is at most
+// maximumFrequencyHz. `modes` holds the lowest maxCount of them. Empty when
+// the speed of sound or a length of the room is not positive and finite, or
+// maximumFrequencyHz is not positive.
+[[nodiscard]] RoomModeList continuousRoomModes (const RoomDimensions& room, double speedOfSoundMetresPerSecond, double maximumFrequencyHz,
+                                                std::size_t maxCount);
+
+// The level of a spectrum bin whose magnitude is 0.
+inline constexpr double spectrumFloorDb = -300.0;
+
+// The level spectrum of a signal: its discrete Fourier transform, without a
+// window, zero-padded to the smallest power of two that is at least the
+// signal's length and the sample rate (so the bins are at most 1 Hz apart),
+// as 20 log10 |X[k]| dB for the bins k = 0, 1, ... with k binHz at most
+// maximumHz (and below fs / 2). No scale is applied: a unit impulse is 0 dB at
+// every frequency, so an IR whose direct sound at 1 m is a unit impulse has
+// the level of the 1 m free field at 0 dB. A magnitude of 0 gives
+// spectrumFloorDb. Empty when the signal is empty, the rate is not positive
+// and finite, maximumHz is negative, or the transform would exceed
+// Fft::maxOrder.
+struct LevelSpectrum
+{
+    double binHz = 0.0;
+    std::vector<double> levelsDb;
+};
+
+[[nodiscard]] LevelSpectrum levelSpectrum (std::span<const float> signal, double sampleRateHz, double maximumHz);
+
+// A peak of a level spectrum.
+struct SpectralPeak
+{
+    double frequencyHz = 0.0;
+    double levelDb = 0.0;
+    double prominenceDb = 0.0;
+};
+
+// The prominence a peak of the mode list needs (owner's decision, 2026-12-07,
+// LF-Step 7).
+inline constexpr double modalPeakProminenceDb = 3.0;
+
+// The peaks of the spectrum between lowHz and highHz (docs/acoustic-model.md
+// 8.13): the bins in the range whose level is above that of the bin before
+// and not below that of the bin after, both also in the range, and whose
+// prominence is at least minProminenceDb. The prominence of a peak is its
+// level minus the higher of the two lowest levels between it and the nearest
+// bin of a higher level on either side, or the end of the range when there is
+// none (the topographic prominence, as SciPy's peak_prominences with the
+// range as the window; R39). frequencyHz and levelDb are the vertex of the
+// parabola through the levels of the peak's bin and its two neighbours. Sorted
+// by frequency.
+[[nodiscard]] std::vector<SpectralPeak> findProminentPeaks (const LevelSpectrum& spectrum, double lowHz, double highHz,
+                                                            double minProminenceDb = modalPeakProminenceDb);
+
 } // namespace spatial

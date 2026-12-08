@@ -372,6 +372,21 @@ void SpatialReverbProcessor::flushSpaceSettings()
         requestSpace();
 }
 
+void SpatialReverbProcessor::cancelWaveSimulation()
+{
+    simulationManager.cancelWaveSimulation();
+}
+
+void SpatialReverbProcessor::recalculateWave()
+{
+    flushSpaceSettings();
+    // Under the lock, like every request of the space, so that an offline
+    // render's request keeps its order with it.
+    const std::scoped_lock lock (spaceRequestMutex);
+    simulationManager.recalculateWave();
+    ++spaceRequests;
+}
+
 SpatialReverbProcessor::~SpatialReverbProcessor()
 {
     // Waits return, the management thread stops before the engine goes.
