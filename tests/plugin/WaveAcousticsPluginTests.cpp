@@ -15,11 +15,13 @@
 #include "SpaceState.h"
 #include "StatusDescription.h"
 #include "TestTimeLimits.h"
+#include "WaveDisplay.h"
 #include "WaveSimulationGate.h"
 
 #include <spatial/AcousticMaterial.h>
 #include <spatial/HybridIrCombiner.h>
 #include <spatial/ImpulseResponseGenerator.h>
+#include <spatial/ModalAnalyzer.h>
 #include <spatial/RayTracingEngine.h>
 #include <spatial/WaveImpulseResponseGenerator.h>
 
@@ -33,10 +35,12 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -634,6 +638,361 @@ TEST_CASE ("Wave plugin: without the simulation's threads the IR is geometric, a
     CHECK (manager.waveSimulationCount() == 2);
 }
 
+TEST_CASE ("Wave plugin: Cancel during the simulation offers the geometric IR, and those inputs wait for Recalculate", "[plugin][wave][cancel]")
+{
+    std::atomic<bool> started { false };
+    std::atomic<bool> release { false };
+    auto options = testOptions();
+    options.waveProgressHook = [&] (double) {
+        if (! started.exchange (true))
+            eventually ([&] { return release.load(); });
+    };
+    Setup setup (std::move (options));
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    const auto settings = withLowBand (smallRoom());
+    manager.setSettings (settings);
+    REQUIRE (eventually ([&] { return started.load(); }));
+    CHECK (manager.stage() == Stage::waveSimulation);
+    const auto generation = manager.latestRequestedGeneration();
+
+    manager.cancelWaveSimulation();
+    CHECK (manager.waveCancelledFor (settings));
+    release.store (true);
+    requireReady (setup);
+
+    // The same request goes on with the geometric IR.
+    CHECK (manager.offeredGeneration() == generation);
+    auto report = manager.offeredWaveReport();
+    REQUIRE (report.has_value());
+    CHECK (report->outcome == WaveAcousticsOutcome::cancelled);
+    CHECK (same (report->crossoverHz, lowCrossoverHz));
+    auto offered = setup.captured.of (generation);
+    REQUIRE (offered.has_value());
+    checkSameResponse (*offered, geometricOf (settings));
+    CHECK (manager.waveSimulationCount() == 1);
+
+    // Another scene computes its low band; coming back to the cancelled one
+    // does not, nor does a change that keeps its low band (the quality).
+    manager.setSettings (withLowBand (movedListener (smallRoom())));
+    requireReady (setup);
+    CHECK (manager.waveSimulationCount() == 2);
+    REQUIRE (manager.offeredWaveReport().has_value());
+    CHECK (manager.offeredWaveReport()->outcome == WaveAcousticsOutcome::combined);
+    auto otherQuality = settings;
+    otherQuality.quality = spatial::SimulationQuality::normal;
+    manager.setSettings (otherQuality);
+    requireReady (setup);
+    CHECK (manager.waveSimulationCount() == 2);
+    REQUIRE (manager.offeredWaveReport().has_value());
+    CHECK (manager.offeredWaveReport()->outcome == WaveAcousticsOutcome::cancelled);
+    manager.setSettings (settings);
+    requireReady (setup);
+    CHECK (manager.waveSimulationCount() == 2);
+    CHECK (manager.offeredWaveReport()->outcome == WaveAcousticsOutcome::cancelled);
+
+    // Recalculate computes it (the cancelled run left nothing in the cache),
+    // although the IR offered last has the same inputs; then it is the same
+    // IR again (no slot).
+    const auto slots = manager.builtSlotCount();
+    manager.recalculateWave();
+    requireReady (setup);
+    CHECK_FALSE (manager.waveCancelledFor (settings));
+    CHECK (manager.waveSimulationCount() == 3);
+    CHECK (manager.builtSlotCount() == slots + 1);
+    report = manager.offeredWaveReport();
+    REQUIRE (report.has_value());
+    CHECK (report->outcome == WaveAcousticsOutcome::combined);
+    offered = setup.captured.of (manager.offeredGeneration());
+    REQUIRE (offered.has_value());
+    checkSameResponse (*offered, hybridOf (settings, lowCrossoverHz));
+    manager.setSettings (settings);
+    REQUIRE (manager.waitForImpulseResponse() == WaitResult::ready);
+    CHECK (manager.builtSlotCount() == slots + 1);
+    manager.recalculateWave();
+    REQUIRE (manager.waitForImpulseResponse() == WaitResult::ready);
+    CHECK (manager.builtSlotCount() == slots + 1);
+    CHECK (manager.waveSimulationCount() == 3);
+}
+
+TEST_CASE ("Wave plugin: Cancel while waiting for the turn leaves the queue, and does nothing without a low band", "[plugin][wave][cancel]")
+{
+    const auto gate = std::make_shared<WaveSimulationGate>();
+    std::atomic<bool> started { false };
+    std::atomic<bool> release { false };
+    auto optionsA = testOptions();
+    optionsA.waveGate = gate;
+    optionsA.waveProgressHook = [&] (double) {
+        if (! started.exchange (true))
+            eventually ([&] { return release.load(); });
+    };
+    Setup a (std::move (optionsA));
+    a.manager.setAudioSpec (spec48k);
+    a.manager.setSettings (withLowBand (smallRoom()));
+    REQUIRE (eventually ([&] { return started.load(); }));
+
+    auto optionsB = testOptions();
+    optionsB.waveGate = gate;
+    Setup b (std::move (optionsB));
+    b.manager.setAudioSpec (spec48k);
+    const auto waiting = withLowBand (movedListener (smallRoom()));
+    b.manager.setSettings (waiting);
+    REQUIRE (eventually ([&] { return b.manager.stage() == Stage::waitingForWaveSimulation && gate->queued() == 2; }));
+
+    b.manager.cancelWaveSimulation();
+    requireReady (b);
+    CHECK (gate->queued() == 1);
+    CHECK (b.manager.waveSimulationCount() == 0);
+    REQUIRE (b.manager.offeredWaveReport().has_value());
+    CHECK (b.manager.offeredWaveReport()->outcome == WaveAcousticsOutcome::cancelled);
+    auto offered = b.captured.of (b.manager.offeredGeneration());
+    REQUIRE (offered.has_value());
+    checkSameResponse (*offered, geometricOf (waiting));
+    CHECK (a.manager.stage() == Stage::waveSimulation);
+
+    release.store (true);
+    requireReady (a);
+    CHECK (a.manager.offeredWaveReport()->outcome == WaveAcousticsOutcome::combined);
+
+    // Idle, or computing without a low band: nothing to cancel, nothing
+    // marked.
+    Setup c;
+    c.manager.setAudioSpec (spec48k);
+    c.manager.setSettings (smallRoom());
+    requireReady (c);
+    c.manager.cancelWaveSimulation();
+    CHECK_FALSE (c.manager.waveCancelledFor (withLowBand (smallRoom())));
+    c.manager.setSettings (withLowBand (smallRoom()));
+    requireReady (c);
+    CHECK (c.manager.offeredWaveReport()->outcome == WaveAcousticsOutcome::combined);
+}
+
+TEST_CASE ("Wave plugin: a newer request after Cancel is computed first and finds the cancel", "[plugin][wave][cancel]")
+{
+    std::atomic<bool> started { false };
+    std::atomic<bool> release { false };
+    auto options = testOptions();
+    options.waveProgressHook = [&] (double) {
+        if (! started.exchange (true))
+            eventually ([&] { return release.load(); });
+    };
+    Setup setup (std::move (options));
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    const auto settings = withLowBand (smallRoom());
+    manager.setSettings (settings);
+    REQUIRE (eventually ([&] { return started.load(); }));
+    const auto cancelledGeneration = manager.latestRequestedGeneration();
+    manager.cancelWaveSimulation();
+    // A request that keeps the low band (another quality), before the run
+    // sees the cancel.
+    auto otherQuality = settings;
+    otherQuality.quality = spatial::SimulationQuality::normal;
+    manager.setSettings (otherQuality);
+    release.store (true);
+    requireReady (setup);
+    CHECK_FALSE (setup.captured.of (cancelledGeneration).has_value());
+    REQUIRE (manager.offeredWaveReport().has_value());
+    CHECK (manager.offeredWaveReport()->outcome == WaveAcousticsOutcome::cancelled);
+    CHECK (manager.waveSimulationCount() == 1);
+}
+
+TEST_CASE ("Wave plugin: the low band's display comes with the analysis, from the IRs offered", "[plugin][wave][display]")
+{
+    Setup setup;
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    CHECK (manager.latestWaveDisplay() == nullptr);
+
+    // Off: no display.
+    manager.setSettings (smallRoom());
+    requireReady (setup);
+    REQUIRE (eventually ([&] { return manager.analysisCount() == 1 && manager.stage() == Stage::idle; }));
+    CHECK (manager.latestWaveDisplay() == nullptr);
+    CHECK (manager.waveDisplayCount() == 0);
+
+    const auto settings = withLowBand (smallRoom());
+    manager.setSettings (settings);
+    requireReady (setup);
+    REQUIRE (eventually ([&] { return manager.waveDisplayCount() == 1 && manager.stage() == Stage::idle; }));
+    const auto display = manager.latestWaveDisplay();
+    REQUIRE (display != nullptr);
+    CHECK (display->generation == manager.offeredGeneration());
+    CHECK (display->report.outcome == WaveAcousticsOutcome::combined);
+    CHECK (same (display->sampleRateHz, spec48k.sampleRateHz));
+    CHECK (display->numChannels == 2);
+    CHECK (same (display->highHz, 2.0 * lowCrossoverHz));
+    CHECK (display->frequenciesHz.size() == spatial::plugin::waveSpectrumPointCount);
+    CHECK (same (display->frequenciesHz.front(), spatial::plugin::waveDisplayLowHz));
+    CHECK (same (display->frequenciesHz.back(), 2.0 * lowCrossoverHz));
+    CHECK (display->geometricDb.size() == display->frequenciesHz.size());
+    CHECK (display->waveDb.size() == display->frequenciesHz.size());
+    CHECK (display->hybridDb.size() == display->frequenciesHz.size());
+    CHECK (display->simulationSeconds > 0.0);
+
+    // The spectra are those of the IRs: the hybrid one offered, the
+    // geometric and the low-frequency ones it was made from.
+    const auto hybrid = setup.captured.of (manager.offeredGeneration());
+    REQUIRE (hybrid.has_value());
+    const auto levelsOf = [&] (std::span<const float> signal) {
+        return spatial::plugin::levelsAtFrequencies (spatial::levelSpectrum (signal, spec48k.sampleRateHz, display->highHz * 1.1),
+                                                     display->frequenciesHz);
+    };
+    CHECK (display->hybridDb == levelsOf (spatial::combineParts (*hybrid, spatial::IrChannel::mono, false)));
+    CHECK (display->geometricDb == levelsOf (spatial::combineParts (geometricOf (settings), spatial::IrChannel::mono, false)));
+    spatial::WaveImpulseResponseSettings waveSettings;
+    waveSettings.maximumFrequencyHz = 2.0 * lowCrossoverHz;
+    waveSettings.lengthSeconds = settings.irLengthSeconds;
+    waveSettings.sampleRateHz = spec48k.sampleRateHz;
+    const auto wave = spatial::generateWaveImpulseResponse (settings.scene, waveSettings);
+    REQUIRE (wave.accepted);
+    const auto& mono = wave.channels[spatial::channelIndex (spatial::IrChannel::mono)];
+    CHECK (display->waveDb == levelsOf (mono));
+    // The Wet channels of a stereo output, as the CLI's --wave-ir writes.
+    REQUIRE (display->waveChannels.size() == 2);
+    CHECK (sameBits (display->waveChannels[0], wave.channels[spatial::channelIndex (spatial::IrChannel::left)]));
+    CHECK (sameBits (display->waveChannels[1], wave.channels[spatial::channelIndex (spatial::IrChannel::right)]));
+    CHECK (display->hasWave);
+    CHECK (same (display->band.lowerHz, wave.band.lowerHz));
+    CHECK (same (display->band.flatUpperHz, wave.band.flatUpperHz));
+    CHECK (same (display->internalSampleRateHz, wave.internalSampleRateHz));
+
+    // The mode list: the rigid box's modes and the peaks of the low band, up
+    // to f_c.
+    CHECK (same (display->modeListHighHz, lowCrossoverHz));
+    const auto theory = spatial::continuousRoomModes (settings.scene.room.dimensions(), settings.scene.medium.speedOfSound(), lowCrossoverHz,
+                                                      spatial::plugin::maxModeRows);
+    CHECK (display->theory.totalCount == theory.totalCount);
+    REQUIRE (display->theory.modes.size() == theory.modes.size());
+    for (std::size_t index = 0; index < theory.modes.size(); ++index)
+        CHECK (display->theory.modes[index].order == theory.modes[index].order);
+    CHECK (display->hasPeaks);
+    const auto peaks = spatial::findProminentPeaks (spatial::levelSpectrum (mono, spec48k.sampleRateHz, 1.1 * lowCrossoverHz),
+                                                    spatial::plugin::waveDisplayLowHz, lowCrossoverHz);
+    CHECK (display->peakCount == peaks.size());
+    REQUIRE (display->peaks.size() == peaks.size());
+    for (std::size_t index = 0; index < peaks.size(); ++index)
+        CHECK (same (display->peaks[index].frequencyHz, peaks[index].frequencyHz));
+
+    // A mono output: the mono channel. Another sample rate makes another IR
+    // and its display (from the cache).
+    const AudioSpec mono44k { 44100.0, 256, 1 };
+    setup.engine.prepare (mono44k.sampleRateHz, mono44k.maximumBlockSize, mono44k.numChannels);
+    manager.setAudioSpec (mono44k);
+    requireReady (setup);
+    REQUIRE (eventually ([&] { return manager.waveDisplayCount() == 2 && manager.stage() == Stage::idle; }));
+    const auto monoDisplay = manager.latestWaveDisplay();
+    REQUIRE (monoDisplay != nullptr);
+    CHECK (monoDisplay->numChannels == 1);
+    CHECK (monoDisplay->report.fromCache);
+    REQUIRE (monoDisplay->waveChannels.size() == 1);
+    waveSettings.sampleRateHz = 44100.0;
+    const auto wave44 = spatial::generateWaveImpulseResponse (settings.scene, waveSettings);
+    REQUIRE (wave44.accepted);
+    CHECK (sameBits (monoDisplay->waveChannels[0], wave44.channels[spatial::channelIndex (spatial::IrChannel::mono)]));
+}
+
+TEST_CASE ("Wave plugin: without a low band the display has the geometric spectrum and the theory only", "[plugin][wave][display]")
+{
+    auto options = testOptions();
+    options.waveBudget.maxCellUpdates = 1000;
+    Setup setup (std::move (options));
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    const auto settings = withLowBand (smallRoom());
+    manager.setSettings (settings);
+    requireReady (setup);
+    REQUIRE (eventually ([&] { return manager.waveDisplayCount() == 1 && manager.stage() == Stage::idle; }));
+    const auto display = manager.latestWaveDisplay();
+    REQUIRE (display != nullptr);
+    CHECK (display->report.outcome == WaveAcousticsOutcome::overBudget);
+    REQUIRE (display->report.estimate.has_value());
+    CHECK (display->report.estimate->sampleRateHz > 0.0);
+    CHECK (display->report.budget.maxCellUpdates == 1000);
+    CHECK (same (display->highHz, 2.0 * lowCrossoverHz));
+    CHECK (display->geometricDb.size() == spatial::plugin::waveSpectrumPointCount);
+    CHECK (display->waveDb.empty());
+    CHECK (display->hybridDb.empty());
+    CHECK_FALSE (display->hasWave);
+    CHECK_FALSE (display->hasPeaks);
+    CHECK (display->peaks.empty());
+    CHECK (display->waveChannels.empty());
+    CHECK (display->theory.totalCount > 0);
+    CHECK (manager.waveSimulationCount() == 0);
+}
+
+TEST_CASE ("Wave plugin: lifting the limit of the cell updates computes Manual over it, never over the memory", "[plugin][wave][budget]")
+{
+    auto options = testOptions();
+    options.waveBudget.maxCellUpdates = 1000;
+    Setup setup (std::move (options));
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    auto settings = withLowBand (smallRoom());
+    manager.setSettings (settings);
+    requireReady (setup);
+    CHECK (manager.offeredWaveReport()->outcome == WaveAcousticsOutcome::overBudget);
+
+    settings.waveAcoustics.allowOverBudget = true;
+    manager.setSettings (settings);
+    requireReady (setup);
+    auto report = manager.offeredWaveReport();
+    REQUIRE (report.has_value());
+    CHECK (report->outcome == WaveAcousticsOutcome::combined);
+    CHECK (report->budget.maxCellUpdates == spatial::WaveFieldBudget::unlimited().maxCellUpdates);
+    auto offered = setup.captured.of (manager.offeredGeneration());
+    REQUIRE (offered.has_value());
+    checkSameResponse (*offered, hybridOf (settings, lowCrossoverHz));
+
+    auto memoryOptions = testOptions();
+    memoryOptions.waveBudget.maxMemoryBytes = 1;
+    Setup memory (std::move (memoryOptions));
+    memory.manager.setAudioSpec (spec48k);
+    memory.manager.setSettings (settings);
+    requireReady (memory);
+    report = memory.manager.offeredWaveReport();
+    REQUIRE (report.has_value());
+    CHECK (report->outcome == WaveAcousticsOutcome::overBudget);
+    REQUIRE (report->estimate.has_value());
+    CHECK (report->estimate->budgetCheck == spatial::WaveFieldBudgetCheck::overMemory);
+}
+
+TEST_CASE ("Wave plugin: the speed of the last simulation that ran to the end is kept for the estimates", "[plugin][wave][gate]")
+{
+    Setup setup;
+    auto& manager = setup.manager;
+    CHECK_FALSE (manager.lastWaveSpeed().has_value());
+    manager.setAudioSpec (spec48k);
+    const auto settings = withLowBand (smallRoom());
+    manager.setSettings (settings);
+    requireReady (setup);
+    REQUIRE (manager.lastWaveSpeed().has_value());
+    const auto report = manager.offeredWaveReport();
+    REQUIRE (report.has_value());
+    REQUIRE (report->estimate.has_value());
+    const auto seconds = manager.lastTimings().waveSimulationSeconds;
+    REQUIRE (seconds > 0.0);
+    CHECK (same (*manager.lastWaveSpeed(), static_cast<double> (report->estimate->cellUpdates) / seconds));
+
+    // A result from the cache leaves it.
+    const auto speed = *manager.lastWaveSpeed();
+    const AudioSpec spec44k { 44100.0, 256, 2 };
+    setup.engine.prepare (spec44k.sampleRateHz, spec44k.maximumBlockSize, spec44k.numChannels);
+    manager.setAudioSpec (spec44k);
+    requireReady (setup);
+    REQUIRE (manager.offeredWaveReport()->fromCache);
+    CHECK (same (*manager.lastWaveSpeed(), speed));
+
+    WaveSimulationGate gate;
+    gate.recordSpeed (0.0);
+    gate.recordSpeed (-1.0);
+    gate.recordSpeed (std::numeric_limits<double>::infinity());
+    CHECK_FALSE (gate.lastSpeed().has_value());
+    gate.recordSpeed (2.5e9);
+    REQUIRE (gate.lastSpeed().has_value());
+    CHECK (same (*gate.lastSpeed(), 2.5e9));
+}
+
 TEST_CASE ("Wave plugin: the simulations of two instances never overlap", "[plugin][wave][gate]")
 {
     const auto gate = std::make_shared<WaveSimulationGate>();
@@ -878,6 +1237,37 @@ TEST_CASE ("Wave plugin: the low-frequency settings are saved with the space", "
         CHECK_FALSE (wave.enabled);
         wave = readWith ("true");
         CHECK_FALSE (wave.enabled);
+    }
+    SECTION ("lifting the limit of the cell updates is saved too, off when missing")
+    {
+        auto settings = defaults;
+        CHECK_FALSE (settings.waveAcoustics.allowOverBudget);
+        settings.waveAcoustics.enabled = true;
+        settings.waveAcoustics.allowOverBudget = true;
+        const auto text = writeSettingsJson (settings);
+        CHECK (text.contains ("\"allowOverBudget\": true"));
+        const auto read = readSettingsJson (text, defaults);
+        REQUIRE (read.settings.has_value());
+        CHECK (read.settings->waveAcoustics.allowOverBudget);
+        CHECK (spatial::plugin::sameImpulseResponseInputs (*read.settings, settings));
+        CHECK_FALSE (spatial::plugin::sameImpulseResponseInputs (defaults, settings));
+
+        const auto readWith = [&] (const char* wave) {
+            auto withWave = writeSettingsJson (defaults);
+            const auto at = withWave.indexOf ("\"waveAcoustics\"");
+            REQUIRE (at > 0);
+            withWave = withWave.substring (0, at) + "\"waveAcoustics\": " + juce::String (wave) + "\n}\n";
+            auto over = defaults;
+            over.waveAcoustics.allowOverBudget = true;
+            const auto result = readSettingsJson (withWave, over);
+            REQUIRE (result.settings.has_value());
+            return result.settings->waveAcoustics.allowOverBudget;
+        };
+        // A state of LF-Step 6 has no such item.
+        CHECK_FALSE (readWith (R"({ "enabled": true, "crossover": "manual", "crossoverHz": 200 })"));
+        CHECK_FALSE (readWith (R"({ "enabled": true, "allowOverBudget": "yes" })"));
+        CHECK_FALSE (readWith (R"({ "enabled": true, "allowOverBudget": 1 })"));
+        CHECK (readWith (R"({ "enabled": true, "allowOverBudget": true })"));
     }
     SECTION ("not part of a preset")
     {

@@ -170,6 +170,36 @@ void SimulationManager::setAudioSpec (const AudioSpec& spec)
     requestReady.notify_one();
 }
 
+void SimulationManager::cancelWaveSimulation()
+{
+    const std::scoped_lock lock (requestMutex);
+    if (! tracingSettings || ! tracingSettings->waveAcoustics.enabled)
+        return;
+    cancelledWave = *tracingSettings;
+    cancelWave.store (true);
+}
+
+void SimulationManager::recalculateWave()
+{
+    {
+        const std::scoped_lock lock (requestMutex);
+        cancelledWave.reset();
+        if (! currentSettings)
+            return;
+        // The request submitted now, and any after it.
+        waveRetryGeneration.store (latestRequested.load() + 1);
+        currentKind = RequestKind::normal;
+        submitLocked();
+    }
+    requestReady.notify_one();
+}
+
+bool SimulationManager::waveCancelledFor (const SimulationSettings& settings) const
+{
+    const std::scoped_lock lock (requestMutex);
+    return settings.waveAcoustics.enabled && cancelledWave && sameWaveInputs (*cancelledWave, settings);
+}
+
 void SimulationManager::resumeWaits() noexcept
 {
     waitsInterrupted.store (false);
@@ -233,6 +263,11 @@ std::chrono::steady_clock::time_point SimulationManager::lastHeartbeat() const n
     return Clock::time_point (std::chrono::nanoseconds (heartbeatNanoseconds.load()));
 }
 
+std::chrono::steady_clock::time_point SimulationManager::waveStageStart() const noexcept
+{
+    return Clock::time_point (std::chrono::nanoseconds (waveStageStartNanoseconds.load()));
+}
+
 SimulationManager::Timings SimulationManager::lastTimings() const
 {
     const std::scoped_lock lock (timingsMutex);
@@ -255,6 +290,12 @@ std::shared_ptr<const DisplayAnalysis> SimulationManager::latestAnalysis() const
 {
     const std::scoped_lock lock (analysisMutex);
     return analysis;
+}
+
+std::shared_ptr<const WaveDisplay> SimulationManager::latestWaveDisplay() const
+{
+    const std::scoped_lock lock (analysisMutex);
+    return waveDisplay;
 }
 
 std::shared_ptr<const DisplayPaths> SimulationManager::latestPaths() const
@@ -412,8 +453,19 @@ void SimulationManager::process (const Request& request)
 
     // The same IR as the one offered last: no slot, no switch
     // (docs/dsp-design.md 3.4). Not when that IR lacks its low band because
-    // the simulation's threads could not be started: it is tried again.
-    const auto lowBandToRetry = lastOffered && lastOffered->wave && lastOffered->wave->outcome == WaveAcousticsOutcome::threadsUnavailable;
+    // the simulation's threads could not be started: it is tried again. Nor,
+    // after recalculateWave, when it lacks it because of a cancel or a
+    // failure (LF-Step 7).
+    const auto lowBandToRetry = [&] {
+        if (! lastOffered || ! lastOffered->wave)
+            return false;
+        const auto outcome = lastOffered->wave->outcome;
+        if (outcome == WaveAcousticsOutcome::threadsUnavailable)
+            return true;
+        const auto retryable = outcome == WaveAcousticsOutcome::cancelled || outcome == WaveAcousticsOutcome::waveFailed
+                            || outcome == WaveAcousticsOutcome::hybridFailed || outcome == WaveAcousticsOutcome::notFinite;
+        return retryable && lastOffered->generation < waveRetryGeneration.load() && request.generation >= waveRetryGeneration.load();
+    }();
     if (request.spec && lastOffered && lastOffered->generation >= minValid.load() && lastOffered->spec == *request.spec
         && sameImpulseResponseInputs (lastOffered->settings, request.settings) && ! lowBandToRetry)
     {
@@ -427,9 +479,13 @@ void SimulationManager::process (const Request& request)
         // The analysis of that IR was skipped for an earlier request: it is
         // made now (under the offered IR's generation).
         if (analysed && lastOffered->unanalysed
-            && analyse (lastOffered->settings, lastOffered->generation, *lastOffered->unanalysed, lastOffered->spec, superseded)
+            && analyse (lastOffered->settings, lastOffered->generation, *lastOffered->unanalysed, lastOffered->spec, superseded,
+                        lastOffered->unanalysedWave ? &*lastOffered->unanalysedWave : nullptr)
                    != AnalysisOutcome::skipped)
+        {
             lastOffered->unanalysed.reset();
+            lastOffered->unanalysedWave.reset();
+        }
         finishIdle();
         return;
     }
@@ -481,12 +537,17 @@ void SimulationManager::process (const Request& request)
     // latest has the same low band (cancelWave says otherwise).
     std::optional<WaveAcousticsPlan> wavePlan;
     WaveAcousticsLowBand lowBand;
+    // The user cancelled the low band of these inputs (LF-Step 7): the IR is
+    // the geometric one.
+    auto waveCancelled = false;
     if (request.settings.waveAcoustics.enabled)
     {
         wavePlan = waveEngine.plan (request.settings.scene, request.settings.irLengthSeconds, request.settings.waveAcoustics,
                                     request.spec ? request.spec->sampleRateHz : nominalSampleRateHz);
         heartbeat();
-        if (wavePlan->proceeds)
+        if (wavePlan->proceeds && waveCancelledFor (request.settings))
+            waveCancelled = true;
+        else if (wavePlan->proceeds)
         {
             const auto outcome = simulateLowBand (request.settings.scene, *wavePlan, lowBand, times);
             if (outcome == WaveOutcome::hookFailed)
@@ -496,9 +557,16 @@ void SimulationManager::process (const Request& request)
             }
             if (outcome == WaveOutcome::stopped)
             {
-                // Only a newer request (or shutdown) stops it.
-                finishIdle();
-                return;
+                // A newer request (or shutdown) ends this one; a cancel
+                // alone goes on with the geometric IR (a newer request
+                // finds the cancel too).
+                if (superseded() || ! waveCancelledFor (request.settings))
+                {
+                    finishIdle();
+                    return;
+                }
+                waveCancelled = true;
+                lowBand = {};
             }
         }
     }
@@ -561,15 +629,34 @@ void SimulationManager::process (const Request& request)
     // (docs/wave-acoustics-design.md 8: the low band never makes the request
     // fail, apart from running out of memory).
     std::optional<WaveAcousticsReport> waveReport;
+    std::optional<WaveDisplayInputs> waveInputs;
     if (wavePlan)
     {
-        // Planned at the request's own rate (a request without audio
-        // settings ended above).
-        auto combined = WaveAcousticsEngine::combine (*wavePlan, *response, lowBand);
-        heartbeat();
-        waveReport = combined.report;
-        if (combined.report.outcome == WaveAcousticsOutcome::combined)
-            response = std::make_shared<const ImpulseResponse> (std::move (combined.response));
+        const auto geometric = response;
+        if (waveCancelled)
+        {
+            waveReport = wavePlan->report;
+            waveReport->outcome = WaveAcousticsOutcome::cancelled;
+        }
+        else
+        {
+            // Planned at the request's own rate (a request without audio
+            // settings ended above).
+            if (options.waveLowBandHook)
+                options.waveLowBandHook (lowBand);
+            auto combined = WaveAcousticsEngine::combine (*wavePlan, *response, lowBand);
+            heartbeat();
+            waveReport = combined.report;
+            if (combined.report.outcome == WaveAcousticsOutcome::combined)
+                response = std::make_shared<const ImpulseResponse> (std::move (combined.response));
+        }
+        // What the low band's display is made from (LF-Step 7): the
+        // low-frequency IR only when it is in the IR offered
+        // (docs/gui-design.md 12.4: a low band left out shows as none).
+        std::shared_ptr<const WaveImpulseResponse> wave;
+        if (waveReport->outcome == WaveAcousticsOutcome::combined && lowBand.wave.response.accepted)
+            wave = std::make_shared<const WaveImpulseResponse> (std::move (lowBand.wave.response));
+        waveInputs = WaveDisplayInputs { *waveReport, geometric, std::move (wave), times.waveWaitingSeconds, times.waveSimulationSeconds };
     }
 
     if (options.impulseResponseHook)
@@ -644,7 +731,7 @@ void SimulationManager::process (const Request& request)
     }
 
     destroy (engine.offer (std::move (slot)));
-    lastOffered = OfferedContent { request.settings, spec, request.generation, {}, drawn, waveReport };
+    lastOffered = OfferedContent { request.settings, spec, request.generation, {}, drawn, waveReport, {} };
     offeredGenerationValue.store (request.generation);
     times.totalSeconds = secondsBetween (request.time, Clock::now());
     {
@@ -660,15 +747,20 @@ void SimulationManager::process (const Request& request)
     // The display analysis comes after the hand-over, so it never delays the
     // sound; skipped when a newer request waits, and never made for a drag
     // request (docs/threading-model.md 2). The IR is kept then, in case a
-    // request asks for the same IR.
-    if (! analysed || analyse (request.settings, request.generation, *response, spec, superseded) == AnalysisOutcome::skipped)
+    // request asks for the same IR. The low band's display is made with it.
+    if (! analysed
+        || analyse (request.settings, request.generation, *response, spec, superseded, waveInputs ? &*waveInputs : nullptr)
+               == AnalysisOutcome::skipped)
+    {
         lastOffered->unanalysed = response;
+        lastOffered->unanalysedWave = std::move (waveInputs);
+    }
     finishIdle();
 }
 
 SimulationManager::AnalysisOutcome SimulationManager::analyse (const SimulationSettings& settings, std::uint64_t generation,
                                                                const ImpulseResponse& response, const AudioSpec& spec,
-                                                               const std::function<bool()>& isStale)
+                                                               const std::function<bool()>& isStale, const WaveDisplayInputs* wave)
 {
     if (isStale())
         return AnalysisOutcome::skipped;
@@ -695,12 +787,28 @@ SimulationManager::AnalysisOutcome SimulationManager::analyse (const SimulationS
             analysesStopped.fetch_add (1);
             return AnalysisOutcome::skipped;
         }
+        // The low band's display (LF-Step 7), published with the analysis.
+        std::shared_ptr<const WaveDisplay> waveResult;
+        if (wave != nullptr)
+        {
+            auto waveMade = makeWaveDisplay (settings, generation, *wave, response, spec.numChannels, shouldStop);
+            if (! waveMade)
+            {
+                analysesStopped.fetch_add (1);
+                return AnalysisOutcome::skipped;
+            }
+            waveResult = std::make_shared<const WaveDisplay> (std::move (*waveMade));
+        }
         auto result = std::make_shared<const DisplayAnalysis> (std::move (*made));
         heartbeat();
         {
             const std::scoped_lock lock (analysisMutex);
             analysis = std::move (result);
+            if (waveResult != nullptr)
+                waveDisplay = std::move (waveResult);
         }
+        if (wave != nullptr)
+            waveDisplaysPublished.fetch_add (1);
         analysesPublished.fetch_add (1);
         return AnalysisOutcome::published;
     }
@@ -724,8 +832,11 @@ SimulationManager::WaveOutcome SimulationManager::simulateLowBand (const Simulat
     std::optional<WaveSimulationGate::Turn> turn;
     auto start = Clock::now();
 
+    // Set when the simulation started (the cache did not give the result).
+    auto ran = false;
     // Called only when the cache does not give the result.
     const auto beforeSimulation = [&] {
+        waveStageStartNanoseconds.store (toNanoseconds (Clock::now()));
         setStage (Stage::waitingForWaveSimulation);
         if (! runHook (Stage::waitingForWaveSimulation, stopped))
         {
@@ -745,8 +856,10 @@ SimulationManager::WaveOutcome SimulationManager::simulateLowBand (const Simulat
             return false;
 
         waveFraction.store (0.0);
+        waveStageStartNanoseconds.store (toNanoseconds (start));
         setStage (Stage::waveSimulation);
         waveRuns.fetch_add (1);
+        ran = true;
         if (! runHook (Stage::waveSimulation, stopped))
         {
             hookFailed = true;
@@ -767,7 +880,12 @@ SimulationManager::WaveOutcome SimulationManager::simulateLowBand (const Simulat
     low = waveEngine.simulate (scene, plan, beforeSimulation, keepGoing, progress);
     turn.reset();
     heartbeat();
-    times.waveSimulationSeconds += secondsBetween (start, Clock::now());
+    const auto seconds = secondsBetween (start, Clock::now());
+    times.waveSimulationSeconds += seconds;
+    // The speed the screen estimates a request over the budget with
+    // (LF-Step 7): a simulation that ran to the end, with its IR.
+    if (ran && ! low.stopped && low.wave.response.accepted && ! low.wave.fromCache && plan.report.estimate && seconds > 0.0)
+        waveGate->recordSpeed (static_cast<double> (plan.report.estimate->cellUpdates) / seconds);
     if (hookFailed)
         return WaveOutcome::hookFailed;
     if (low.stopped)

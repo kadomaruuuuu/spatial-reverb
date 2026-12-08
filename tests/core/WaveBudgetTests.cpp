@@ -151,6 +151,8 @@ TEST_CASE ("Wave field estimate counts the cells and steps of the run", "[fdtd][
         CHECK (estimate->grid.cellCount == result->grid.cellCount);
         CHECK (estimate->grid.memoryBytes == result->grid.memoryBytes);
         CHECK (estimate->steps == result->receiverSignals[0].size());
+        // The simulation's own rate, shown before a run (LF-Step 7).
+        CHECK (estimate->sampleRateHz == result->sampleRateHz);
         CHECK (estimate->referenceGrid.cellCounts == result->freeFieldGrid.cellCounts);
         CHECK (estimate->referenceGrid.cellCount == result->freeFieldGrid.cellCount);
         CHECK (estimate->referenceSteps == result->freeFieldSamples);

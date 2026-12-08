@@ -117,6 +117,16 @@ TEST_CASE ("Wave acoustics settings compare by their effect on the IR", "[wave-a
     auto otherAutomatic = automatic();
     otherAutomatic.crossoverHz = 123.0;
     CHECK (spatial::sameWaveAcousticsEffect (automatic(), otherAutomatic));
+
+    // Lifting the limit of the cell updates may change the IR (LF-Step 7);
+    // with the low band off it changes nothing.
+    auto lifted = manual (200.0);
+    lifted.allowOverBudget = true;
+    CHECK_FALSE (spatial::sameWaveAcousticsEffect (manual (200.0), lifted));
+    CHECK (spatial::sameWaveAcousticsEffect (lifted, lifted));
+    auto liftedOff = off;
+    liftedOff.allowOverBudget = true;
+    CHECK (spatial::sameWaveAcousticsEffect (off, liftedOff));
 }
 
 TEST_CASE ("Wave acoustics engine off computes nothing", "[wave-acoustics]")
@@ -238,6 +248,57 @@ TEST_CASE ("Wave acoustics engine keeps Manual over the budget and falls back", 
     CHECK (overMemory.report.outcome == spatial::WaveAcousticsOutcome::overBudget);
     REQUIRE (overMemory.report.estimate.has_value());
     CHECK (overMemory.report.estimate->budgetCheck == spatial::WaveFieldBudgetCheck::overMemory);
+}
+
+TEST_CASE ("Wave acoustics engine lifts the limit of the cell updates only when allowed", "[wave-acoustics]")
+{
+    const auto scene = smallRoom();
+    spatial::WaveFieldBudget budget;
+    budget.maxCellUpdates = 1000;
+    spatial::WaveAcousticsEngine engine (budget);
+
+    // The report carries the budget it was checked against.
+    const auto limited = engine.plan (scene, irLengthSeconds, manual (200.0), hostRate);
+    CHECK (limited.report.budget.maxCellUpdates == 1000);
+    CHECK (limited.report.budget.maxMemoryBytes == budget.maxMemoryBytes);
+    CHECK (limited.report.outcome == spatial::WaveAcousticsOutcome::overBudget);
+
+    // Manual over the cell updates: computed with the limit lifted, the
+    // memory limit kept.
+    auto lifted = manual (200.0);
+    lifted.allowOverBudget = true;
+    const auto plan = engine.plan (scene, irLengthSeconds, lifted, hostRate);
+    REQUIRE (plan.proceeds);
+    CHECK (plan.report.budget.maxCellUpdates == spatial::WaveFieldBudget::unlimited().maxCellUpdates);
+    CHECK (plan.report.budget.maxMemoryBytes == budget.maxMemoryBytes);
+    CHECK (plan.waveSettings.budget.maxCellUpdates == spatial::WaveFieldBudget::unlimited().maxCellUpdates);
+    CHECK (plan.waveSettings.budget.maxMemoryBytes == budget.maxMemoryBytes);
+    REQUIRE (plan.report.estimate.has_value());
+    CHECK (plan.report.estimate->budgetCheck == spatial::WaveFieldBudgetCheck::withinBudget);
+    CHECK (plan.report.estimate->cellUpdates > 1000);
+
+    // The memory limit is never lifted.
+    budget = {};
+    budget.maxMemoryBytes = 1;
+    spatial::WaveAcousticsEngine memoryLimited (budget);
+    const auto overMemory = memoryLimited.plan (scene, irLengthSeconds, lifted, hostRate);
+    CHECK_FALSE (overMemory.proceeds);
+    CHECK (overMemory.report.outcome == spatial::WaveAcousticsOutcome::overBudget);
+    REQUIRE (overMemory.report.estimate.has_value());
+    CHECK (overMemory.report.estimate->budgetCheck == spatial::WaveFieldBudgetCheck::overMemory);
+
+    // Auto with the limit lifted lowers for the memory only: over the cell
+    // updates it keeps its estimate.
+    const auto estimate = spatial::estimateCrossoverFrequency (scene.room, scene.medium);
+    auto automaticLifted = automatic();
+    automaticLifted.allowOverBudget = true;
+    budget = {};
+    budget.maxCellUpdates = 1;
+    spatial::WaveAcousticsEngine noUpdates (budget);
+    const auto kept = noUpdates.plan (scene, irLengthSeconds, automaticLifted, hostRate);
+    REQUIRE (kept.proceeds);
+    CHECK (kept.report.crossoverHz == estimate.crossoverHz);
+    CHECK (kept.report.loweredSteps == 0);
 }
 
 TEST_CASE ("Wave acoustics engine Auto lowers the crossover within the budget", "[wave-acoustics]")

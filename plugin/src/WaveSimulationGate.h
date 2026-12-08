@@ -62,6 +62,14 @@ public:
     void beat() noexcept;
     [[nodiscard]] std::chrono::steady_clock::time_point lastBeat() const noexcept;
 
+    // The speed of the last simulation that ran to the end in the process,
+    // in cell updates per second (its estimate's updates over the time from
+    // its turn to its IR; LF-Step 7: the screen estimates the time of a
+    // request over the budget from it, and says so). Empty before the
+    // first.
+    void recordSpeed (double cellUpdatesPerSecond) noexcept;
+    [[nodiscard]] std::optional<double> lastSpeed() const noexcept;
+
     // The callers holding or waiting for a turn (tests).
     [[nodiscard]] std::size_t queued() const;
     // The most callers that held a turn at once (tests: never above 1).
@@ -80,6 +88,8 @@ private:
     std::atomic<int> holders { 0 };
     std::atomic<int> mostHeld { 0 };
     std::atomic<std::int64_t> lastBeatNanoseconds { 0 };
+    // 0: none yet.
+    std::atomic<double> speed { 0.0 };
 };
 
 } // namespace spatial::plugin

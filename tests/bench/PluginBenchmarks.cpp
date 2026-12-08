@@ -9,6 +9,7 @@
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][presets]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][state]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][wave]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][wave-display]"
 
 #include "AnalysisPanel.h"
 #include "DisplayAnalysis.h"
@@ -18,6 +19,8 @@
 #include "PluginProcessor.h"
 #include "PresetManager.h"
 #include "SpaceState.h"
+#include "WaveDisplay.h"
+#include "WavePanel.h"
 
 #include <spatial/AcousticMaterial.h>
 #include <spatial/ImpulseResponseGenerator.h>
@@ -1059,6 +1062,8 @@ const char* outcomeName (spatial::WaveAcousticsOutcome outcome)
             return "not_computable";
         case Outcome::stopped:
             return "stopped";
+        case Outcome::cancelled:
+            return "cancelled";
         case Outcome::threadsUnavailable:
             return "threads_unavailable";
         case Outcome::waveFailed:
@@ -1307,4 +1312,91 @@ TEST_CASE ("Low band of several instances at once", "[report][wave]")
             printReport (label.c_str(), processors[static_cast<std::size_t> (i)]->simulation(), gaps[static_cast<std::size_t> (i)]);
         }
     }
+}
+
+// 5. The low band's display (LF-Step 7): for each factory preset with
+// Manual 200 Hz and Auto (48 kHz, stereo, Normal, the speakers; a new
+// processor each, its IR waited for), the time the management thread took
+// to make the WaveDisplay after the hand-over (WaveDisplay::analysisSeconds,
+// one run), the rows of the mode list and the memory the display keeps. Then the time to paint the low band's panel
+// with the largest display (20 paints into an image, one thread: the first,
+// then the median and the maximum of the other 19), at the width of the
+// tab at the editor's minimum and default sizes. Run under xvfb-run.
+TEST_CASE ("Low band display per factory preset", "[report][wave-display]")
+{
+    juce::ScopedJuceInitialiser_GUI juce;
+    const auto displayBytes = [] (const spatial::plugin::WaveDisplay& display) {
+        auto bytes = 0.0;
+        for (const auto* values : { &display.frequenciesHz, &display.geometricDb, &display.waveDb, &display.hybridDb })
+            bytes += static_cast<double> (values->capacity() * sizeof (double));
+        bytes += static_cast<double> (display.theory.modes.capacity() * sizeof (spatial::RoomMode));
+        bytes += static_cast<double> (display.peaks.capacity() * sizeof (spatial::SpectralPeak));
+        for (const auto& channel : display.waveChannels)
+            bytes += static_cast<double> (channel.capacity() * sizeof (float));
+        return bytes;
+    };
+
+    std::cout << "preset mode outcome crossover_hz display_ms theory_rows theory_total peak_rows display_kib\n";
+    using Mode = spatial::CrossoverMode;
+    std::shared_ptr<const spatial::plugin::WaveDisplay> largest;
+    std::unique_ptr<SpatialReverbProcessor> largestProcessor;
+    std::string largestLabel;
+    for (const auto& preset : spatial::plugin::PresetManager::factoryPresets())
+    {
+        const auto base = spatial::plugin::applyPreset (spatial::plugin::defaultSimulationSettings(), preset);
+        for (const auto& [name, settings] : { std::pair { "manual_200", withWave (base, Mode::manual, 200.0) },
+                                              std::pair { "auto", withWave (base, Mode::automatic) } })
+        {
+            auto processor = makeReadyProcessor (settings, 48000.0, 512);
+            REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+            auto& simulation = processor->simulation();
+            const auto end = Clock::now() + std::chrono::seconds (600);
+            while (simulation.waveDisplayCount() == 0 || simulation.stage() != SimulationManager::Stage::idle)
+            {
+                REQUIRE (Clock::now() < end);
+                std::this_thread::sleep_for (std::chrono::milliseconds (1));
+            }
+            const auto display = simulation.latestWaveDisplay();
+            REQUIRE (display != nullptr);
+            std::cout << std::fixed << std::setprecision (1) << '"' << preset.name << "\" " << name << ' ' << outcomeName (display->report.outcome) << ' '
+                      << display->report.crossoverHz << ' ' << display->analysisSeconds * 1000.0 << ' ' << display->theory.modes.size() << ' ' << display->theory.totalCount << ' '
+                      << display->peaks.size() << ' ' << displayBytes (*display) / 1024.0 << std::endl;
+            if (largest == nullptr || displayBytes (*display) > displayBytes (*largest))
+            {
+                largest = display;
+                largestLabel = '"' + preset.name.toStdString() + "\" " + name;
+                largestProcessor = std::move (processor);
+            }
+        }
+    }
+
+    REQUIRE (largest != nullptr);
+    // The panel shows the results while the space it edits has the low band
+    // on (makeReadyProcessor requested the settings past the processor).
+    largestProcessor->setSpaceSettingsNow (largest->settings);
+    std::cout << "painted preset width height first_ms median_ms max_ms\n";
+    spatial::plugin::WavePanel panel (*largestProcessor);
+    spatial::plugin::EditorLookAndFeel lookAndFeel;
+    panel.setLookAndFeel (&lookAndFeel);
+    // The tab's viewport less its scroll bar: the analysis panel is 400 px
+    // wide at 960 x 620 and 450 px at 1200 x 760.
+    for (const auto width : { 400 - 20 - 8 + 6, 450 - 20 - 8 + 6 })
+    {
+        panel.setSize (width, 100);
+        panel.showDisplay (largest);
+        panel.setSize (width, panel.preferredHeight());
+        std::vector<double> times;
+        for (int run = 0; run < 20; ++run)
+        {
+            const auto start = Clock::now();
+            const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), true, 1.0f);
+            times.push_back (std::chrono::duration<double, std::milli> (Clock::now() - start).count());
+            REQUIRE (image.isValid());
+        }
+        const std::vector<double> rest (times.begin() + 1, times.end());
+        REQUIRE (panel.spectrumVisible());
+        std::cout << std::fixed << std::setprecision (2) << largestLabel << ' ' << width << ' ' << panel.getHeight() << ' ' << times.front() << ' ' << medianOf (rest) << ' ' << *std::max_element (rest.begin(), rest.end())
+                  << std::endl;
+    }
+    panel.setLookAndFeel (nullptr);
 }

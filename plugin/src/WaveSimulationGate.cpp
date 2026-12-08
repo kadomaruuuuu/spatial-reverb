@@ -1,6 +1,7 @@
 #include "WaveSimulationGate.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace spatial::plugin
@@ -125,6 +126,20 @@ void WaveSimulationGate::beat() noexcept
 std::chrono::steady_clock::time_point WaveSimulationGate::lastBeat() const noexcept
 {
     return std::chrono::steady_clock::time_point (std::chrono::nanoseconds (lastBeatNanoseconds.load (std::memory_order_relaxed)));
+}
+
+void WaveSimulationGate::recordSpeed (double cellUpdatesPerSecond) noexcept
+{
+    if (std::isfinite (cellUpdatesPerSecond) && cellUpdatesPerSecond > 0.0)
+        speed.store (cellUpdatesPerSecond);
+}
+
+std::optional<double> WaveSimulationGate::lastSpeed() const noexcept
+{
+    const auto value = speed.load();
+    if (! (value > 0.0))
+        return std::nullopt;
+    return value;
 }
 
 std::size_t WaveSimulationGate::queued() const

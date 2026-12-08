@@ -20,6 +20,7 @@ add_executable(spatial_core_tests
     core/LateReverbTests.cpp
     core/MediumTests.cpp
     core/ModalAnalyzerTests.cpp
+    core/ModalSpectrumTests.cpp
     core/OrientationTests.cpp
     core/PropagationTests.cpp
     core/RandomStreamTests.cpp
@@ -124,6 +125,7 @@ if(SPATIAL_BUILD_PLUGIN)
         plugin/SimulationManagerTests.cpp
         plugin/StateTests.cpp
         plugin/WaveAcousticsPluginTests.cpp
+        plugin/WavePanelTests.cpp
         plugin/WetProcessorTests.cpp
         support/DisplayConnection.cpp)
     target_include_directories(spatial_plugin_tests PRIVATE support)

@@ -3,7 +3,8 @@
 // The acoustic analysis panel (docs/gui-design.md 5). It shows the analysis
 // SimulationManager published for the IR it offered last
 // (SimulationManager::latestAnalysis); it computes nothing itself
-// (CLAUDE.md: the GUI reads the manager's results only).
+// (CLAUDE.md: the GUI reads the manager's results only). Its second tab
+// (LF-Step 7, gui-design.md 12) is the low band's panel, in a viewport.
 
 #include "AnalysisGeometry.h"
 
@@ -16,6 +17,7 @@ namespace spatial::plugin
 {
 
 class SpatialReverbProcessor;
+class WavePanel;
 
 class AnalysisPanel final : public juce::Component,
                             public juce::TooltipClient
@@ -40,6 +42,19 @@ public:
     };
     void setView (View view);
     [[nodiscard]] View view() const noexcept { return currentView; }
+
+    // The tabs: "音響分析" and "低域".
+    enum class Tab
+    {
+        analysis,
+        wave
+    };
+    void setTab (Tab tab);
+    [[nodiscard]] Tab tab() const noexcept { return currentTab; }
+    [[nodiscard]] WavePanel& wavePanel() noexcept { return *wave; }
+    [[nodiscard]] juce::Viewport& waveViewport() noexcept { return waveView; }
+    [[nodiscard]] juce::TextButton& analysisTabButton() noexcept { return analysisTab; }
+    [[nodiscard]] juce::TextButton& waveTabButton() noexcept { return waveTab; }
     void setWaveformScale (WaveformScale scale);
     [[nodiscard]] WaveformScale waveformScale() const noexcept { return scale; }
     // A band, or every band when empty.
@@ -66,14 +81,20 @@ private:
     class BandTable;
 
     void updateControls();
+    void layoutWavePanel();
 
     SpatialReverbProcessor& processor;
     std::shared_ptr<const DisplayAnalysis> shown;
     bool shownForOlderSettings = false;
     View currentView = View::waveform;
+    Tab currentTab = Tab::analysis;
     WaveformScale scale = WaveformScale::linear;
     std::optional<std::size_t> edcBand;
 
+    juce::TextButton analysisTab;
+    juce::TextButton waveTab;
+    juce::Viewport waveView;
+    std::unique_ptr<WavePanel> wave;
     juce::TextButton waveformButton;
     juce::TextButton edcButton;
     juce::TextButton spectrumButton;

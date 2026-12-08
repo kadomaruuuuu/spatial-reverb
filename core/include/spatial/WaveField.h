@@ -248,6 +248,9 @@ enum class WaveFieldBudgetCheck
 struct WaveFieldEstimate
 {
     WaveFieldGridSummary grid;
+    // The simulation's own sample rate, 1 / dt (LF-Step 7: shown before a
+    // run, and for a request over its budget).
+    double sampleRateHz = 0.0;
     // Time steps of the room's run.
     std::size_t steps = 0;
     // The free-field reference's grid and steps; empty and 0 without it.

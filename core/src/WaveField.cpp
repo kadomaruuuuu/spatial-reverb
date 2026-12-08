@@ -267,6 +267,7 @@ WaveFieldEstimate estimatePlan (const WaveFieldRequest& request, const RunPlan& 
 {
     WaveFieldEstimate estimate;
     estimate.grid = summary (plan.grid);
+    estimate.sampleRateHz = plan.grid.sampleRateHz();
     estimate.steps = plan.sampleCount;
     countWallCells (plan.grid, request.materials, estimate);
 

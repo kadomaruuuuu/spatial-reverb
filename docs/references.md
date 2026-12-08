@@ -312,6 +312,7 @@ R2 の付録（303 ページ）は、吸音率の表の大半を、PTB の室内
 | R36 | M. Meissner, T. G. Zieliński, "Analysis of sound absorption performance of acoustic absorbers made of fibrous materials," Vibrations in Physical Systems 33(2), 2022205, 2022（DOI 10.21008/j.0860-6897.2022.2.05） | 局所反応の面の拡散入射の吸音率の閉じた式（実数のインピーダンスの式 (2)、複素数の式 (9)。acoustic-boundary-conditions.md 5、6 節） | 2〜4 ページを読んだ（2026-12-05。CC BY。https://www.ippt.pan.pl/repository/open/o8049.pdf ）。この論文は、2 つの式の出典を R6（Kuttruff の本）としている。R6 は読んでいないので、式は R36 に書かれた形をそのまま使い、R35 の表 I の値と数値で照合した。この式を「Paris の式」と呼ぶことは、Prislan と Svenšek のプレプリント（arXiv:1705.03825）の式 (4) の前後だけで確かめた。実数のインピーダンスでの最大値（約 0.951）は、この設計で式から計算した値で、文献では確かめていない |
 | R37 | M. R. Schroeder, K. H. Kuttruff, "On frequency response curves in rooms. Comparison of experimental, theoretical, and Monte Carlo results for the average frequency spacing between maxima," J. Acoust. Soc. Am. 34(1), 76–80, 1962 | シュレーダー周波数 `2000·sqrt(T60/V)`（hybrid-ir-design.md 6 節） | **原文は読んでいない。** 式と、係数の経緯（1954 年の 4000、1962 年の 2000、モードの重なり 10 と 3）は、M. Skålevik の Forum Acusticum 2011 の発表の予稿（http://www.akutek.info/Papers/MS_Schroeder_Revisited.pdf ）と、R33 の式 (3.20) による。題名と号は記憶による書誌情報で、確かめていない。M. R. Schroeder の 1996 年の短報（J. Acoust. Soc. Am. 99(5), 3240–3241）は要旨だけを読み、要旨に式はなかった。係数を 2100 とする導出もある（講義資料のプレプリント arXiv:2111.01900）。「シュレーダー周波数の 1〜4 倍が遷移域」という説明は、出典のない二次的な説明でしか見つからなかった |
 | R38 | B. Mondet, J. Brunskog, C.-H. Jeong, J. H. Rindel, "Retrieving complex surface impedances from statistical absorption coefficients," Proceedings of INTER-NOISE 2017, Hong Kong, 27–30 August 2017 | 統計吸音率から複素インピーダンスを求める問題で、解が一意に決まらないこと、受動性と因果性の制約、吸音体の種類による硬い・柔らかいの制約（acoustic-boundary-conditions.md 6.3 節。LF-Step 2b） | 会議録の論文の PDF（https://odeon.dk/pdf/BorisMondet_Internoise2017.pdf ）の本文を、文字の抽出で読んだ（2026-12-06）。書誌は DTU Orbit の記録（https://orbit.dtu.dk/en/publications/retrieving-complex-surface-impedances-from-statistical-absorption/ ）で確かめた。読んだ内容: 同じ統計吸音率を与えるインピーダンスが無数にあること（図 1。Rindel の 2011 年の指摘として）。実部が正であること（式 (3)）と因果性（式 (4)、(5)。モデルの関数で自動的に満たす）。吸音体の種類による制約（式 (22): 柔らかい材料は抵抗を `2ρ₀c₀` 以下、硬い材料は `ρ₀c₀` 以上。`ρ₀c₀`〜`2ρ₀c₀` は吸音率が最大になる値と重なるので両方に含める。式 (23)、(24): 多孔質ではリアクタンスが負、2、4 kHz の帯域で抵抗が `2ρ₀c₀` 以下）。硬い制約は膜の吸音体、微細穿孔板、流れ抵抗の高い厚い多孔質に、柔らかい制約は穿孔板と流れ抵抗の低い薄い多孔質に当てる、との記述。探索の始点 `Z = 1.6`。膜の吸音体ではよく合わなかったこと（表 3）。多孔質と穿孔板のインピーダンスは、吸音率が最大になる点の近くにあり、抵抗とリアクタンスがそれより大きいことも小さいこともある、との記述（2 節）。式 (18)〜(26) の式そのものは、抽出した文字に出ず、ページの画像では見ていない（上の内容は本文の説明から読んだ）。雑誌の版（Applied Acoustics）があるかは確かめていない |
+| R39 | SciPy の `scipy.signal.peak_prominences` の説明（SciPy v1.18.0 Manual、https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.peak_prominences.html） | スペクトルのピークの山の高さ（topographic prominence）の定義（acoustic-model.md 8.13 節の 5） | 2026-12-08 に読んだ（説明の本文と、定義の手順。手順は、ピークから左右に、より高い点か窓の端まで進み、それぞれの区間の最小を基準にして、高いほうの基準からの差を山の高さにする）。説明が挙げる出典（Wikipedia の「Topographic prominence」）は読んでいない。SciPy は使っておらず、依存も足していない。定義を写しただけで、SciPy の結果との突き合わせはしていない（テストは手で作ったスペクトルで行った） |
 
 設計で使ったが、文献で確かめていない一般的な知識:
 
@@ -395,3 +396,17 @@ LF-Step 4 では原文を読み直していない。新しい文献も足して�
 | 合成を受け付ける上限周波数の下限 `f_max ≥ √2·2^(1/3)·f_c` | この設計で導いた（遷移域の上端 `√2·f_c` が、低域 IR の平らな帯域の上端 `f_max·2^(−1/3)` に入る条件） | 下限ちょうどの `f_max` を受け付け、少し小さい値を断る（テスト 14） |
 
 ほかに使った、広く知られた方法（原文とは照合していない）: FFT による畳み込みと、巡回の回り込みを避ける 0 詰め、実数の列 2 つを 1 つの複素数の列にまとめて FFT する方法、半コサインの窓（Early と Late の窓。既存の IR の末尾のフェードと同じ形）。
+
+### 5.5 LF-Step 7 で実装に使った式（2026-12-08）
+
+LF-Step 7 で足した式は、表示のためのもの（acoustic-model.md 8.13 節）で、IR は変えない。
+
+| 式（acoustic-model.md 8.13 節） | 出典 | 製品のコードでの確かめ方 |
+|---|---|---|
+| 窓なし、0 詰めの DFT のレベル `20·log10|X[k]|`（`Δf ≤ 1 Hz`） | 広く知られた DFT の定義（原文とは照合していない） | 単位インパルスがどの周波数でも 0 dB、ビンの間隔が 1 Hz 以下、長い信号での長さ（`ModalSpectrumTests.cpp`） |
+| 表示の点のパワーの平均 | この設計で決めた（区間の端を隣の点との幾何平均にする） | 平らなスペクトルで同じ値、区間に入るビンの平均（`WavePanelTests.cpp`） |
+| 剛壁の連続のモード `f_m` と種類 | 8.6 節の連続系（R26、R25）。種類の分け方は広く使われるもの（原文とは照合していない） | 総当たりとの一致、400 Hz までの低い 200 個と全体の数、種類（`ModalSpectrumTests.cpp`） |
+| ピークの山の高さ | R39（SciPy の定義を、窓を範囲全体にして写した） | 3 dB ちょうどは残し 2.999 dB は捨てる、左右の基準、範囲の端、平らな山（`ModalSpectrumTests.cpp`） |
+| 放物線の頂点 | 広く知られた方法（原文とは照合していない） | 減衰する 2 つのモードの和で、頂点が DTFT を直接計算した最大と `Δf/10` 以内、レベルが 0.05 dB 以内（`ModalSpectrumTests.cpp`） |
+
+依存は足していない。

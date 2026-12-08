@@ -31,7 +31,7 @@ bool sameWaveAcousticsEffect (const WaveAcousticsSettings& a, const WaveAcoustic
         return false;
     if (! a.enabled)
         return true;
-    if (a.crossoverMode != b.crossoverMode)
+    if (a.crossoverMode != b.crossoverMode || a.allowOverBudget != b.allowOverBudget)
         return false;
     return a.crossoverMode == CrossoverMode::automatic || sameValue (clampCrossoverFrequency (a.crossoverHz), clampCrossoverFrequency (b.crossoverHz));
 }
@@ -57,6 +57,10 @@ WaveAcousticsPlan WaveAcousticsEngine::plan (const SimulationScene& scene, doubl
     wave.lengthSeconds = irLengthSeconds;
     wave.threadCount = threads;
     wave.budget = limits;
+    // The memory limit is never lifted (wave-acoustics-design.md 6.2).
+    if (settings.allowOverBudget)
+        wave.budget.maxCellUpdates = WaveFieldBudget::unlimited().maxCellUpdates;
+    report.budget = wave.budget;
 
     if (settings.crossoverMode == CrossoverMode::automatic)
     {

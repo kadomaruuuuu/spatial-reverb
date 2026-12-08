@@ -1,0 +1,861 @@
+#include "WavePanel.h"
+
+#include "AnalysisGeometry.h"
+#include "EditorTheme.h"
+#include "PluginProcessor.h"
+
+#include <spatial/WavWriter.h>
+
+#include <algorithm>
+#include <cmath>
+#include <span>
+
+namespace spatial::plugin
+{
+
+namespace
+{
+constexpr int rowHeight = 24;
+constexpr int rowGap = 2;
+constexpr int headingHeight = 24;
+constexpr int sidePadding = 2;
+constexpr int spectrumHeight = 190;
+constexpr int modeRowHeight = 15;
+constexpr int modeVisibleRows = 10;
+constexpr int valueRowHeight = 16;
+constexpr int valueNameWidth = 132;
+constexpr double spectrumRangeDb = 60.0;
+constexpr int crossoverModeRadioGroup = 0x5741;
+
+const juce::Colour geometricColour { 0xff9aa3b2 };
+const juce::Colour waveColour = theme::earlyPart;
+const juce::Colour hybridColour = theme::accent;
+
+juce::TextLayout makeLayout (const juce::String& text, const juce::Font& font, juce::Colour colour, float width)
+{
+    juce::AttributedString attributed;
+    attributed.append (text, font, colour);
+    attributed.setWordWrap (juce::AttributedString::byWord);
+    juce::TextLayout layout;
+    layout.createLayout (attributed, width);
+    return layout;
+}
+
+int textHeight (const juce::String& text, const juce::Font& font, int width)
+{
+    if (text.isEmpty())
+        return 0;
+    return static_cast<int> (std::ceil (makeLayout (text, font, theme::primaryText, static_cast<float> (width)).getHeight()));
+}
+
+juce::Font detailFont()
+{
+    return juce::Font (uiFont (theme::smallFontHeight + 0.5f));
+}
+
+juce::Colour toneColour (WaveStatusTone tone)
+{
+    switch (tone)
+    {
+        case WaveStatusTone::off:
+            return theme::secondaryText;
+        case WaveStatusTone::computing:
+            return theme::accent;
+        case WaveStatusTone::combined:
+            return theme::ready;
+        case WaveStatusTone::geometric:
+            return theme::warning;
+        case WaveStatusTone::error:
+            return theme::error;
+    }
+    return theme::secondaryText;
+}
+
+bool sameView (const WaveStatusView& a, const WaveStatusView& b)
+{
+    const auto sameProgress = a.progress.has_value() == b.progress.has_value()
+                           && (! a.progress || std::abs (*a.progress - *b.progress) < 0.0005);
+    return a.tone == b.tone && a.title == b.title && a.detail == b.detail && sameProgress && a.showCancel == b.showCancel
+        && a.showRecalculate == b.showRecalculate && a.showComputeOverBudget == b.showComputeOverBudget;
+}
+
+juce::String kindText (RoomModeKind kind)
+{
+    switch (kind)
+    {
+        case RoomModeKind::axial:
+            return ui ("軸");
+        case RoomModeKind::tangential:
+            return ui ("接線");
+        case RoomModeKind::oblique:
+            return ui ("斜め");
+    }
+    return {};
+}
+
+juce::String orderText (const ModeOrder& order)
+{
+    return "(" + juce::String (order[0]) + ", " + juce::String (order[1]) + ", " + juce::String (order[2]) + ")";
+}
+
+juce::String axisLabel (double frequencyHz)
+{
+    // juce::String (value, 0) would write every digit it needs.
+    return frequencyHz >= 1000.0 ? juce::String (juce::roundToInt (frequencyHz / 1000.0)) + "k" : juce::String (juce::roundToInt (frequencyHz));
+}
+} // namespace
+
+// ---- The spectra ----
+
+class WavePanel::SpectrumPlot final : public juce::Component,
+                                      public juce::SettableTooltipClient
+{
+public:
+    explicit SpectrumPlot (WavePanel& ownerIn) : owner (ownerIn)
+    {
+        setTooltip (ui ("モノラルの Wet の IR（直接音を含まない）の振幅スペクトル。個別には正規化しません（0 dB は 1 m の自由音場）。"
+                        "帯は遷移域、縦の線はクロスオーバー"));
+    }
+
+    [[nodiscard]] juce::Rectangle<float> lineArea() const
+    {
+        return getLocalBounds().toFloat().withTrimmedLeft (34.0f).withTrimmedRight (6.0f).withTrimmedTop (18.0f).withTrimmedBottom (16.0f);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = lineArea();
+        g.setColour (theme::background);
+        g.fillRect (area);
+        const auto* display = owner.shown.get();
+        if (display == nullptr || display->frequenciesHz.empty())
+        {
+            g.setColour (theme::grid);
+            g.drawRect (area, 1.0f);
+            return;
+        }
+
+        const auto lowHz = display->frequenciesHz.front();
+        const auto highHz = display->frequenciesHz.back();
+        auto highest = -200.0;
+        for (const auto* levels : { &display->geometricDb, &display->waveDb, &display->hybridDb })
+            for (const auto level : *levels)
+                if (std::isfinite (level))
+                    highest = std::max (highest, level);
+        const auto topDb = std::ceil (highest / 10.0) * 10.0;
+
+        // The transition band and the crossover.
+        const auto crossoverHz = display->report.crossoverHz;
+        if (crossoverHz > 0.0)
+        {
+            const auto left = frequencyToX (std::max (lowHz, crossoverTransitionLowerHz (crossoverHz)), lowHz, highHz, area);
+            const auto right = frequencyToX (std::min (highHz, crossoverTransitionUpperHz (crossoverHz)), lowHz, highHz, area);
+            g.setColour (theme::accent.withAlpha (0.10f));
+            g.fillRect (juce::Rectangle<float> (left, area.getY(), std::max (0.0f, right - left), area.getHeight()));
+        }
+
+        // The axes.
+        g.setFont (uiFont (theme::smallFontHeight - 1.0f));
+        for (auto db = topDb; db >= topDb - spectrumRangeDb - 1e-9; db -= 10.0)
+        {
+            const auto y = decibelsToY (db, topDb, spectrumRangeDb, area);
+            g.setColour (theme::grid);
+            g.drawHorizontalLine (juce::roundToInt (y), area.getX(), area.getRight());
+            g.setColour (theme::secondaryText);
+            g.drawText (juce::String (juce::roundToInt (db)), juce::Rectangle<float> (area.getX() - 32.0f, y - 6.0f, 28.0f, 12.0f),
+                        juce::Justification::centredRight);
+        }
+        // The unit at the right end; a frequency label that would touch it
+        // is left out (its line stays).
+        const auto unitBox = juce::Rectangle<float> (area.getRight() - 16.0f, area.getBottom() + 1.0f, 16.0f, 13.0f);
+        for (const auto frequency : { 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0 })
+        {
+            if (frequency < lowHz - 1e-9 || frequency > highHz + 1e-9)
+                continue;
+            const auto x = frequencyToX (frequency, lowHz, highHz, area);
+            g.setColour (theme::grid);
+            g.drawVerticalLine (juce::roundToInt (x), area.getY(), area.getBottom());
+            const auto label = axisLabel (frequency);
+            const auto labelWidth = 7.0f * static_cast<float> (label.length()) + 2.0f;
+            const auto box = juce::Rectangle<float> (x - 0.5f * labelWidth, area.getBottom() + 1.0f, labelWidth, 13.0f);
+            if (box.getRight() > unitBox.getX() - 2.0f)
+                continue;
+            g.setColour (theme::secondaryText);
+            g.drawText (label, box, juce::Justification::centredTop);
+        }
+        g.setColour (theme::secondaryText);
+        g.drawText ("Hz", unitBox, juce::Justification::centredRight);
+        if (crossoverHz > 0.0 && crossoverHz <= highHz)
+        {
+            const auto x = frequencyToX (crossoverHz, lowHz, highHz, area);
+            g.setColour (theme::accent.withAlpha (0.7f));
+            const float dashes[] { 4.0f, 3.0f };
+            g.drawDashedLine (juce::Line<float> (x, area.getY(), x, area.getBottom()), dashes, 2, 1.0f);
+        }
+
+        // The curves: the geometric IR under the others.
+        g.saveState();
+        g.reduceClipRegion (area.toNearestInt());
+        for (const auto& [levels, colour, width] : { std::tuple { &display->geometricDb, geometricColour, 1.2f },
+                                                     std::tuple { &display->waveDb, waveColour, 1.4f },
+                                                     std::tuple { &display->hybridDb, hybridColour, 1.6f } })
+        {
+            if (levels->empty())
+                continue;
+            const auto points = spectrumPoints (display->frequenciesHz, *levels, lowHz, highHz, topDb, spectrumRangeDb, area);
+            g.setColour (colour);
+            g.strokePath (pathThrough (points), juce::PathStrokeType (width));
+        }
+        g.restoreState();
+        g.setColour (theme::grid);
+        g.drawRect (area, 1.0f);
+
+        // The legend, above the plot.
+        g.setFont (uiFont (theme::smallFontHeight));
+        auto legend = getLocalBounds().toFloat().withTrimmedLeft (34.0f).removeFromTop (16.0f);
+        for (const auto& [levels, colour, name] : { std::tuple { &display->geometricDb, geometricColour, ui ("幾何音響") },
+                                                    std::tuple { &display->waveDb, waveColour, ui ("低域 IR") },
+                                                    std::tuple { &display->hybridDb, hybridColour, ui ("合成") } })
+        {
+            if (levels->empty())
+                continue;
+            g.setColour (colour);
+            g.fillRect (legend.removeFromLeft (10.0f).withSizeKeepingCentre (10.0f, 2.5f));
+            legend.removeFromLeft (4.0f);
+            g.drawText (name, legend.removeFromLeft (62.0f), juce::Justification::centredLeft);
+        }
+        g.setColour (theme::secondaryText);
+        g.drawFittedText (ui ("dB（0 dB = 1 m の自由音場）"), legend.toNearestInt(), juce::Justification::centredRight, 1, 0.7f);
+    }
+
+private:
+    WavePanel& owner;
+};
+
+// ---- The mode table ----
+
+class WavePanel::ModeTable final : public juce::Component
+{
+public:
+    explicit ModeTable (WavePanel& ownerIn) : owner (ownerIn) {}
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setFont (uiFont (theme::smallFontHeight));
+        const auto half = getWidth() / 2;
+        for (int row = 0; row < owner.modeRowCount(); ++row)
+        {
+            const auto y = row * modeRowHeight;
+            if (row % 2 == 1)
+            {
+                g.setColour (theme::field.withAlpha (0.35f));
+                g.fillRect (0, y, getWidth(), modeRowHeight);
+            }
+            g.setColour (theme::primaryText);
+            g.drawText (owner.theoryCell (row), juce::Rectangle<int> (4, y, half - 8, modeRowHeight), juce::Justification::centredLeft);
+            g.setColour (waveColour);
+            g.drawText (owner.peakCell (row), juce::Rectangle<int> (half + 4, y, half - 8, modeRowHeight), juce::Justification::centredLeft);
+        }
+        g.setColour (theme::panelBorder);
+        g.drawVerticalLine (half, 0.0f, static_cast<float> (getHeight()));
+    }
+
+private:
+    WavePanel& owner;
+};
+
+// ---- WavePanel ----
+
+WavePanel::WavePanel (SpatialReverbProcessor& processorIn)
+    : processor (processorIn),
+      crossover (ui ("周波数"), "Hz", "wave_crossover", 0),
+      spectrum (std::make_unique<SpectrumPlot> (*this)),
+      modeTable (std::make_unique<ModeTable> (*this))
+{
+    enabled.setButtonText (ui ("低域を波動音響（FDTD）で計算する"));
+    enabled.setComponentID ("wave_enabled");
+    enabled.setTooltip (ui ("On にすると、低い周波数を FDTD で計算し、幾何音響の IR とクロスオーバーで合成します。変えるとすぐ計算し直します"));
+    enabled.onClick = [this] { edit ([this] (WaveAcousticsSettings& settings) { settings.enabled = enabled.getToggleState(); }, true); };
+    addAndMakeVisible (enabled);
+
+    modeLabel.setText (ui ("クロスオーバー"), juce::dontSendNotification);
+    modeLabel.setFont (uiFont (theme::bodyFontHeight));
+    modeLabel.setColour (juce::Label::textColourId, theme::secondaryText);
+    addAndMakeVisible (modeLabel);
+    for (auto* button : { &automatic, &manual })
+    {
+        button->setClickingTogglesState (true);
+        button->setRadioGroupId (crossoverModeRadioGroup);
+        addAndMakeVisible (*button);
+    }
+    automatic.setButtonText ("Auto");
+    automatic.setComponentID ("wave_auto");
+    automatic.setConnectedEdges (juce::Button::ConnectedOnRight);
+    automatic.setTooltip (ui ("空間から決めます（シュレーダー周波数の 2 倍、80〜500 Hz）。予算を超えるときは 80 Hz まで下げます"));
+    manual.setButtonText ("Manual");
+    manual.setComponentID ("wave_manual");
+    manual.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    manual.setTooltip (ui ("下の周波数を使います。予算を超えるときは値を変えずに、幾何音響だけの IR にします"));
+    automatic.onClick = [this] {
+        if (automatic.getToggleState())
+            edit ([] (WaveAcousticsSettings& settings) { settings.crossoverMode = CrossoverMode::automatic; }, true);
+    };
+    manual.onClick = [this] {
+        if (manual.getToggleState())
+            edit ([] (WaveAcousticsSettings& settings) { settings.crossoverMode = CrossoverMode::manual; }, true);
+    };
+
+    crossover.slider.setRange (CrossoverSettings::minFrequencyHz, CrossoverSettings::maxFrequencyHz, 1.0);
+    crossover.slider.setSkewFactorFromMidPoint (200.0);
+    crossover.slider.setTooltip (ui ("Manual のクロスオーバー周波数（80〜500 Hz）。最後の変更から 250 ms たってから計算します"));
+    crossover.onEdit = [this] (double value) { edit ([value] (WaveAcousticsSettings& settings) { settings.crossoverHz = value; }, false); };
+    addAndMakeVisible (crossover);
+    automaticNote.setText (ui ("Auto では使いません"), juce::dontSendNotification);
+    automaticNote.setFont (uiFont (theme::smallFontHeight));
+    automaticNote.setColour (juce::Label::textColourId, theme::secondaryText);
+    addChildComponent (automaticNote);
+
+    overBudget.setButtonText (ui ("更新の回数の上限を外す"));
+    overBudget.setComponentID ("wave_allow_over_budget");
+    overBudget.setTooltip (ui ("1 回の計算の更新の回数の上限（3 × 10¹⁰ 回）を外します。メモリの上限（512 MiB）は外しません。"
+                               "大きい部屋では数分かかることがあります。外したままにしておくと、プロジェクトに保存されます"));
+    overBudget.onClick = [this] { edit ([this] (WaveAcousticsSettings& settings) { settings.allowOverBudget = overBudget.getToggleState(); }, true); };
+    addAndMakeVisible (overBudget);
+
+    cancel.setButtonText (ui ("中止"));
+    cancel.setComponentID ("wave_cancel");
+    cancel.setTooltip (ui ("低域の計算（か、その順番待ち）を止めて、幾何音響だけの IR にします。同じ設定では、再計算を押すまで計算しません"));
+    cancel.onClick = [this] { processor.cancelWaveSimulation(); };
+    recalculate.setButtonText (ui ("再計算"));
+    recalculate.setComponentID ("wave_recalculate");
+    recalculate.setTooltip (ui ("いまの設定で低域をもう一度計算します"));
+    recalculate.onClick = [this] { processor.recalculateWave(); };
+    computeOverBudget.setButtonText (ui ("予算を超えて計算する"));
+    computeOverBudget.setComponentID ("wave_compute_over_budget");
+    computeOverBudget.setTooltip (ui ("「更新の回数の上限を外す」を On にして計算します。メモリの上限は外しません"));
+    computeOverBudget.onClick = [this] { edit ([] (WaveAcousticsSettings& settings) { settings.allowOverBudget = true; }, true); };
+    for (auto* button : { &cancel, &recalculate, &computeOverBudget })
+        addChildComponent (*button);
+
+    exportWave.setButtonText (ui ("低域 IR を書き出す…"));
+    exportWave.setComponentID ("wave_export");
+    exportWave.setTooltip (ui ("低域 IR（直接音を引いたもの。合成はしない）を 32 bit float の WAV に書き出します。チャンネルは Wet の出力と同じ"));
+    exportWave.onClick = [this] { startExport(); };
+    addChildComponent (exportWave);
+
+    addChildComponent (*spectrum);
+    modeViewport.setViewedComponent (modeTable.get(), false);
+    modeViewport.setScrollBarsShown (true, false);
+    modeViewport.setScrollBarThickness (7);
+    addChildComponent (modeViewport);
+
+    showSettings();
+    update();
+}
+
+WavePanel::~WavePanel() = default;
+
+void WavePanel::edit (const std::function<void (WaveAcousticsSettings&)>& change, bool now)
+{
+    auto settings = processor.spaceSettings();
+    change (settings.waveAcoustics);
+    if (now)
+        processor.setSpaceSettingsNow (settings);
+    else
+        processor.editSpaceSettings (settings);
+    showSettings();
+    update();
+}
+
+void WavePanel::showSettings()
+{
+    const auto& settings = processor.spaceSettings().waveAcoustics;
+    enabled.setToggleState (settings.enabled, juce::dontSendNotification);
+    automatic.setToggleState (settings.crossoverMode == CrossoverMode::automatic, juce::dontSendNotification);
+    manual.setToggleState (settings.crossoverMode == CrossoverMode::manual, juce::dontSendNotification);
+    if (std::abs (crossover.value() - settings.crossoverHz) > 1e-9)
+        crossover.setValueQuietly (settings.crossoverHz);
+    overBudget.setToggleState (settings.allowOverBudget, juce::dontSendNotification);
+
+    const auto manualMode = settings.crossoverMode == CrossoverMode::manual;
+    crossover.setEnabled (settings.enabled && manualMode);
+    automaticNote.setVisible (! manualMode);
+    automatic.setEnabled (settings.enabled);
+    manual.setEnabled (settings.enabled);
+    overBudget.setEnabled (settings.enabled);
+}
+
+void WavePanel::update()
+{
+    showSettings();
+
+    auto changed = false;
+    const auto newStatus = describeWaveStatus (readWaveStatus (processor));
+    if (! sameView (newStatus, status))
+    {
+        status = newStatus;
+        changed = true;
+    }
+
+    auto& simulation = processor.simulation();
+    auto latest = simulation.latestWaveDisplay();
+    // By generation, as the analysis: the same space makes another IR at
+    // another sample rate or channel count.
+    const auto older = latest != nullptr && latest->generation != simulation.offeredGeneration();
+    if (latest != shown || older != shownForOlderSettings)
+    {
+        showDisplay (std::move (latest), older);
+        return;
+    }
+
+    if (changed)
+    {
+        resized();
+        repaint();
+    }
+}
+
+void WavePanel::showDisplay (std::shared_ptr<const WaveDisplay> display, bool forOlderSettings)
+{
+    const auto another = display != shown;
+    shown = std::move (display);
+    shownForOlderSettings = forOlderSettings;
+    values = shown != nullptr ? waveValueRows (*shown) : std::vector<WaveValueRow> {};
+    // A new list starts at its lowest mode; the message of an export is
+    // about the display it was made from.
+    if (another)
+    {
+        modeViewport.setViewPosition (0, 0);
+        exportText.clear();
+    }
+    modeTable->setSize (std::max (1, modeViewport.getWidth() - modeViewport.getScrollBarThickness()), std::max (1, modeRowCount() * modeRowHeight));
+    resized();
+    repaint();
+    spectrum->repaint();
+    modeTable->repaint();
+}
+
+int WavePanel::modeRowCount() const noexcept
+{
+    if (shown == nullptr)
+        return 0;
+    return static_cast<int> (std::max (shown->theory.modes.size(), shown->hasPeaks ? std::max<std::size_t> (shown->peaks.size(), 1) : 1));
+}
+
+juce::String WavePanel::theoryCell (int row) const
+{
+    if (shown == nullptr || row < 0 || static_cast<std::size_t> (row) >= shown->theory.modes.size())
+        return {};
+    const auto& mode = shown->theory.modes[static_cast<std::size_t> (row)];
+    return modeHertzText (mode.continuousFrequencyHz) + "  " + orderText (mode.order) + "  " + kindText (roomModeKind (mode.order));
+}
+
+juce::String WavePanel::peakCell (int row) const
+{
+    if (shown == nullptr || row < 0)
+        return {};
+    if (! shown->hasPeaks)
+        return row == 0 ? ui ("—（") + missingWaveText (shown->report) + ui ("）") : juce::String();
+    if (shown->peaks.empty())
+        return row == 0 ? ui ("—（ピークがありません）") : juce::String();
+    if (static_cast<std::size_t> (row) >= shown->peaks.size())
+        return {};
+    const auto& peak = shown->peaks[static_cast<std::size_t> (row)];
+    return modeHertzText (peak.frequencyHz) + "  " + juce::String (peak.levelDb, 1) + " dB";
+}
+
+juce::Rectangle<float> WavePanel::spectrumPlotArea() const
+{
+    return spectrum->lineArea() + spectrum->getPosition().toFloat();
+}
+
+bool WavePanel::spectrumVisible() const
+{
+    return spectrum->isVisible();
+}
+
+int WavePanel::preferredHeight() const
+{
+    int height = 0;
+    layout (false, height);
+    return height;
+}
+
+void WavePanel::layout (bool apply, int& total) const
+{
+    auto* self = const_cast<WavePanel*> (this);
+    const auto width = std::max (100, getWidth() - 2 * sidePadding);
+    auto y = 2;
+    std::vector<Heading> newHeadings;
+    const auto heading = [&] (const juce::String& text, const juce::String& note = {}) {
+        newHeadings.push_back ({ text, note, y });
+        y += headingHeight;
+    };
+    const auto row = [&] (int height) {
+        const auto area = juce::Rectangle<int> (sidePadding, y, width, height);
+        y += height + rowGap;
+        return area;
+    };
+
+    // The settings.
+    heading (ui ("設定"));
+    if (apply)
+        self->enabled.setBounds (row (rowHeight));
+    else
+        row (rowHeight);
+    {
+        auto area = row (rowHeight);
+        if (apply)
+        {
+            self->modeLabel.setBounds (area.removeFromLeft (92));
+            self->automatic.setBounds (area.removeFromLeft (64).reduced (0, 1));
+            self->manual.setBounds (area.removeFromLeft (72).reduced (0, 1));
+            area.removeFromLeft (8);
+            self->automaticNote.setBounds (area);
+        }
+    }
+    if (apply)
+    {
+        self->crossover.setBounds (row (rowHeight));
+        self->overBudget.setBounds (row (rowHeight));
+    }
+    else
+    {
+        row (rowHeight);
+        row (rowHeight);
+    }
+
+    // The state.
+    heading (ui ("状態"));
+    const auto detailHeight = textHeight (status.detail, detailFont(), width - 16);
+    const auto statusHeight = 18 + (detailHeight > 0 ? detailHeight + 4 : 0);
+    if (apply)
+        statusArea = row (statusHeight);
+    else
+        row (statusHeight);
+    if (status.progress)
+    {
+        if (apply)
+            progressArea = row (6);
+        else
+            row (6);
+    }
+    else if (apply)
+        progressArea = {};
+    const auto anyButton = status.showCancel || status.showRecalculate || status.showComputeOverBudget;
+    if (anyButton)
+    {
+        auto area = row (rowHeight);
+        if (apply)
+            for (auto* button : { &self->cancel, &self->recalculate, &self->computeOverBudget })
+            {
+                const auto shownButton = (button == &self->cancel && status.showCancel) || (button == &self->recalculate && status.showRecalculate)
+                                      || (button == &self->computeOverBudget && status.showComputeOverBudget);
+                button->setVisible (shownButton);
+                if (shownButton)
+                {
+                    const auto buttonWidth = button == &self->computeOverBudget ? 150 : 72;
+                    button->setBounds (area.removeFromLeft (std::min (buttonWidth, area.getWidth())).reduced (0, 1));
+                    area.removeFromLeft (6);
+                }
+            }
+    }
+    else if (apply)
+        for (auto* button : { &self->cancel, &self->recalculate, &self->computeOverBudget })
+            button->setVisible (false);
+
+    // The results: only with the low band on.
+    const auto resultsShown = processor.spaceSettings().waveAcoustics.enabled;
+    const auto hasDisplay = resultsShown && shown != nullptr;
+    const auto olderNote = shownForOlderSettings ? ui ("前の設定の結果") : juce::String();
+    if (apply)
+    {
+        self->spectrum->setVisible (hasDisplay);
+        self->modeViewport.setVisible (hasDisplay);
+        self->exportWave.setVisible (hasDisplay);
+        self->exportWave.setEnabled (hasDisplay && shown->hasWave && ! shown->waveChannels.empty());
+        placeholderArea = {};
+        modeNoteArea = {};
+        valuesArea = {};
+        exportTextArea = {};
+    }
+    if (resultsShown && ! hasDisplay)
+    {
+        heading (ui ("結果"));
+        if (apply)
+            placeholderArea = row (36);
+        else
+            row (36);
+    }
+    if (hasDisplay)
+    {
+        heading (ui ("周波数特性（モノラルの Wet の IR）"), olderNote);
+        if (apply)
+            self->spectrum->setBounds (row (spectrumHeight));
+        else
+            row (spectrumHeight);
+
+        heading (ui ("モード（") + hertzText (shown->modeListHighHz) + ui (" まで）"), olderNote);
+        const auto note = ui ("左は剛壁の箱の理論値（")
+                        + (shown->theory.totalCount > shown->theory.modes.size()
+                               ? juce::String (shown->theory.totalCount) + ui (" 個のうち低い ") + juce::String (shown->theory.modes.size()) + ui (" 個")
+                               : juce::String (shown->theory.totalCount) + ui (" 個"))
+                        + ui ("）、右は低域 IR のスペクトルのピーク（山の高さ 3 dB 以上")
+                        + (shown->peakCount > shown->peaks.size() ? ui ("、") + juce::String (shown->peakCount) + ui (" 個のうち低い ")
+                                                                         + juce::String (shown->peaks.size()) + ui (" 個")
+                                                                   : juce::String())
+                        + ui ("）。左右はモードと 1 対 1 には対応しません");
+        const auto noteHeight = textHeight (note, juce::Font (uiFont (theme::smallFontHeight)), width);
+        if (apply)
+            modeNoteArea = row (noteHeight);
+        else
+            row (noteHeight);
+        const auto visibleRows = std::clamp (modeRowCount(), 1, modeVisibleRows);
+        if (apply)
+        {
+            self->modeViewport.setBounds (row (visibleRows * modeRowHeight + 2));
+            self->modeTable->setSize (std::max (1, self->modeViewport.getWidth() - self->modeViewport.getScrollBarThickness()),
+                                      std::max (1, modeRowCount() * modeRowHeight));
+        }
+        else
+            row (visibleRows * modeRowHeight + 2);
+
+        heading (ui ("計算の値"), olderNote);
+        const auto valuesHeight = static_cast<int> (values.size()) * valueRowHeight;
+        if (apply)
+            valuesArea = row (valuesHeight);
+        else
+            row (valuesHeight);
+
+        heading (ui ("書き出し"));
+        if (apply)
+        {
+            auto area = row (rowHeight);
+            self->exportWave.setBounds (area.removeFromLeft (std::min (170, area.getWidth())).reduced (0, 1));
+            area.removeFromLeft (8);
+            exportTextArea = area;
+        }
+        else
+            row (rowHeight);
+    }
+
+    total = y + 6;
+    if (apply)
+        headings = std::move (newHeadings);
+}
+
+void WavePanel::resized()
+{
+    int total = 0;
+    layout (true, total);
+    if (total != lastHeight)
+    {
+        lastHeight = total;
+        if (onHeightChanged)
+            onHeightChanged();
+    }
+    repaint();
+}
+
+void WavePanel::paint (juce::Graphics& g)
+{
+    // The headings, as in the space panel.
+    for (const auto& entry : headings)
+    {
+        g.setFont (uiFont (theme::headingFontHeight, juce::Font::bold));
+        g.setColour (theme::primaryText.withAlpha (0.85f));
+        g.drawText (entry.text, sidePadding, entry.y + 4, getWidth() - 2 * sidePadding, headingHeight - 6, juce::Justification::bottomLeft);
+        if (entry.note.isNotEmpty())
+        {
+            g.setFont (uiFont (theme::smallFontHeight));
+            g.setColour (theme::warning);
+            g.drawText (entry.note, sidePadding, entry.y + 4, getWidth() - 2 * sidePadding, headingHeight - 6, juce::Justification::bottomRight);
+        }
+        g.setColour (theme::panelBorder);
+        g.drawHorizontalLine (entry.y + headingHeight - 1, static_cast<float> (sidePadding), static_cast<float> (getWidth() - sidePadding));
+    }
+
+    // The state: a dot, the title and the details.
+    if (! statusArea.isEmpty())
+    {
+        auto area = statusArea;
+        auto titleRow = area.removeFromTop (18);
+        g.setColour (toneColour (status.tone));
+        g.fillEllipse (titleRow.removeFromLeft (16).toFloat().withSizeKeepingCentre (8.0f, 8.0f));
+        g.setColour (theme::primaryText);
+        g.setFont (uiFont (theme::bodyFontHeight, juce::Font::bold));
+        g.drawText (status.title, titleRow, juce::Justification::centredLeft);
+        if (status.detail.isNotEmpty())
+        {
+            area.removeFromTop (4);
+            area.removeFromLeft (16);
+            makeLayout (status.detail, detailFont(), theme::secondaryText, static_cast<float> (area.getWidth())).draw (g, area.toFloat());
+        }
+    }
+    if (! progressArea.isEmpty() && status.progress)
+    {
+        const auto bar = progressArea.toFloat().withTrimmedLeft (16.0f);
+        g.setColour (theme::field);
+        g.fillRoundedRectangle (bar, 2.0f);
+        g.setColour (theme::accent);
+        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * static_cast<float> (*status.progress)), 2.0f);
+    }
+
+    if (! placeholderArea.isEmpty())
+    {
+        g.setColour (theme::secondaryText);
+        g.setFont (uiFont (theme::bodyFontHeight));
+        g.drawFittedText (ui ("低域を含む IR ができると、周波数特性、モードの一覧、計算の値をここに出します"), placeholderArea, juce::Justification::centredLeft, 2);
+    }
+
+    if (! modeNoteArea.isEmpty() && shown != nullptr)
+    {
+        const auto note = ui ("左は剛壁の箱の理論値（")
+                        + (shown->theory.totalCount > shown->theory.modes.size()
+                               ? juce::String (shown->theory.totalCount) + ui (" 個のうち低い ") + juce::String (shown->theory.modes.size()) + ui (" 個")
+                               : juce::String (shown->theory.totalCount) + ui (" 個"))
+                        + ui ("）、右は低域 IR のスペクトルのピーク（山の高さ 3 dB 以上")
+                        + (shown->peakCount > shown->peaks.size() ? ui ("、") + juce::String (shown->peakCount) + ui (" 個のうち低い ")
+                                                                         + juce::String (shown->peaks.size()) + ui (" 個")
+                                                                   : juce::String())
+                        + ui ("）。左右はモードと 1 対 1 には対応しません");
+        makeLayout (note, juce::Font (uiFont (theme::smallFontHeight)), theme::secondaryText, static_cast<float> (modeNoteArea.getWidth()))
+            .draw (g, modeNoteArea.toFloat());
+    }
+
+    if (! valuesArea.isEmpty())
+    {
+        auto area = valuesArea;
+        for (const auto& entry : values)
+        {
+            auto line = area.removeFromTop (valueRowHeight);
+            g.setFont (uiFont (theme::smallFontHeight));
+            g.setColour (theme::secondaryText);
+            g.drawText (entry.name, line.removeFromLeft (valueNameWidth), juce::Justification::centredLeft);
+            g.setFont (uiFont (theme::smallFontHeight + 0.5f));
+            g.setColour (theme::primaryText);
+            g.drawFittedText (entry.value, line, juce::Justification::centredLeft, 1, 0.8f);
+        }
+    }
+
+    if (! exportTextArea.isEmpty())
+    {
+        g.setFont (uiFont (theme::smallFontHeight));
+        g.setColour (theme::secondaryText);
+        const auto text = exportText.isNotEmpty() ? exportText
+                        : (shown != nullptr && shown->hasWave) ? ui ("32 bit float の WAV（") + juce::String (shown->numChannels == 1 ? "mono" : "L, R")
+                                                                     + ui ("）")
+                        : (shown != nullptr && waveLeftOut (shown->report)) ? ui ("低域を入れられなかったので、書き出せません")
+                                                                            : ui ("低域を計算していないので、書き出せません");
+        g.drawFittedText (text, exportTextArea, juce::Justification::centredLeft, 2, 0.85f);
+    }
+}
+
+juce::String WavePanel::getTooltip()
+{
+    const auto position = getMouseXYRelative();
+    if (valuesArea.contains (position))
+    {
+        const auto index = static_cast<std::size_t> ((position.y - valuesArea.getY()) / valueRowHeight);
+        if (index < values.size())
+            return values[index].tooltip;
+    }
+    if (statusArea.contains (position) && status.tone == WaveStatusTone::geometric)
+        return ui ("幾何音響だけの IR でも、空間の音は鳴ります。低域（クロスオーバーより下）のモードの響きが、幾何音響の近似のままになります");
+    return {};
+}
+
+bool WavePanel::writeWaveImpulseResponse (const WaveDisplay& display, const juce::File& file)
+{
+    if (! display.hasWave || display.waveChannels.empty())
+        return false;
+    std::vector<std::span<const float>> spans;
+    for (const auto& channel : display.waveChannels)
+        spans.emplace_back (channel);
+    const auto bytes = encodeWavFloat32 (spans, display.sampleRateHz);
+    if (bytes.empty())
+        return false;
+    // Not File::replaceWithData: it asserts when the file cannot be made (a
+    // folder the user may not write to is an ordinary case here).
+    juce::FileOutputStream out (file);
+    if (! out.openedOk() || ! out.setPosition (0) || ! out.truncate().wasOk())
+        return false;
+    if (! out.write (bytes.data(), bytes.size()))
+        return false;
+    out.flush();
+    return out.getStatus().wasOk();
+}
+
+juce::File WavePanel::exportFileFor (const juce::File& chosen)
+{
+    if (chosen == juce::File() || chosen.hasFileExtension ("wav"))
+        return chosen;
+    // Added to the whole name: a "." in it does not start an extension to
+    // replace (as the preset export, docs/gui-design.md 11).
+    return chosen.getSiblingFile (chosen.getFileName() + ".wav");
+}
+
+void WavePanel::startExport()
+{
+    if (shown == nullptr || ! shown->hasWave)
+        return;
+    juce::Component::SafePointer<WavePanel> safeThis (this);
+    auto chosen = [safeThis, display = shown] (const juce::File& file) {
+        if (safeThis != nullptr)
+            safeThis->exportChosen (display, file);
+    };
+    if (chooseExportFile)
+    {
+        chooseExportFile (std::move (chosen));
+        return;
+    }
+    chooser = std::make_unique<juce::FileChooser> (ui ("低域 IR を書き出す"),
+                                                   juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("wave-ir.wav"),
+                                                   "*.wav");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [writeChosen = std::move (chosen)] (const juce::FileChooser& finished) { writeChosen (finished.getResult()); });
+}
+
+void WavePanel::exportChosen (std::shared_ptr<const WaveDisplay> display, const juce::File& chosen)
+{
+    if (display == nullptr || chosen == juce::File())
+        return;
+    // The file chooser asked about the file as chosen. The file with ".wav"
+    // added is another one, and is not replaced without asking (a review of
+    // LF-Step 7: "take.txt" replaced take.wav without asking).
+    const auto file = exportFileFor (chosen);
+    if (file == chosen || ! file.exists())
+    {
+        exportTo (*display, file);
+        return;
+    }
+    juce::Component::SafePointer<WavePanel> safeThis (this);
+    auto answer = [safeThis, display, file] (bool overwrite) {
+        if (safeThis != nullptr && overwrite)
+            safeThis->exportTo (*display, file);
+    };
+    if (confirmOverwrite)
+    {
+        confirmOverwrite (file, std::move (answer));
+        return;
+    }
+    constexpr int overwriteResult = 1;
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                      .withTitle (ui ("低域 IR を書き出す"))
+                                      .withMessage (ui ("「") + file.getFileName() + ui ("」はすでにあります。上書きしますか？"))
+                                      .withButton (ui ("上書き"), overwriteResult)
+                                      .withButton (ui ("キャンセル"), 0)
+                                      .withAssociatedComponent (this),
+                                  [replace = std::move (answer)] (int result) { replace (result == overwriteResult); });
+}
+
+void WavePanel::exportTo (const WaveDisplay& display, const juce::File& file)
+{
+    exportText = writeWaveImpulseResponse (display, file) ? ui ("書き出しました: ") + file.getFileName()
+                                                         : ui ("書き出せませんでした: ") + file.getFullPathName();
+    repaint();
+}
+
+} // namespace spatial::plugin
