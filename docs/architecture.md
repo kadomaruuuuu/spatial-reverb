@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。LF-Step 1 で、低域の波動音響シミュレーションの剛壁の FDTD（3.1 節の表の下の 6 つ）と、4 つ目の拡張の口（6 節）を足した。LF-Step 6 で、低域をプラグインに入れる部品（3.1 節の `WaveAcousticsEngine`、3.3 節の `WaveSimulationGate`）を足した。LF-Step 7 で、音響分析パネルの低域のタブ（`WavePanel`、`WaveDisplay`、`WaveDescription`。3.3 節）を足した。
+状態: Step 0 で承認された設計（2026-12-02）。各 Step で実装したモジュールを書き足した。Step 5b でヘッドホン用の HRTF（`hrtf/`、`Hrtf`、再生の方式の切り替え）を足した。Step 6 でプラグインのコンボリューションリバーブ（3.3 節の表の上から 4 つと、`SimulationSettings`、`RayTracingPool`）を足した。Step 7 で基本の画面（`PluginEditor`、`AnalysisPanel` ほか。3.3 節）を足した。Step 8 で空間エディタ（`RoomViewport`、`RoomViewGeometry`、`DisplayPaths`。3.3 節）を足した。Step 9 でプリセットと状態の保存（`PresetManager`、`SpaceState`、`PluginState`、`PresetBar`。3.3 節、5 節）を足した。LF-Step 1 で、低域の波動音響シミュレーションの剛壁の FDTD（3.1 節の表の下の 6 つ）と、4 つ目の拡張の口（6 節）を足した。LF-Step 6 で、低域をプラグインに入れる部品（3.1 節の `WaveAcousticsEngine`、3.3 節の `WaveSimulationGate`）を足した。LF-Step 7 で、音響分析パネルの低域のタブ（`WavePanel`、`WaveDisplay`、`WaveDescription`。3.3 節）を足した。LF-Step 7c で、音場の断面の記録（`FdtdSliceRecorder`）と、空間エディタの音場（`WaveFieldView`。3.3 節）を足した。
 
 ## 1. リポジトリ構成
 
@@ -87,7 +87,7 @@ HRTF のデータは `spatial_core` に入れない。core は測定（`HrirMeas
 | `AcousticExcitation` | 点音源の係数 `4πc²Δt²/V`、8 セルへの配分、励振（直流に零点を 2 つ持つ帯域制限パルス。LF-Step 3 で正式な形にした） | 格子、位置、`s^n` の列 |
 | `AcousticReceiver` | 受音点の線形補間の重みと読み出し | 格子、位置、音圧の場 → 音圧 |
 | `ModalAnalyzer` | 剛壁の直方体の連続系と離散系のモードの周波数、モードの一覧、スペクトルのピークの検出。LF-Step 7 で、格子なしの連続のモードの一覧（種類つき）、レベルのスペクトル、山の高さで選ぶピークを足した（画面の低域のタブ用。acoustic-model.md 8.13 節） | 格子（部屋）、モードの番号 → 周波数。時系列 → ピークの周波数 |
-| `WaveField` | 低域の波動音響の入口（6 節の 4。LF-Step 1。LF-Step 2 で 6 面の材質と壁の作り方の記録を、LF-Step 3 で自由音場の参照解を足した）。LF-Step 5b で予算（`WaveFieldBudget`）と見積もり（`estimateWaveField`）を足した（wave-acoustics-design.md 6 節） | `WaveFieldRequest` → `WaveFieldResult`（作れない要求と予算を超える要求では空）。`WaveFieldRequest` → 見積もり（格子、ステップ数、更新の回数、メモリ、予算の判定） |
+| `WaveField` | 低域の波動音響の入口（6 節の 4。LF-Step 1。LF-Step 2 で 6 面の材質と壁の作り方の記録を、LF-Step 3 で自由音場の参照解を足した）。LF-Step 5b で予算（`WaveFieldBudget`）と見積もり（`estimateWaveField`）を足した（wave-acoustics-design.md 6 節）。LF-Step 7c で、要求に音場の断面（`WaveFieldSliceRequest`）を、結果にその記録（`WaveFieldSlices`）を足した（acoustic-model.md 8.15 節。記録は `FdtdSliceRecorder`） | `WaveFieldRequest` → `WaveFieldResult`（作れない要求と予算を超える要求では空）。`WaveFieldRequest` → 見積もり（格子、ステップ数、更新の回数、メモリ、予算の判定） |
 | `WaveImpulseResponseGenerator` | 低域 IR の生成（LF-Step 3。acoustic-model.md 8.11 節）: 受音点（中央と左右）、参照解の引き算、励振の除去と帯域の重み、時刻合わせとサンプルレートの変換、末尾の処理、結果の記録。LF-Step 5b で、キャッシュを通す `generateCachedWaveImpulseResponse` を足した | シーン、低域の設定 → 3 チャンネルの低域 IR と記録（作れなければ受け付けない） |
 | `SimulationCache` | 低域の計算の結果のキャッシュ（LF-Step 5b。wave-acoustics-design.md 7 節）。要求をキーに結果を持ち、件数とバイト数の上限を超えたら、いちばん長く使っていない結果から捨てる。メモリの中だけで、ロックを持たない | 要求 → 保存済みの結果（なければ空） |
 | `CrossoverFrequencyEstimator` | Auto のクロスオーバー周波数の推定と範囲（LF-Step 4）。LF-Step 5b で、予算に収まるまで 1/24 オクターブずつ下げる縮退（`fitCrossoverToBudget`）を足した | 部屋、媒質 → `f_c`。シーン、低域の設定、`f_c` → 予算に収まる `f_c`（なければ幾何音響だけ） |
@@ -218,6 +218,17 @@ LF-Step 7 で作ったもの、変えたもの（`plugin/src/`。gui-design.md 1
 | `PluginProcessor.{h,cpp}`（変更） | 中止と再計算をメッセージスレッドから呼ぶ口 |
 | `SpaceState.cpp`（変更） | 状態の `waveAcoustics.allowOverBudget` |
 | core `WaveAcousticsEngine`、`WaveField`、`ModalAnalyzer`（変更） | 更新の回数の上限を外す設定、中止の理由、確かめた予算、見積もりの内部サンプルレート、モードの一覧とスペクトルとピーク |
+
+LF-Step 7c で作ったもの、変えたもの（gui-design.md 14 節、acoustic-model.md 8.15 節、threading-model.md 2 節）:
+
+| ファイル | 内容 |
+|---|---|
+| core `FdtdSliceRecorder.{h,cpp}` | 断面の計画（ブロック、フレームのステップ、和の間隔、メモリ）と、ソルバーの作業スレッドからの記録（フレーム、周波数ごとの和）。記録を終えると `WaveFieldSlices` を作る |
+| core `WaveFieldSlices.cpp` | フレームの符号（μ 則）、断面の周波数の選び方、断面のバイト |
+| core `WaveField`、`FdtdParallelSolver`、`WaveImpulseResponseGenerator`、`WaveAcousticsEngine`、`SimulationCache`（変更） | 入口の要求と結果の断面（`WaveFieldRequest::slices`、`WaveFieldResult::slices`）と、見積もりのメモリ。ソルバーがステップごとに記録を呼ぶ。低域 IR の要求が聴取者を通る断面を記録する。キャッシュのキーとバイトと上限（48 MiB） |
+| `WaveFieldView.{h,cpp}` | 音場の選んだ値（`WaveFieldViewState`）、描かない理由、色、断面の画像、文、再生（部品に依存しない関数） |
+| `RoomViewport.{h,cpp}`、`RoomViewGeometry.h`、`PluginState.cpp`（変更） | 「音場」の層（4 つ目の層。状態の属性 `field`）、断面を描く、凡例の行 |
+| `WavePanel.{h,cpp}`、`WaveDisplay.{h,cpp}`、`PluginProcessor.h`、`PluginEditor.cpp`（変更） | 「音場の断面」の欄、表示のデータの断面、選んだ値をセッションのあいだ持つ、エディタのタイマーで再生を進める |
 
 ## 4. 依存の向き
 

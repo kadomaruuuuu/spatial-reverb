@@ -11,6 +11,7 @@
 #include <complex>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -217,6 +218,17 @@ struct WaveImpulseResponseSettings
     // The budget of the wave simulation (WaveFieldRequest::budget, LF-Step
     // 5b). The IR does not depend on it; a request over it is not computed.
     WaveFieldBudget budget;
+
+    // Record the slices of the field (LF-Step 7c; WaveFieldSliceRequest)
+    // through the listener, at waveFieldSliceFrequencies up to
+    // maximumFrequencyHz times sliceUpperRatio: the crossover f_c, with the
+    // plug-in's f_max = 2 f_c (a static_assert in WaveAcousticsEngine.cpp
+    // keeps the two together). The frequencies follow f_max, so that a
+    // result kept for a higher f_max serves a lower crossover
+    // (generateCachedWaveImpulseResponse). The plug-in records them; the
+    // CLI and the checks do not. The IR does not depend on it.
+    static constexpr double sliceUpperRatio = 0.5;
+    bool recordSlices = false;
 };
 
 struct WaveReceiver
@@ -270,6 +282,11 @@ struct WaveImpulseResponse
     // when it is above tailDecayLimitDb.
     double tailDecayDb = 0.0;
     bool lengthTooShort = false;
+
+    // The slices of the simulation (WaveImpulseResponseSettings::
+    // recordSlices), shared with the result it was made from; null without
+    // them.
+    std::shared_ptr<const WaveFieldSlices> slices;
 };
 
 // True when f_max is at most half the host's rate (clamped like
@@ -281,9 +298,11 @@ struct WaveImpulseResponse
 // The request generateWaveImpulseResponse makes: the scene's room,
 // materials, speed of sound and source; the three receivers; the settings'
 // maximum frequency and points per wavelength; the free-field reference with
-// the tail multiple 1; and the duration T_ir + (W_top's half length + the
+// the tail multiple 1; the duration T_ir + (W_top's half length + the
 // interpolation's half width + 64 samples) / fs, so that the end of the run
-// does not reach the IR (wave-acoustics-validation.md 5, item 8). Empty
+// does not reach the IR (wave-acoustics-validation.md 5, item 8); and, with
+// recordSlices, the slices through the listener with the default frames
+// and limits. Empty
 // when the scene does not satisfy the position constraints, f_max does not
 // fit the host's rate (waveBandFitsSampleRate) or no grid can be made.
 [[nodiscard]] std::optional<WaveFieldRequest> makeWaveFieldRequest (const SimulationScene& scene, const WaveImpulseResponseSettings& settings);

@@ -126,15 +126,19 @@ RoomViewport::RoomViewport (SpatialReverbProcessor& owner) : processor (owner)
         addAndMakeVisible (*button);
     }
 
-    const std::array<std::pair<juce::TextButton*, Layer>, 3> layerButtons { { { &directButton, Layer::direct },
-                                                                              { &earlyButton, Layer::early },
-                                                                              { &raysButton, Layer::rays } } };
+    const std::array<std::pair<juce::TextButton*, Layer>, roomViewLayerCount> layerButtons { { { &directButton, Layer::direct },
+                                                                                               { &earlyButton, Layer::early },
+                                                                                               { &raysButton, Layer::rays },
+                                                                                               { &fieldButton, Layer::field } } };
     styleToggle (directButton, ui ("直接音"), "room_layer_direct");
     styleToggle (earlyButton, ui ("初期反射"), "room_layer_early");
     styleToggle (raysButton, ui ("レイ"), "room_layer_rays");
+    styleToggle (fieldButton, ui ("音場"), "room_layer_field");
     directButton.setTooltip (ui ("音源から聴取者への直線"));
     earlyButton.setTooltip (ui ("IR を作った鏡像音源のうち、エネルギーの大きい 50 本。色は反射の次数"));
     raysButton.setTooltip (ui ("レイトレーシングで追った最初の 32 本のレイ（4 回目の反射まで）"));
+    fieldButton.setTooltip (ui ("低域の音場。聴取者を通る断面を、上面・正面・側面の図に出します（疑似 3D には出しません）。"
+                                "周波数ごとのレベルか、時間の動きかを、音響分析の「低域」のタブで選びます"));
     for (const auto& [button, layer] : layerButtons)
     {
         button->onClick = [this, toggled = layer] { setLayerVisible (toggled, ! isLayerVisible (toggled)); };
@@ -161,11 +165,22 @@ void RoomViewport::update()
     // those).
     auto requested = processor.requestedSpaceSettings();
     const auto spaceChanged = ! drawnSpace || ! sameRayTracingInputs (*drawnSpace, requested);
-    if (latest == paths && ! spaceChanged)
+    // The field (LF-Step 7c): its display, the choices, and why it is not
+    // drawn (the low-frequency settings, the drag).
+    auto display = processor.simulation().latestWaveDisplay();
+    const auto fieldView = processor.waveFieldView();
+    const auto absence = waveFieldAbsence (display.get(), requested, processor.isDraggingSpace(), currentView);
+    const auto fieldChanged = display != fieldShown || fieldView != drawnFieldView || absence != drawnFieldAbsence;
+    const auto pathsChanged = latest != paths || spaceChanged;
+    if (! pathsChanged && ! fieldChanged)
         return;
     paths = std::move (latest);
     drawnSpace = std::move (requested);
-    repaint();
+    fieldShown = std::move (display);
+    drawnFieldView = fieldView;
+    drawnFieldAbsence = absence;
+    if (pathsChanged || isLayerVisible (Layer::field))
+        repaint();
 }
 
 void RoomViewport::setView (RoomView view)
@@ -189,6 +204,9 @@ void RoomViewport::setLayerVisible (Layer layer, bool visible)
     layers[layerIndex (layer)] = visible;
     updateButtons();
     keepState();
+    // The field's line of the legend comes and goes with its layer.
+    if (layer == Layer::field)
+        resized();
     repaint();
 }
 
@@ -199,11 +217,14 @@ RoomViewState RoomViewport::state() const
 
 void RoomViewport::showState (const RoomViewState& state)
 {
+    const auto fieldLine = layers[layerIndex (Layer::field)] != state.layers[layerIndex (Layer::field)];
     currentView = state.view;
     layers = state.layers;
     currentCamera = state.camera.limited();
     hoveredFace.reset();
     updateButtons();
+    if (fieldLine)
+        resized();
     repaint();
 }
 
@@ -226,6 +247,7 @@ void RoomViewport::updateButtons()
     directButton.setToggleState (isLayerVisible (Layer::direct), juce::dontSendNotification);
     earlyButton.setToggleState (isLayerVisible (Layer::early), juce::dontSendNotification);
     raysButton.setToggleState (isLayerVisible (Layer::rays), juce::dontSendNotification);
+    fieldButton.setToggleState (isLayerVisible (Layer::field), juce::dontSendNotification);
 }
 
 juce::Button& RoomViewport::viewButton (RoomView view) noexcept
@@ -252,6 +274,8 @@ juce::Button& RoomViewport::layerButton (Layer layer) noexcept
             return earlyButton;
         case Layer::rays:
             return raysButton;
+        case Layer::field:
+            return fieldButton;
         case Layer::direct:
             break;
     }
@@ -311,7 +335,74 @@ juce::Font RoomViewport::legendFont()
 
 juce::Rectangle<int> RoomViewport::legendTextArea() const noexcept
 {
-    return legendArea.withTrimmedTop (2 * legendLineHeight);
+    return legendArea.withTrimmedTop ((2 + fieldLines) * legendLineHeight);
+}
+
+juce::Rectangle<int> RoomViewport::fieldLegendArea() const noexcept
+{
+    if (fieldLines == 0)
+        return {};
+    return legendArea.withTrimmedTop (2 * legendLineHeight).withHeight (fieldLines * legendLineHeight);
+}
+
+juce::Rectangle<int> RoomViewport::fieldLegendTextArea() const noexcept
+{
+    return fieldLegendArea().withTrimmedLeft (fieldColourBarWidth + 6);
+}
+
+// ---- The field ----
+
+WaveFieldAbsence RoomViewport::fieldAbsence() const
+{
+    return waveFieldAbsence (fieldShown.get(), processor.requestedSpaceSettings(), processor.isDraggingSpace(), currentView);
+}
+
+std::optional<std::size_t> RoomViewport::fieldIndex() const
+{
+    if (fieldAbsence() != WaveFieldAbsence::none)
+        return std::nullopt;
+    const auto& choice = processor.waveFieldView();
+    return choice.kind == WaveFieldKind::level ? waveFieldFrequencyIndex (*fieldShown, choice.frequencyHz) : waveFieldFrameIndex (*fieldShown, choice);
+}
+
+juce::String RoomViewport::fieldLegendText() const
+{
+    const auto absence = fieldAbsence();
+    if (absence != WaveFieldAbsence::none)
+        return waveFieldAbsenceText (absence, fieldShown.get());
+    const auto index = fieldIndex();
+    if (! index)
+        return ui ("音場はありません");
+    const auto& slices = *fieldShown->slices;
+    const auto& slice = slices.slices[*waveFieldSliceIndex (currentView)];
+    const auto kind = processor.waveFieldView().kind;
+    const auto what = kind == WaveFieldKind::level ? waveFieldFrequencyText (slices.request.frequencies[*index])
+                                                   : ui ("t = ") + waveFieldTimeText (slices.frameTimesSeconds[*index]);
+    return waveFieldScaleText (slices, kind, *index) + "   " + waveFieldPositionText (slice) + "   " + what;
+}
+
+std::array<juce::Point<float>, 4> RoomViewport::fieldCorners (const RoomViewGeometry& view, const WaveFieldSlice& slice) const
+{
+    const auto dimensions = processor.spaceSettings().scene.room.dimensions();
+    const std::array<double, 3> lengths { dimensions.widthM, dimensions.depthM, dimensions.heightM };
+    const auto at = [&] (double alongA, double alongB) {
+        std::array<double, 3> coordinates {};
+        coordinates[slice.axes[0]] = alongA;
+        coordinates[slice.axes[1]] = alongB;
+        coordinates[slice.normalAxis] = slice.positionM;
+        return toPoint (view.project ({ coordinates[0], coordinates[1], coordinates[2] }));
+    };
+    const auto lengthA = lengths[slice.axes[0]];
+    const auto lengthB = lengths[slice.axes[1]];
+    return { at (0.0, 0.0), at (lengthA, 0.0), at (lengthA, lengthB), at (0.0, lengthB) };
+}
+
+juce::Rectangle<float> RoomViewport::fieldArea() const
+{
+    if (! isLayerVisible (Layer::field) || ! fieldIndex())
+        return {};
+    const auto corners = fieldCorners (geometry(), fieldShown->slices->slices[*waveFieldSliceIndex (currentView)]);
+    return juce::Rectangle<float>::findAreaContainingPoints (corners.data(), static_cast<int> (corners.size()));
 }
 
 float RoomViewport::pathAlpha() const
@@ -396,6 +487,9 @@ std::vector<RoomViewport::DrawnLine> RoomViewport::layerLines (Layer layer) cons
             for (const auto& ray : paths->rays)
                 lines.push_back ({ project (ray.pointsM), rayColour.withMultipliedAlpha (0.55f * alpha), 1.0f });
             break;
+        case Layer::field:
+            // Not lines (paintField).
+            break;
     }
     return lines;
 }
@@ -410,6 +504,10 @@ void RoomViewport::paint (juce::Graphics& g)
     g.saveState();
     g.reduceClipRegion (drawing);
     paintFaces (g, view);
+    // The field over the faces, under the edges, the paths and the objects.
+    if (isLayerVisible (Layer::field))
+        paintField (g, view);
+    paintEdges (g, view);
     paintPaths (g);
     paintObjects (g, view);
     g.restoreState();
@@ -436,10 +534,14 @@ void RoomViewport::paintFaces (juce::Graphics& g, const RoomViewGeometry& view) 
         if (face == gridFace)
             paintGrid (g, view);
     }
+}
 
-    // The edges. In a 2D view the walls seen edge-on are the frame's sides,
-    // drawn in their material's colour.
-    for (const auto face : order)
+void RoomViewport::paintEdges (juce::Graphics& g, const RoomViewGeometry& view) const
+{
+    // In a 2D view the walls seen edge-on are the frame's sides, drawn in
+    // their material's colour.
+    const auto& room = processor.spaceSettings().scene.room;
+    for (const auto face : view.facesFarToNear())
     {
         const auto outline = polygon (view, view.faceCorners (face));
         if (view.isEdgeOn (face))
@@ -454,6 +556,55 @@ void RoomViewport::paintFaces (juce::Graphics& g, const RoomViewGeometry& view) 
             g.strokePath (outline, juce::PathStrokeType (1.0f));
         }
     }
+}
+
+void RoomViewport::paintField (juce::Graphics& g, const RoomViewGeometry& view) const
+{
+    const auto index = fieldIndex();
+    if (! index)
+        return;
+    const auto& slices = *fieldShown->slices;
+    const auto sliceIndex = *waveFieldSliceIndex (currentView);
+    const auto kind = processor.waveFieldView().kind;
+    const FieldImageKey key { &slices, sliceIndex, kind, *index };
+    if (fieldImageKey != key)
+    {
+        fieldImage = waveFieldImage (slices, sliceIndex, kind, *index);
+        fieldImageKey = key;
+    }
+    if (! fieldImage.isValid())
+        return;
+
+    // Pixel (a, b) is block (a, b): the image's corners go to the plane's
+    // points (0, 0), (A n d_A, 0) and (0, B n d_B), and the room's section
+    // clips the blocks that reach past it.
+    const auto& slice = slices.slices[sliceIndex];
+    const auto extent = waveFieldImageExtentM (slices, sliceIndex, kind);
+    const auto corners = fieldCorners (view, slice);
+    const auto dimensions = processor.spaceSettings().scene.room.dimensions();
+    const std::array<double, 3> lengths { dimensions.widthM, dimensions.depthM, dimensions.heightM };
+    const auto fraction = [&] (std::size_t side) { return lengths[slice.axes[side]] > 0.0 ? extent[side] / lengths[slice.axes[side]] : 1.0; };
+    const auto alongA = corners[1] - corners[0];
+    const auto alongB = corners[3] - corners[0];
+    const auto endA = corners[0] + alongA * static_cast<float> (fraction (0));
+    const auto endB = corners[0] + alongB * static_cast<float> (fraction (1));
+    const auto width = static_cast<float> (fieldImage.getWidth());
+    const auto height = static_cast<float> (fieldImage.getHeight());
+    const auto transform = juce::AffineTransform::fromTargetPoints (0.0f, 0.0f, corners[0].x, corners[0].y, width, 0.0f, endA.x, endA.y, 0.0f, height,
+                                                                    endB.x, endB.y);
+    juce::Path section;
+    section.startNewSubPath (corners[0]);
+    for (std::size_t i = 1; i < corners.size(); ++i)
+        section.lineTo (corners[i]);
+    section.closeSubPath();
+    g.saveState();
+    g.reduceClipRegion (section);
+    // Opaque: an image is drawn with the opacity of the colour set last
+    // (the faces' fills, 7 to 32 %).
+    g.setOpacity (1.0f);
+    g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+    g.drawImageTransformed (fieldImage, transform);
+    g.restoreState();
 }
 
 void RoomViewport::paintGrid (juce::Graphics& g, const RoomViewGeometry& view) const
@@ -643,6 +794,36 @@ void RoomViewport::paintLegend (juce::Graphics& g) const
                     second, juce::Justification::centredLeft, true);
     }
 
+    // The field's lines (LF-Step 7c): a colour bar, the scale, the plane's
+    // position and the frequency or the time; or why it is not drawn. The
+    // text wraps onto the lines resized reserved for it.
+    if (fieldLines > 0)
+    {
+        area.removeFromTop (fieldLines * legendLineHeight);
+        const auto text = fieldLegendText();
+        if (fieldIndex())
+        {
+            const auto bar = fieldLegendArea().removeFromTop (legendLineHeight).removeFromLeft (fieldColourBarWidth).toFloat().withSizeKeepingCentre (
+                static_cast<float> (fieldColourBarWidth), 8.0f);
+            const auto timeKind = processor.waveFieldView().kind == WaveFieldKind::time;
+            constexpr int steps = 32;
+            const auto stepWidth = bar.getWidth() / static_cast<float> (steps);
+            for (auto step = 0; step < steps; ++step)
+            {
+                const auto t = (static_cast<double> (step) + 0.5) / steps;
+                g.setColour (timeKind ? waveFieldSignedColour (2.0 * t - 1.0) : waveFieldLevelColour (t));
+                g.fillRect (bar.getX() + stepWidth * static_cast<float> (step), bar.getY(), stepWidth + 0.5f, bar.getHeight());
+            }
+            g.setColour (theme::secondaryText);
+            g.drawFittedText (text, fieldLegendTextArea(), juce::Justification::topLeft, fieldLines, 1.0f);
+        }
+        else
+        {
+            g.setColour (theme::warning);
+            g.drawFittedText (text, fieldLegendArea(), juce::Justification::topLeft, fieldLines, 1.0f);
+        }
+    }
+
     // While the lines are faint, what they mean; else how to use the view.
     // Both wrap onto the lines resized reserved for them.
     const auto note = oldPathsNote();
@@ -659,7 +840,7 @@ void RoomViewport::resized()
         return static_cast<int> (std::ceil (juce::GlyphArrangement::getStringWidth (font, button.getButtonText()))) + 20;
     };
     const std::array<juce::TextButton*, 4> viewButtons { &perspectiveButton, &topButton, &frontButton, &sideButton };
-    const std::array<juce::TextButton*, 3> layerButtons { &directButton, &earlyButton, &raysButton };
+    const std::array<juce::TextButton*, roomViewLayerCount> layerButtons { &directButton, &earlyButton, &raysButton, &fieldButton };
     auto viewsWidth = 0;
     for (const auto* button : viewButtons)
         viewsWidth += naturalWidth (*button) + buttonGap;
@@ -718,7 +899,35 @@ void RoomViewport::resized()
             textLines = lines;
             break;
         }
-    legendArea = area.removeFromBottom (legendLineHeight * (2 + textLines));
+    // The field's lines while its layer is on: enough for its longest text
+    // (every reason, and a frequency or a time with the widest numbers)
+    // right of the colour bar, or across the line for a reason.
+    fieldLines = 0;
+    if (isLayerVisible (Layer::field))
+    {
+        std::vector<std::pair<juce::String, float>> fieldTexts;
+        for (const auto absence : { WaveFieldAbsence::perspective, WaveFieldAbsence::dragging, WaveFieldAbsence::lowBandOff,
+                                    WaveFieldAbsence::otherSettings, WaveFieldAbsence::waiting, WaveFieldAbsence::noField })
+            fieldTexts.emplace_back (waveFieldAbsenceText (absence, nullptr), width);
+        WaveDisplay leftOut (processor.spaceSettings());
+        leftOut.report.outcome = WaveAcousticsOutcome::hybridFailed;
+        WaveDisplay notComputed (processor.spaceSettings());
+        notComputed.report.outcome = WaveAcousticsOutcome::overBudget;
+        for (const auto* display : { &leftOut, &notComputed })
+            fieldTexts.emplace_back (waveFieldAbsenceText (WaveFieldAbsence::noField, display), width);
+        const auto barred = width - static_cast<float> (fieldColourBarWidth + 6);
+        const WaveFieldSliceFrequency widest { 999.9, { { 99, 99, 99 }, { 99, 99, 99 } } };
+        fieldTexts.emplace_back ("-400" + ui ("〜") + "-370 dB   z = 99.99 m   " + waveFieldFrequencyText (widest), barred);
+        fieldTexts.emplace_back (waveFieldScaleText (WaveFieldSlices {}, WaveFieldKind::time, 0) + "   z = 99.99 m   t = " + waveFieldTimeText (0.2), barred);
+        fieldLines = maxLegendTextLines;
+        for (auto lines = 1; lines < maxLegendTextLines; ++lines)
+            if (std::all_of (fieldTexts.begin(), fieldTexts.end(), [&] (const auto& entry) { return fitsInLines (textFont, entry.first, entry.second, lines); }))
+            {
+                fieldLines = lines;
+                break;
+            }
+    }
+    legendArea = area.removeFromBottom (legendLineHeight * (2 + fieldLines + textLines));
     area.removeFromBottom (4);
     drawing = area;
 }

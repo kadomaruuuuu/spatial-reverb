@@ -417,6 +417,14 @@ std::optional<WaveFieldRequest> makeWaveFieldRequest (const SimulationScene& sce
         return std::nullopt;
     const auto marginSamples = static_cast<double> (taps.size() / 2 + BandLimitedInterpolator::defaultHalfWidth + leadAllowanceSamples);
     request.durationSeconds = wetTimeFrame (scene, settings.lengthSeconds).lengthSeconds + marginSamples / grid->sampleRateHz();
+    if (settings.recordSlices)
+    {
+        WaveFieldSliceRequest slices;
+        slices.throughM = scene.listener.positionM;
+        slices.frequencies = waveFieldSliceFrequencies (request.room, request.speedOfSoundMetresPerSecond,
+                                                        settings.maximumFrequencyHz * WaveImpulseResponseSettings::sliceUpperRatio);
+        request.slices = std::move (slices);
+    }
     return request;
 }
 
@@ -506,6 +514,7 @@ WaveImpulseResponse buildWaveImpulseResponse (const SimulationScene& scene, cons
     for (std::size_t channel = 0; channel < irChannelCount; ++channel)
         response.receivers[channel] = { request.receiverPositionsM[channel], receivers[channel].clamped };
     response.accepted = true;
+    response.slices = result.slices;
     response.sampleRateHz = hostRate;
     response.timeFrame = frame;
     response.band = band;

@@ -163,6 +163,7 @@ std::optional<WaveDisplay> makeWaveDisplay (const SimulationSettings& settings, 
                                                        : std::vector<IrChannel> { IrChannel::left, IrChannel::right };
         for (const auto channel : channels)
             display.waveChannels.push_back (wave->channels[channelIndex (channel)]);
+        display.slices = wave->slices;
     }
     if (stopped())
         return std::nullopt;

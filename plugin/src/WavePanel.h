@@ -5,19 +5,23 @@
 // the IR is the geometric one, Cancel and Recalculate, the spectra of the
 // geometric, low-frequency and hybrid IRs, the mode list, the values of the
 // computation and the export of the low-frequency IR. LF-Step 7b
-// (gui-design.md 13) added the audition and the decay of the low bands. It shows what
+// (gui-design.md 13) added the audition and the decay of the low bands,
+// LF-Step 7c (gui-design.md 14) the choices of the field that the room view
+// draws (the kind, the frequency, the playback and the time). It shows what
 // SimulationManager published (the offered report and the WaveDisplay) and
 // computes nothing itself (CLAUDE.md: the GUI reads the manager's results
 // only). The panel scrolls inside a viewport of the analysis panel.
 
 #include "SpacePanel.h"
 #include "WaveDescription.h"
+#include "WaveFieldView.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace spatial::plugin
@@ -79,6 +83,18 @@ public:
     [[nodiscard]] juce::String theoryCell (int row) const;
     [[nodiscard]] juce::String peakCell (int row) const;
     [[nodiscard]] const juce::String& exportMessage() const noexcept { return exportText; }
+    // The field's choices (LF-Step 7c): shown with the display; the kind
+    // buttons, the frequencies of the display (the box's items are their
+    // indexes + 1), the playback and the time.
+    [[nodiscard]] bool fieldVisible() const;
+    [[nodiscard]] juce::TextButton& fieldKindButton (WaveFieldKind kind) noexcept { return kind == WaveFieldKind::level ? fieldLevel : fieldTime; }
+    [[nodiscard]] juce::ComboBox& fieldFrequencyBox() noexcept { return fieldFrequency; }
+    [[nodiscard]] juce::TextButton& fieldPlayButton() noexcept { return fieldPlay; }
+    [[nodiscard]] juce::Slider& fieldTimeSlider() noexcept { return fieldTimeBar; }
+    // The text under the choices (what the colours mean, or why there is no
+    // field), and the time shown.
+    [[nodiscard]] juce::String fieldNote() const;
+    [[nodiscard]] juce::String fieldTimeText() const;
 
     // Chooses the file to export to and calls back with it (an empty file:
     // cancelled). It asks before it chooses a file that exists. Null: an
@@ -124,6 +140,10 @@ private:
     };
 
     void layout (bool apply, int& height) const;
+    // Shows the processor's field choices in the controls; fills the
+    // frequency box again for another display.
+    void showFieldChoices();
+    void changeFieldView (const std::function<void (WaveFieldViewState&)>& change);
     void edit (const std::function<void (WaveAcousticsSettings&)>& change, bool now);
     void setAudition (WaveAudition audition);
     void showSettings();
@@ -161,6 +181,15 @@ private:
     std::unique_ptr<ModeTable> modeTable;
     juce::Viewport modeViewport;
     std::unique_ptr<juce::FileChooser> chooser;
+    juce::TextButton fieldLevel;
+    juce::TextButton fieldTime;
+    juce::ComboBox fieldFrequency;
+    juce::TextButton fieldPlay;
+    juce::Slider fieldTimeBar;
+    // What the controls show: the display whose frequencies the box lists,
+    // and the choices.
+    const WaveDisplay* fieldListed = nullptr;
+    std::optional<WaveFieldViewState> fieldShownView;
 
     // Where the layout put what the panel paints itself.
     mutable std::vector<Heading> headings;
@@ -171,6 +200,8 @@ private:
     mutable juce::Rectangle<int> valuesArea;
     mutable juce::Rectangle<int> exportTextArea;
     mutable juce::Rectangle<int> decayTableArea;
+    mutable juce::Rectangle<int> fieldNoteArea;
+    mutable juce::Rectangle<int> fieldTimeArea;
 };
 
 } // namespace spatial::plugin

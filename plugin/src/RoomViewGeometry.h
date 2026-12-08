@@ -70,12 +70,13 @@ struct ViewCamera
 
 // What the room view shows, kept by the processor and saved in the
 // plug-in's state (the owner's decision in Step 9; not in the presets): the
-// view, the layers (direct sound, early reflections, sample rays) and the
-// camera.
+// view, the layers (direct sound, early reflections, sample rays, and the
+// field of the low band from LF-Step 7c) and the camera.
+inline constexpr std::size_t roomViewLayerCount = 4;
 struct RoomViewState
 {
     RoomView view = RoomView::perspective;
-    std::array<bool, 3> layers { true, true, false };
+    std::array<bool, roomViewLayerCount> layers { true, true, false, false };
     ViewCamera camera;
 };
 

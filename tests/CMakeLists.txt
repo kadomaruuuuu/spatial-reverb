@@ -33,6 +33,7 @@ add_executable(spatial_core_tests
     core/VersionTests.cpp
     core/WaveAcousticsEngineTests.cpp
     core/WaveBudgetTests.cpp
+    core/WaveFieldSliceTests.cpp
     core/WaveFieldTests.cpp
     core/WaveImpulseResponseTests.cpp
     core/WavWriterTests.cpp)
@@ -125,6 +126,7 @@ if(SPATIAL_BUILD_PLUGIN)
         plugin/SimulationManagerTests.cpp
         plugin/StateTests.cpp
         plugin/WaveAcousticsPluginTests.cpp
+        plugin/WaveFieldTests.cpp
         plugin/WavePanelTests.cpp
         plugin/WetProcessorTests.cpp
         support/DisplayConnection.cpp)

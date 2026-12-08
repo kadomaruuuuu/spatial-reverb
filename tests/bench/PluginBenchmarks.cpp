@@ -10,6 +10,7 @@
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][state]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][wave]"
 //   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][wave-display]"
+//   build/release/tests/spatial_plugin_bench_artefacts/Release/spatial_plugin_bench "[report][wave-slices]"
 
 #include "AnalysisPanel.h"
 #include "DisplayAnalysis.h"
@@ -18,12 +19,15 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "PresetManager.h"
+#include "RoomViewport.h"
 #include "SpaceState.h"
 #include "WaveDisplay.h"
 #include "WavePanel.h"
 
 #include <spatial/AcousticMaterial.h>
 #include <spatial/ImpulseResponseGenerator.h>
+#include <spatial/WaveAcousticsEngine.h>
+#include <spatial/WaveImpulseResponseGenerator.h>
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -1357,7 +1361,12 @@ TEST_CASE ("Low band display per factory preset", "[report][wave-display]")
     };
     std::vector<Switch> switches;
 
-    std::cout << "preset mode outcome crossover_hz display_ms theory_rows theory_total peak_rows decay_bands display_kib\n";
+    // The slices of the field (LF-Step 7c), which the display shares with
+    // the cache: their bytes as the cache counts them.
+    const auto sliceBytes = [] (const spatial::plugin::WaveDisplay& display) {
+        return display.slices != nullptr ? static_cast<double> (display.slices->bytes()) : 0.0;
+    };
+    std::cout << "preset mode outcome crossover_hz display_ms theory_rows theory_total peak_rows decay_bands display_kib slices_kib\n";
     using Mode = spatial::CrossoverMode;
     std::shared_ptr<const spatial::plugin::WaveDisplay> largest;
     std::unique_ptr<SpatialReverbProcessor> largestProcessor;
@@ -1381,7 +1390,8 @@ TEST_CASE ("Low band display per factory preset", "[report][wave-display]")
             REQUIRE (display != nullptr);
             std::cout << std::fixed << std::setprecision (1) << '"' << preset.name << "\" " << name << ' ' << outcomeName (display->report.outcome) << ' '
                       << display->report.crossoverHz << ' ' << display->analysisSeconds * 1000.0 << ' ' << display->theory.modes.size() << ' ' << display->theory.totalCount << ' '
-                      << display->peaks.size() << ' ' << display->decayBandCount << ' ' << displayBytes (*display) / 1024.0 << std::endl;
+                      << display->peaks.size() << ' ' << display->decayBandCount << ' ' << displayBytes (*display) / 1024.0 << ' '
+                      << sliceBytes (*display) / 1024.0 << std::endl;
             if (std::string_view (name) == "auto" && display->report.outcome == spatial::WaveAcousticsOutcome::combined)
             {
                 using spatial::plugin::WaveAudition;
@@ -1455,4 +1465,121 @@ TEST_CASE ("Low band display per factory preset", "[report][wave-display]")
                   << std::endl;
     }
     panel.setLookAndFeel (nullptr);
+
+    // The field in the room view (LF-Step 7c) of the same display, at the
+    // room view's sizes in the editor's minimum and default sizes: the top,
+    // front and side views, a map and a frame. The first paint makes the
+    // image of the plane (a pixel per block); the next ones draw the image
+    // kept. Then a frame per paint, as the playback does.
+    REQUIRE (largest->slices != nullptr);
+    std::cout << "field preset width height view kind first_ms median_ms max_ms\n";
+    spatial::plugin::RoomViewport view (*largestProcessor);
+    view.setLookAndFeel (&lookAndFeel);
+    view.setLayerVisible (spatial::plugin::RoomViewport::Layer::field, true);
+    using spatial::plugin::RoomView;
+    using spatial::plugin::WaveFieldKind;
+    const auto viewName = [] (RoomView which) { return which == RoomView::top ? "top" : (which == RoomView::front ? "front" : "side"); };
+    for (const auto& [width, height] : { std::pair { 246, 380 }, std::pair { 416, 520 } })
+    {
+        view.setSize (width, height);
+        for (const auto which : { RoomView::top, RoomView::front, RoomView::side })
+        {
+            view.setView (which);
+            for (const auto kind : { WaveFieldKind::level, WaveFieldKind::time })
+            {
+                largestProcessor->setWaveFieldView ({ kind, 0.0, false, 100 });
+                view.update();
+                REQUIRE (view.fieldAbsence() == spatial::plugin::WaveFieldAbsence::none);
+                std::vector<double> times;
+                for (int run = 0; run < 20; ++run)
+                {
+                    const auto start = Clock::now();
+                    const auto image = view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f);
+                    times.push_back (std::chrono::duration<double, std::milli> (Clock::now() - start).count());
+                    REQUIRE (image.isValid());
+                }
+                const std::vector<double> rest (times.begin() + 1, times.end());
+                std::cout << std::fixed << std::setprecision (2) << "field " << largestLabel << ' ' << width << ' ' << height << ' ' << viewName (which) << ' '
+                          << (kind == WaveFieldKind::level ? "level" : "time") << ' ' << times.front() << ' ' << medianOf (rest) << ' '
+                          << *std::max_element (rest.begin(), rest.end()) << std::endl;
+            }
+        }
+        // Playing: each paint a new frame (its image made anew).
+        view.setView (RoomView::top);
+        std::vector<double> times;
+        for (std::size_t frame = 0; frame < largest->slices->frameTimesSeconds.size(); ++frame)
+        {
+            largestProcessor->setWaveFieldView ({ WaveFieldKind::time, 0.0, true, frame });
+            view.update();
+            const auto start = Clock::now();
+            const auto image = view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f);
+            times.push_back (std::chrono::duration<double, std::milli> (Clock::now() - start).count());
+            REQUIRE (image.isValid());
+        }
+        std::cout << std::fixed << std::setprecision (2) << "field " << largestLabel << ' ' << width << ' ' << height << " top frames " << times.size() << ' '
+                  << medianOf (times) << ' ' << *std::max_element (times.begin(), times.end()) << std::endl;
+    }
+    view.setLookAndFeel (nullptr);
+}
+
+// The slices of the field (LF-Step 7c; docs/wave-acoustics-benchmark.md
+// 16): for each factory preset at Manual 200 Hz and Auto (48 kHz, the
+// plug-in's thread count and budget), the low-frequency IR without and with
+// the slices (generateWaveImpulseResponse: the room's run, the reference and
+// the IR), five times each in turn, and the shortest of each. Then what the
+// slices are: the frames, the blocks, the frequencies, the steps between the
+// sums and their memory.
+TEST_CASE ("Low band with and without the slices per factory preset", "[report][wave-slices]")
+{
+    using Mode = spatial::CrossoverMode;
+    const spatial::WaveAcousticsEngine engine (spatial::WaveFieldBudget {}, SimulationManager::defaultWaveThreadCount());
+    std::cout << "threads " << engine.threadCount() << '\n';
+    std::cout << "preset mode crossover_hz f_max_hz cells steps frames frame_block level_block frequencies sum_interval recording_mib result_mib "
+                 "without_ms with_ms increase_percent\n";
+    for (const auto& preset : spatial::plugin::PresetManager::factoryPresets())
+    {
+        const auto base = spatial::plugin::applyPreset (spatial::plugin::defaultSimulationSettings(), preset);
+        for (const auto& [name, settings] : { std::pair { "manual_200", withWave (base, Mode::manual, 200.0) },
+                                              std::pair { "auto", withWave (base, Mode::automatic) } })
+        {
+            const auto plan = engine.plan (settings.scene, settings.irLengthSeconds, settings.waveAcoustics, 48000.0);
+            const auto label = std::string ("\"") + preset.name.toStdString() + "\" " + name;
+            if (! plan.proceeds)
+            {
+                std::cout << label << " not computed" << std::endl;
+                continue;
+            }
+            auto with = plan.waveSettings;
+            with.recordSlices = true;
+            auto without = with;
+            without.recordSlices = false;
+            const auto estimate = spatial::estimateWaveField (*spatial::makeWaveFieldRequest (settings.scene, with));
+            REQUIRE (estimate.has_value());
+
+            std::vector<double> withoutMs;
+            std::vector<double> withMs;
+            std::shared_ptr<const spatial::WaveFieldSlices> slices;
+            for (auto repeat = 0; repeat < 5; ++repeat)
+                for (const auto record : { false, true })
+                {
+                    const auto start = Clock::now();
+                    const auto response = spatial::generateWaveImpulseResponse (settings.scene, record ? with : without);
+                    const auto ms = std::chrono::duration<double, std::milli> (Clock::now() - start).count();
+                    REQUIRE (response.accepted);
+                    (record ? withMs : withoutMs).push_back (ms);
+                    if (record)
+                        slices = response.slices;
+                }
+            REQUIRE (slices != nullptr);
+            const auto shortestWithout = *std::min_element (withoutMs.begin(), withoutMs.end());
+            const auto shortestWith = *std::min_element (withMs.begin(), withMs.end());
+            constexpr double mib = 1024.0 * 1024.0;
+            std::cout << std::fixed << std::setprecision (1) << label << ' ' << plan.report.crossoverHz << ' ' << with.maximumFrequencyHz << ' '
+                      << estimate->grid.cellCount << ' ' << estimate->steps << ' ' << slices->frameTimesSeconds.size() << ' ' << slices->frameBlock << ' '
+                      << slices->levelBlock << ' ' << slices->request.frequencies.size() << ' ' << slices->sumInterval << ' ' << std::setprecision (2)
+                      << static_cast<double> (estimate->sliceRecordingBytes) / mib << ' ' << static_cast<double> (estimate->sliceResultBytes) / mib << ' '
+                      << std::setprecision (1) << shortestWithout << ' ' << shortestWith << ' ' << std::setprecision (2)
+                      << 100.0 * (shortestWith - shortestWithout) / shortestWithout << std::endl;
+        }
+    }
 }

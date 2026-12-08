@@ -16,7 +16,9 @@ constexpr const char* presetTag = "Preset";
 constexpr const char* roomViewTag = "RoomView";
 
 constexpr std::array<const char*, 4> viewNames { "perspective", "top", "front", "side" };
-constexpr std::array<const char*, 3> layerNames { "direct", "early", "rays" };
+// "field": the low band's field (LF-Step 7c); a state saved before it has
+// no attribute and keeps the layer off.
+constexpr std::array<const char*, roomViewLayerCount> layerNames { "direct", "early", "rays", "field" };
 
 // The shortest text that reads back to the same double (XmlElement's own
 // double attributes keep fewer digits).

@@ -96,6 +96,8 @@ void SpatialReverbEditor::refresh()
         roomView.showState (reverb.roomViewState());
     }
     headerBar.update();
+    // The low band's field plays one frame per tick (LF-Step 7c).
+    advanceWaveFieldPlayback (reverb);
     roomView.update();
     analysisPanel.update();
 
