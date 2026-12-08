@@ -7,7 +7,9 @@
 #include <spatial/WavWriter.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <span>
 
 namespace spatial::plugin
@@ -28,6 +30,7 @@ constexpr double spectrumRangeDb = 60.0;
 constexpr int crossoverModeRadioGroup = 0x5741;
 constexpr int auditionRadioGroup = 0x5742;
 constexpr int decayBandRadioGroup = 0x5743;
+constexpr int fieldKindRadioGroup = 0x5744;
 constexpr int auditionLabelWidth = 92;
 constexpr int decayPlotHeight = 150;
 constexpr int decayRowHeight = 16;
@@ -480,6 +483,53 @@ WavePanel::WavePanel (SpatialReverbProcessor& processorIn)
     exportWave.onClick = [this] { startExport(); };
     addChildComponent (exportWave);
 
+    // The field (LF-Step 7c): the kind, the frequency, the playback and the
+    // time, kept by the processor for the session.
+    for (const auto& [button, kind, text, id] : { std::tuple { &fieldLevel, WaveFieldKind::level, ui ("周波数"), "wave_field_level" },
+                                                  std::tuple { &fieldTime, WaveFieldKind::time, ui ("時間"), "wave_field_time" } })
+    {
+        button->setButtonText (text);
+        button->setComponentID (id);
+        button->setClickingTogglesState (true);
+        button->setRadioGroupId (fieldKindRadioGroup);
+        button->onClick = [this, clicked = button, chosen = kind] {
+            if (clicked->getToggleState())
+                changeFieldView ([chosen] (WaveFieldViewState& state) { state.kind = chosen; });
+        };
+        addChildComponent (*button);
+    }
+    fieldLevel.setConnectedEdges (juce::Button::ConnectedOnRight);
+    fieldTime.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    fieldLevel.setTooltip (ui ("周波数ごとのレベルの分布（その周波数の定常の応答。1 m の自由音場が 0 dB）"));
+    fieldTime.setTooltip (ui ("励振の中心から 200 ms までの音圧の動き（1 ms ごと）"));
+    fieldFrequency.setComponentID ("wave_field_frequency");
+    fieldFrequency.setTooltip (ui ("剛壁の箱の低いモード 16 個の周波数と、20 Hz から 1/6 オクターブごとの周波数（クロスオーバー周波数まで）"));
+    fieldFrequency.onChange = [this] {
+        const auto id = fieldFrequency.getSelectedId();
+        if (id <= 0 || fieldListed == nullptr || fieldListed->slices == nullptr)
+            return;
+        const auto& frequencies = fieldListed->slices->request.frequencies;
+        const auto q = static_cast<std::size_t> (id - 1);
+        if (q < frequencies.size())
+            changeFieldView ([hertz = frequencies[q].frequencyHz] (WaveFieldViewState& state) { state.frequencyHz = hertz; });
+    };
+    addChildComponent (fieldFrequency);
+    fieldPlay.setComponentID ("wave_field_play");
+    fieldPlay.setClickingTogglesState (false);
+    fieldPlay.setTooltip (ui ("画面の更新 1 回（30 分の 1 秒）に 1 フレームずつ、繰り返して動かします"));
+    fieldPlay.onClick = [this] { changeFieldView ([] (WaveFieldViewState& state) { state.playing = ! state.playing; }); };
+    addChildComponent (fieldPlay);
+    fieldTimeBar.setComponentID ("wave_field_time_slider");
+    fieldTimeBar.setSliderStyle (juce::Slider::LinearHorizontal);
+    fieldTimeBar.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    fieldTimeBar.setRange (0.0, 1.0, 1.0);
+    fieldTimeBar.setTooltip (ui ("励振の中心からの時間"));
+    fieldTimeBar.onValueChange = [this] {
+        const auto frame = static_cast<std::size_t> (std::max (0.0, fieldTimeBar.getValue()));
+        changeFieldView ([frame] (WaveFieldViewState& state) { state.frame = frame; });
+    };
+    addChildComponent (fieldTimeBar);
+
     addChildComponent (*spectrum);
     modeViewport.setViewedComponent (modeTable.get(), false);
     modeViewport.setScrollBarsShown (true, false);
@@ -597,6 +647,93 @@ void WavePanel::update()
         resized();
         repaint();
     }
+    // The field's choices (the playback moves the time).
+    showFieldChoices();
+}
+
+void WavePanel::changeFieldView (const std::function<void (WaveFieldViewState&)>& change)
+{
+    auto state = processor.waveFieldView();
+    change (state);
+    processor.setWaveFieldView (state);
+    showFieldChoices();
+}
+
+void WavePanel::showFieldChoices()
+{
+    const auto& state = processor.waveFieldView();
+    const auto* display = shown.get();
+    const auto withSlices = display != nullptr && display->slices != nullptr;
+    // The box lists the frequencies of the display shown.
+    if (display != fieldListed)
+    {
+        fieldListed = display;
+        fieldFrequency.clear (juce::dontSendNotification);
+        if (withSlices)
+            for (const auto q : waveFieldFrequencyIndexes (*display))
+                fieldFrequency.addItem (waveFieldFrequencyText (display->slices->request.frequencies[q]), static_cast<int> (q) + 1);
+        const auto frames = withSlices ? display->slices->frameTimesSeconds.size() : 0;
+        fieldTimeBar.setRange (0.0, std::max (1.0, static_cast<double> (frames) - 1.0), 1.0);
+        fieldTimeBar.setEnabled (frames > 1);
+        fieldShownView.reset();
+    }
+    if (fieldShownView == state)
+        return;
+    // The kind changes the controls and the note, the frequency the note's
+    // scale (its lines too, maybe): both lay the panel out again.
+    const auto relaid = ! fieldShownView || fieldShownView->kind != state.kind || std::bit_cast<std::uint64_t> (fieldShownView->frequencyHz) != std::bit_cast<std::uint64_t> (state.frequencyHz);
+    fieldShownView = state;
+    fieldLevel.setToggleState (state.kind == WaveFieldKind::level, juce::dontSendNotification);
+    fieldTime.setToggleState (state.kind == WaveFieldKind::time, juce::dontSendNotification);
+    const auto frequency = withSlices ? waveFieldFrequencyIndex (*display, state.frequencyHz) : std::nullopt;
+    fieldFrequency.setSelectedId (frequency ? static_cast<int> (*frequency) + 1 : 0, juce::dontSendNotification);
+    fieldPlay.setButtonText (state.playing ? ui ("停止") : ui ("再生"));
+    const auto frame = withSlices ? waveFieldFrameIndex (*display, state) : std::nullopt;
+    fieldTimeBar.setValue (frame ? static_cast<double> (*frame) : 0.0, juce::dontSendNotification);
+    if (relaid)
+        resized();
+    else
+        repaint (fieldTimeArea);
+}
+
+bool WavePanel::fieldVisible() const
+{
+    return fieldLevel.isVisible();
+}
+
+juce::String WavePanel::fieldTimeText() const
+{
+    if (shown == nullptr || shown->slices == nullptr)
+        return {};
+    const auto frame = waveFieldFrameIndex (*shown, processor.waveFieldView());
+    return frame ? waveFieldTimeText (shown->slices->frameTimesSeconds[*frame]) : juce::String();
+}
+
+juce::String WavePanel::fieldNote() const
+{
+    if (shown == nullptr)
+        return {};
+    if (shown->slices == nullptr)
+        return shown->hasWave ? ui ("音場はありません") : ui ("音場はありません（") + missingWaveText (shown->report) + ui ("）");
+    const auto& slices = *shown->slices;
+    auto note = ui ("聴取者を通る 3 つの断面（") + waveFieldPositionText (slices.slices[0]) + ui ("、") + waveFieldPositionText (slices.slices[1])
+              + ui ("、") + waveFieldPositionText (slices.slices[2]) + ui ("）を、部屋の図の「音場」で上面・正面・側面の図に出します。");
+    const auto cells = [] (std::size_t n) {
+        return n > 1 ? ui ("。") + juce::String (static_cast<int> (n)) + " × " + juce::String (static_cast<int> (n)) + ui (" セルの平均") : juce::String();
+    };
+    if (processor.waveFieldView().kind == WaveFieldKind::level)
+    {
+        const auto index = waveFieldFrequencyIndex (*shown, processor.waveFieldView().frequencyHz);
+        note += ui ("色はその周波数のレベル（1 m の自由音場が 0 dB）で、3 つの断面のいちばん高い所（音源の近くを除く）から ")
+              + juce::String (juce::roundToInt (waveFieldLevelSpanDb)) + ui (" dB の幅")
+              + (index ? ui ("（") + waveFieldScaleText (slices, WaveFieldKind::level, *index) + ui ("）") : juce::String()) + cells (slices.levelBlock) + ui ("。");
+    }
+    else
+        note += ui ("励振の中心から ")
+              + (slices.frameTimesSeconds.empty() ? juce::String ("0 ms") : waveFieldTimeText (slices.frameTimesSeconds.back()))
+              + ui (" までの音圧を 1 ms ごとに出します。正は暖色、負は寒色で、濃さは全体でいちばん大きい所（音源の近くを除く）から ")
+              + juce::String (juce::roundToInt (waveFieldTimeSpanDb)) + ui (" dB の幅") + cells (slices.frameBlock) + ui ("。");
+    return note;
 }
 
 void WavePanel::showDisplay (std::shared_ptr<const WaveDisplay> display, bool forOlderSettings)
@@ -616,6 +753,7 @@ void WavePanel::showDisplay (std::shared_ptr<const WaveDisplay> display, bool fo
     // The band chosen stays, within the bands of the new display.
     if (shown != nullptr && shown->decayBandCount > 0)
         setDecayBand (std::min (selectedDecayBand, shown->decayBandCount - 1));
+    showFieldChoices();
     resized();
     repaint();
     spectrum->repaint();
@@ -825,6 +963,15 @@ void WavePanel::layout (bool apply, int& total) const
         self->modeViewport.setVisible (hasDisplay);
         self->exportWave.setVisible (hasDisplay);
         self->exportWave.setEnabled (hasDisplay && shown->hasWave && ! shown->waveChannels.empty());
+        const auto withField = hasDisplay && shown->slices != nullptr;
+        const auto timeKind = processor.waveFieldView().kind == WaveFieldKind::time;
+        self->fieldLevel.setVisible (withField);
+        self->fieldTime.setVisible (withField);
+        self->fieldFrequency.setVisible (withField && ! timeKind);
+        self->fieldPlay.setVisible (withField && timeKind);
+        self->fieldTimeBar.setVisible (withField && timeKind);
+        fieldNoteArea = {};
+        fieldTimeArea = {};
         placeholderArea = {};
         modeNoteArea = {};
         valuesArea = {};
@@ -867,6 +1014,41 @@ void WavePanel::layout (bool apply, int& total) const
                 decayTableArea = row (lines * decayRowHeight);
             else
                 row (lines * decayRowHeight);
+        }
+
+        // The field (LF-Step 7c).
+        heading (ui ("音場の断面"), olderNote);
+        if (shown->slices != nullptr)
+        {
+            {
+                auto area = row (rowHeight);
+                if (apply)
+                {
+                    self->fieldLevel.setBounds (area.removeFromLeft (64).reduced (0, 1));
+                    self->fieldTime.setBounds (area.removeFromLeft (56).reduced (0, 1));
+                }
+            }
+            auto area = row (rowHeight);
+            if (apply)
+            {
+                if (processor.waveFieldView().kind == WaveFieldKind::time)
+                {
+                    self->fieldPlay.setBounds (area.removeFromLeft (64).reduced (0, 1));
+                    area.removeFromLeft (8);
+                    fieldTimeArea = area.removeFromRight (56);
+                    self->fieldTimeBar.setBounds (area);
+                }
+                else
+                    self->fieldFrequency.setBounds (area.removeFromLeft (std::min (320, area.getWidth())).reduced (0, 1));
+            }
+        }
+        {
+            const auto fieldText = fieldNote();
+            const auto fieldHeight = textHeight (fieldText, juce::Font (uiFont (theme::smallFontHeight)), width);
+            if (apply)
+                fieldNoteArea = row (fieldHeight);
+            else
+                row (fieldHeight);
         }
 
         heading (ui ("モード（") + hertzText (shown->modeListHighHz) + ui (" まで）"), olderNote);
@@ -1025,6 +1207,16 @@ void WavePanel::paint (juce::Graphics& g)
             g.drawFittedText (ui ("低域 IR、合成: —（") + missingWaveText (shown->report) + ui ("）"), area.removeFromTop (decayRowHeight),
                               juce::Justification::centredLeft, 1, 0.8f);
         }
+    }
+
+    if (! fieldNoteArea.isEmpty())
+        makeLayout (fieldNote(), juce::Font (uiFont (theme::smallFontHeight)), theme::secondaryText, static_cast<float> (fieldNoteArea.getWidth()))
+            .draw (g, fieldNoteArea.toFloat());
+    if (! fieldTimeArea.isEmpty())
+    {
+        g.setFont (uiFont (theme::bodyFontHeight));
+        g.setColour (theme::primaryText);
+        g.drawText (fieldTimeText(), fieldTimeArea, juce::Justification::centredRight);
     }
 
     if (! valuesArea.isEmpty())

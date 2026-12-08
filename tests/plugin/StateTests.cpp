@@ -262,6 +262,43 @@ TEST_CASE ("A state of Steps 6-8 (the parameters alone) restores the parameters 
     CHECK (sameRoomView (processor.roomViewState(), RoomViewState {}));
 }
 
+// LF-Step 7c: the room view's field layer is saved with the other layers
+// (attribute "field"); a state saved before it has no such attribute and
+// keeps the layer off. The field's choices (the kind, the frequency, the
+// playback and the time) are kept for the session only, never saved
+// (the owner's decision, 2026-12-08).
+TEST_CASE ("The room view's field layer is saved in the state, the field's choices are not", "[plugin][state][field]")
+{
+    SpatialReverbProcessor first (testOptions());
+    const RoomViewState view { RoomView::front, { true, false, false, true }, { 30.0, 20.0, 1.25 } };
+    first.setRoomViewState (view);
+    const auto withDefaultChoices = stateOf (first);
+    first.setWaveFieldView ({ WaveFieldKind::time, 63.0, true, 17 });
+    const auto state = stateOf (first);
+    CHECK (state == withDefaultChoices);
+
+    const auto xml = xmlOf (state);
+    REQUIRE (xml != nullptr);
+    const auto* element = xml->getChildByName ("RoomView");
+    REQUIRE (element != nullptr);
+    CHECK (element->getBoolAttribute ("field", false));
+
+    SpatialReverbProcessor second (testOptions());
+    load (second, state);
+    CHECK (sameRoomView (second.roomViewState(), view));
+    CHECK (second.waveFieldView() == WaveFieldViewState {});
+
+    // A state written before LF-Step 7c: the other layers as saved, the
+    // field off.
+    auto older = xmlOf (state);
+    REQUIRE (older != nullptr);
+    older->getChildByName ("RoomView")->removeAttribute ("field");
+    SpatialReverbProcessor third (testOptions());
+    third.setRoomViewState ({ RoomView::top, { true, true, true, true }, {} });
+    load (third, binaryOf (*older));
+    CHECK (sameRoomView (third.roomViewState(), { RoomView::front, { true, false, false, false }, view.camera }));
+}
+
 TEST_CASE ("A newer state is read as far as its items are known", "[plugin][state]")
 {
     SpatialReverbProcessor first (testOptions());

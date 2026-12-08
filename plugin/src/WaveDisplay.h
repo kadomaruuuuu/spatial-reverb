@@ -131,6 +131,10 @@ struct WaveDisplay
     // --wave-ir writes them. Empty unless hasWave.
     std::vector<std::vector<float>> waveChannels;
 
+    // The slices of the field (LF-Step 7c; docs/gui-design.md 14), shared
+    // with the cache. Null unless hasWave.
+    std::shared_ptr<const WaveFieldSlices> slices;
+
     // The time it took on the management thread.
     double analysisSeconds = 0.0;
 };

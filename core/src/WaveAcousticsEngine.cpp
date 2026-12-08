@@ -10,6 +10,9 @@ namespace spatial
 
 namespace
 {
+// The slices' frequencies reach the crossover (WaveImpulseResponseSettings::
+// sliceUpperRatio).
+static_assert (WaveImpulseResponseSettings::sliceUpperRatio * CrossoverSettings::defaultWaveMaximumRatio == 1.0);
 bool sameValue (double a, double b) noexcept
 {
     return ! (a < b) && ! (b < a);
@@ -53,6 +56,9 @@ WaveAcousticsPlan WaveAcousticsEngine::plan (const SimulationScene& scene, doubl
         return result;
 
     auto& wave = result.waveSettings;
+    // The slices are always recorded with the low band (owner's decision,
+    // 2026-12-08: showing them computes nothing again).
+    wave.recordSlices = true;
     wave.sampleRateHz = sampleRateHz;
     wave.lengthSeconds = irLengthSeconds;
     wave.threadCount = threads;

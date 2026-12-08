@@ -14,6 +14,7 @@ add_library(spatial_core STATIC
     src/FdtdBoundaryCondition.cpp
     src/FdtdGrid.cpp
     src/FdtdParallelSolver.cpp
+    src/FdtdSliceRecorder.cpp
     src/FdtdSolver.cpp
     src/Fft.cpp
     src/Geometry.cpp
@@ -36,6 +37,7 @@ add_library(spatial_core STATIC
     src/Version.cpp
     src/WaveAcousticsEngine.cpp
     src/WaveField.cpp
+    src/WaveFieldSlices.cpp
     src/WaveImpulseResponseGenerator.cpp
     src/WavWriter.cpp)
 add_library(spatial::core ALIAS spatial_core)

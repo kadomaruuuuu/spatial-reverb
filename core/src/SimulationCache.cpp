@@ -17,18 +17,34 @@ bool sameMaterials (const WaveFieldRequest& a, const WaveFieldRequest& b)
     return true;
 }
 
-// Every compared field but the maximum frequency and the duration.
+// The slices' settings but their frequencies (which the plug-in derives
+// from the maximum frequency, as the duration; LF-Step 7c).
+bool sameSliceSettings (const WaveFieldRequest& a, const WaveFieldRequest& b)
+{
+    if (a.slices.has_value() != b.slices.has_value())
+        return false;
+    if (! a.slices)
+        return true;
+    const auto& x = *a.slices;
+    const auto& y = *b.slices;
+    return x.throughM == y.throughM && x.frameIntervalSeconds == y.frameIntervalSeconds && x.frameEndSeconds == y.frameEndSeconds
+           && x.maxFrameBytes == y.maxFrameBytes && x.maxLevelBytes == y.maxLevelBytes;
+}
+
+// Every compared field but the maximum frequency, the duration and the
+// slices' frequencies.
 bool sameScene (const WaveFieldRequest& a, const WaveFieldRequest& b)
 {
     return a.room == b.room && sameMaterials (a, b) && a.speedOfSoundMetresPerSecond == b.speedOfSoundMetresPerSecond
            && a.sourcePositionM == b.sourcePositionM && a.receiverPositionsM == b.receiverPositionsM
            && a.pointsPerWavelength == b.pointsPerWavelength && a.freeFieldReference == b.freeFieldReference
-           && a.freeFieldTailMultiple == b.freeFieldTailMultiple;
+           && a.freeFieldTailMultiple == b.freeFieldTailMultiple && sameSliceSettings (a, b);
 }
 
 bool sameRequest (const WaveFieldRequest& a, const WaveFieldRequest& b)
 {
-    return sameScene (a, b) && a.maximumFrequencyHz == b.maximumFrequencyHz && a.durationSeconds == b.durationSeconds;
+    return sameScene (a, b) && a.maximumFrequencyHz == b.maximumFrequencyHz && a.durationSeconds == b.durationSeconds
+           && (! a.slices || a.slices->frequencies == b.slices->frequencies);
 }
 } // namespace
 
@@ -94,7 +110,7 @@ std::size_t SimulationCache::resultBytes (const WaveFieldResult& result) noexcep
         samples += signal.size();
     for (const auto& signal : result.freeFieldSignals)
         samples += signal.size();
-    return samples * sizeof (double);
+    return samples * sizeof (double) + (result.slices != nullptr ? result.slices->bytes() : 0);
 }
 
 } // namespace spatial

@@ -4,6 +4,7 @@
 #include "spatial/AcousticReceiver.h"
 #include "spatial/FdtdGrid.h"
 #include "spatial/FdtdParallelSolver.h"
+#include "spatial/FdtdSliceRecorder.h"
 #include "spatial/Fft.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <utility>
 
@@ -148,6 +150,8 @@ struct RunPlan
     double tailSeconds = 0.0;
     double referenceSeconds = 0.0;
     std::size_t referenceSamples = 0;
+    // The slices to record (LF-Step 7c).
+    std::optional<FdtdSlicePlan> slices;
 };
 
 bool validAbsorption (const AcousticMaterial& material) noexcept
@@ -181,7 +185,7 @@ std::optional<RunPlan> planRun (const WaveFieldRequest& request)
         if (! insideRoom (position, request.room))
             return std::nullopt;
 
-    RunPlan plan { std::move (*grid), {}, 0, std::nullopt, {}, 0.0, 0.0, 0.0, 0.0, 0.0, 0 };
+    RunPlan plan { std::move (*grid), {}, 0, std::nullopt, {}, 0.0, 0.0, 0.0, 0.0, 0.0, 0, std::nullopt };
     plan.pulse = differencedLowPassPulse (plan.grid.sampleRateHz(), excitationCutoffRatio * request.maximumFrequencyHz);
     if (plan.pulse.empty())
         return std::nullopt;
@@ -198,6 +202,16 @@ std::optional<RunPlan> planRun (const WaveFieldRequest& request)
     if (! (afterExcitationSamples <= samplesLeft))
         return std::nullopt;
     plan.sampleCount = plan.pulse.size() + static_cast<std::size_t> (afterExcitationSamples);
+
+    if (request.slices)
+    {
+        if (! insideRoom (request.slices->throughM, request.room))
+            return std::nullopt;
+        plan.slices = planFdtdSlices (plan.grid, *request.slices, request.sourcePositionM, plan.pulse.size(), plan.sampleCount,
+                                      request.maximumFrequencyHz);
+        if (! plan.slices)
+            return std::nullopt;
+    }
 
     // The free-field reference (hybrid-ir-design.md 4.2, 4.3): its length
     // and its box.
@@ -276,7 +290,13 @@ WaveFieldEstimate estimatePlan (const WaveFieldRequest& request, const RunPlan& 
     const auto roomSignals = receivers * plan.sampleCount * doubleBytes;
     const auto wallCells = estimate.wallCellCount * 3 * sizeof (std::size_t);
     const auto wallState = estimate.wallFaceCount * BoundaryFit::maxBranches * 3 * doubleBytes;
-    const auto roomPhase = plan.grid.pressureMemoryBytes() + wallCells + wallState + roomSignals;
+    if (plan.slices)
+    {
+        estimate.sliceRecordingBytes = plan.slices->recordingBytes;
+        estimate.sliceResultBytes = plan.slices->resultBytes;
+    }
+    const auto roomPhase =
+        plan.grid.pressureMemoryBytes() + wallCells + wallState + roomSignals + estimate.sliceRecordingBytes + estimate.sliceResultBytes;
     estimate.cellUpdates = static_cast<std::uint64_t> (plan.grid.cellCount()) * static_cast<std::uint64_t> (plan.sampleCount);
     estimate.memoryBytes = roomPhase;
 
@@ -285,7 +305,8 @@ WaveFieldEstimate estimatePlan (const WaveFieldRequest& request, const RunPlan& 
         estimate.referenceGrid = summary (*plan.referenceGrid);
         estimate.referenceSteps = plan.referenceSamples;
         estimate.cellUpdates += static_cast<std::uint64_t> (plan.referenceGrid->cellCount()) * static_cast<std::uint64_t> (plan.referenceSamples);
-        const auto referencePhase = plan.referenceGrid->pressureMemoryBytes() + roomSignals + receivers * plan.referenceSamples * doubleBytes;
+        const auto referencePhase = plan.referenceGrid->pressureMemoryBytes() + roomSignals + receivers * plan.referenceSamples * doubleBytes
+                                  + estimate.sliceResultBytes;
         estimate.memoryBytes = std::max (roomPhase, referencePhase);
     }
 
@@ -380,7 +401,17 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
             roomProgress = progress;
     }
 
-    auto run = runFdtdParallel (grid, admittances, source, receivers, sampleCount, request.threadCount, keepGoing, roomProgress);
+    // The slices are recorded during the room's run only; their recording
+    // is freed before the reference's.
+    std::optional<FdtdSliceRecorder> recorder;
+    if (plan->slices)
+        recorder.emplace (grid, std::move (*plan->slices), request.threadCount);
+    auto run = runFdtdParallel (grid, admittances, source, receivers, sampleCount, request.threadCount, keepGoing, roomProgress,
+                                recorder ? &*recorder : nullptr);
+    std::shared_ptr<const WaveFieldSlices> slices;
+    if (recorder && run.completed)
+        slices = std::make_shared<const WaveFieldSlices> (recorder->finish (source.signal()));
+    recorder.reset();
 
     WaveFieldResult result;
     result.receiverSignals = std::move (run.receiverSignals);
@@ -390,6 +421,7 @@ std::optional<WaveFieldResult> simulateWaveField (const WaveFieldRequest& reques
     result.excitation = source.signal();
     result.grid = summary (grid);
     result.walls = std::move (walls);
+    result.slices = std::move (slices);
     result.completed = run.completed;
     result.solverVersion = waveFieldSolverVersion;
 

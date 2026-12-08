@@ -28,6 +28,7 @@ target_sources(spatial_plugin_code INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/StatusDescription.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WaveDescription.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WaveDisplay.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/WaveFieldView.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WavePanel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WaveSimulationGate.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WetProcessor.cpp")

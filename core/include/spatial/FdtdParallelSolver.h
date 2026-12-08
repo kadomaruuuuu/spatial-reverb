@@ -17,6 +17,8 @@
 namespace spatial
 {
 
+class FdtdSliceRecorder;
+
 // The solver of the wave simulation (simulateWaveField; LF-Step 5,
 // docs/fdtd-numerical-scheme.md 15): the update of FdtdSolver with the
 // memory layout and the loops rearranged, on one or more threads. FdtdSolver
@@ -50,7 +52,8 @@ namespace spatial
 //   2. barrier; each thread corrects the wall cells of its range;
 //   3. barrier; advance returns on the calling thread.
 // The workers then wait at a third barrier for the next advance (or the
-// destructor). The barriers are SpinYieldBarrier: std::barrier until
+// destructor). A slices' recorder (setRecorder) reads p^n at the start of
+// phase 1 on every thread. The barriers are SpinYieldBarrier: std::barrier until
 // 2026-12-07, whose waits were very slow on macOS with more threads than
 // processors (docs/wave-acoustics-benchmark.md 12). With one thread there
 // are no workers and no barriers.
@@ -90,6 +93,13 @@ public:
     // at a time.
     void advance (std::span<const FdtdCellWeight> injection, double amountPa) noexcept;
     void advance() noexcept { advance ({}, 0.0); }
+
+    // The slices' recorder (LF-Step 7c): at the start of each step (phase 1)
+    // every thread passes p^n to recorder->observe with its index, before
+    // it updates its planes. p^n is not written during the step, so the
+    // fields stay the same to the bit. Set it before the first advance; null
+    // records nothing.
+    void setRecorder (FdtdSliceRecorder* recorder) noexcept { sliceRecorder = recorder; }
 
     // Doubles of wall state (the same as FdtdSolver::wallStateSize).
     [[nodiscard]] std::size_t wallStateSize() const noexcept { return wallState.size(); }
@@ -154,6 +164,7 @@ private:
     // Set by advance before the first barrier, read by the workers after it.
     std::span<const FdtdCellWeight> stepInjection;
     double stepAmount = 0.0;
+    FdtdSliceRecorder* sliceRecorder = nullptr;
     bool stopping = false;
     SpinYieldBarrier stepBarrier;
     std::vector<std::thread> workers;
@@ -163,9 +174,12 @@ private:
 // samples, completion and calls of keepGoing and progress (on the calling
 // thread, between the steps). threadCount is clamped as in the solver. The
 // workers are started for the run and stopped before it returns, also when
-// keepGoing stops it.
+// keepGoing stops it. A recorder, if given, observes p^0 .. p^{N-1} (the
+// last on the calling thread after the last step, when the run completes);
+// its threadCount must be at least the solver's.
 [[nodiscard]] FdtdRunResult runFdtdParallel (const FdtdGrid& grid, const FdtdWalls& walls, const AcousticExcitation& source,
                                              std::span<const AcousticReceiver> receivers, std::size_t sampleCount, std::size_t threadCount,
-                                             const std::function<bool()>& keepGoing = {}, const std::function<void (double)>& progress = {});
+                                             const std::function<bool()>& keepGoing = {}, const std::function<void (double)>& progress = {},
+                                             FdtdSliceRecorder* recorder = nullptr);
 
 } // namespace spatial

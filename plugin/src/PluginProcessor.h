@@ -4,6 +4,7 @@
 #include "PresetManager.h"
 #include "SimulationManager.h"
 #include "SpaceState.h"
+#include "WaveFieldView.h"
 #include "WetProcessor.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -183,6 +184,12 @@ public:
     [[nodiscard]] const RoomViewState& roomViewState() const noexcept { return roomView; }
     void setRoomViewState (const RoomViewState& state);
 
+    // The choices of the low band's field (LF-Step 7c, WaveFieldView.h):
+    // kept for the session while the editor is closed, never saved (the
+    // owner's decision, 2026-12-08). Message thread.
+    [[nodiscard]] const WaveFieldViewState& waveFieldView() const noexcept { return fieldView; }
+    void setWaveFieldView (const WaveFieldViewState& state) { fieldView = state; }
+
     // Counts the loads of a state or a preset; the editor then reads the
     // space and the room view state again.
     [[nodiscard]] std::uint64_t loadCount() const noexcept { return loads; }
@@ -281,6 +288,7 @@ private:
     // said it was modified (it then stays modified until the next preset).
     std::optional<SimulationSettings> presetBaseline;
     RoomViewState roomView;
+    WaveFieldViewState fieldView;
     std::uint64_t loads = 0;
 
     // What getStateInformation saves (any thread), and a loaded state that

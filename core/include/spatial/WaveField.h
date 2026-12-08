@@ -2,6 +2,7 @@
 
 #include "spatial/AcousticImpedanceModel.h"
 #include "spatial/AcousticMaterial.h"
+#include "spatial/ModalAnalyzer.h"
 #include "spatial/RoomModel.h"
 #include "spatial/Vec3.h"
 
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -51,6 +53,56 @@ struct WaveFieldBudget
     {
         return { std::numeric_limits<std::uint64_t>::max(), std::numeric_limits<std::size_t>::max() };
     }
+};
+
+// A frequency of the slices' level maps (LF-Step 7c; WaveFieldSliceRequest).
+struct WaveFieldSliceFrequency
+{
+    double frequencyHz = 0.0;
+    // The rigid box's modes at this frequency (several when they coincide,
+    // as in a cube); empty for a point of the 1/6-octave series.
+    std::vector<ModeOrder> modes;
+
+    bool operator== (const WaveFieldSliceFrequency&) const = default;
+};
+
+// The slices of the field to record during the room's run (LF-Step 7c,
+// docs/wave-acoustics-design.md 9.1; owner's decision, 2026-12-08): the
+// three planes of cells through the cell that contains throughM, normal to
+// z (xy), y (xz) and x (yz). On them it keeps
+// - frames: the pressure every frameIntervalSeconds from the excitation's
+//   centre up to frameEndSeconds (not included), 8 bits per value
+//   (encodeWaveFieldFrame);
+// - level maps: for each frequency, the level of the pressure relative to
+//   the free field 1 m from the source (the field's discrete-time Fourier
+//   transform over the run, its end faded, divided by the excitation's;
+//   acoustic-model.md 8.15).
+// Recording only reads the pressure: the receiver signals and the reference
+// are the same to the bit with or without it.
+struct WaveFieldSliceRequest
+{
+    static constexpr double defaultFrameIntervalSeconds = 0.001;
+    static constexpr double defaultFrameEndSeconds = 0.2;
+    // The limits of one result (owner's decision, 2026-12-08): the frames'
+    // codes (one byte each) and the maps' levels (4 bytes each). Over them,
+    // the cells are averaged in blocks of n x n (WaveFieldSlices).
+    static constexpr std::size_t defaultMaxFrameBytes = std::size_t { 6 } * 1024 * 1024;
+    static constexpr std::size_t defaultMaxLevelBytes = std::size_t { 2 } * 1024 * 1024;
+    // Guards against requests far from any use.
+    static constexpr std::size_t maxFrequencyCount = 256;
+    static constexpr std::size_t maxFrameCount = 10000;
+
+    // The point the three planes go through (the plug-in: the listener).
+    Vec3 throughM;
+    // At most maxFrequencyCount, each finite, above 0 and at most the
+    // request's maximumFrequencyHz (waveFieldSliceFrequencies).
+    std::vector<WaveFieldSliceFrequency> frequencies;
+    double frameIntervalSeconds = defaultFrameIntervalSeconds;
+    double frameEndSeconds = defaultFrameEndSeconds;
+    std::size_t maxFrameBytes = defaultMaxFrameBytes;
+    std::size_t maxLevelBytes = defaultMaxLevelBytes;
+
+    bool operator== (const WaveFieldSliceRequest&) const = default;
 };
 
 struct WaveFieldRequest
@@ -114,6 +166,10 @@ struct WaveFieldRequest
     // The limits of this request (LF-Step 5b). Not part of the result: a
     // request that fits gives the same result under any budget.
     WaveFieldBudget budget;
+
+    // The slices to record during the room's run (LF-Step 7c); none by
+    // default. They change nothing else of the result.
+    std::optional<WaveFieldSliceRequest> slices;
 };
 
 // The version of the results simulateWaveField gives (LF-Step 5b). Raised
@@ -142,6 +198,114 @@ struct WaveFieldGridSummary
     std::size_t cellCount = 0;
     std::size_t memoryBytes = 0;
 };
+
+// The three planes of the slices, in this order (WaveFieldSlices::slices).
+enum class WaveFieldSlicePlane
+{
+    xy, // normal to z: the view from above
+    xz, // normal to y: the view from the front
+    yz  // normal to x: the view from the side
+};
+inline constexpr std::size_t waveFieldSliceCount = 3;
+
+// One plane of cells of the slices.
+struct WaveFieldSlice
+{
+    WaveFieldSlicePlane plane = WaveFieldSlicePlane::xy;
+    // The axis normal to the plane (2, 1, 0) and the two axes in it, the
+    // lower first (x and y, x and z, y and z): the horizontal and the
+    // vertical axis of the view the plane is drawn in.
+    std::size_t normalAxis = 2;
+    std::array<std::size_t, 2> axes {};
+    // The layer of cells along the normal (the one containing throughM) and
+    // the position of its centre.
+    std::size_t layer = 0;
+    double positionM = 0.0;
+    // Blocks of the frames and of the maps along axes[0] and axes[1]: block
+    // (a, b) of a size n averages the cells a n .. a n + n - 1 along axes[0]
+    // and b n .. b n + n - 1 along axes[1] that exist (the last blocks may
+    // be narrower), in the layer.
+    std::array<std::size_t, 2> frameCounts {};
+    std::array<std::size_t, 2> levelCounts {};
+    // frames[f B + b A + a] with A = frameCounts[0], B = A frameCounts[1]:
+    // the code of block (a, b) in frame f (decodeWaveFieldFrame with
+    // WaveFieldSlices::framePeaksPa[f]).
+    std::vector<std::int8_t> frames;
+    // levelsDb[q B + b A + a] with A and B of levelCounts: the level of
+    // block (a, b) at frequency q, in dB relative to the free field 1 m from
+    // the source. Where the transform is 0, lowestWaveFieldLevelDb.
+    std::vector<float> levelsDb;
+};
+
+// The level given to a block whose transform is 0 (in place of -infinity).
+inline constexpr float lowestWaveFieldLevelDb = -400.0f;
+
+// The slices of one run (WaveFieldSliceRequest). Shared, never changed once
+// made: the cache and the plug-in's display read the same one.
+struct WaveFieldSlices
+{
+    WaveFieldSliceRequest request;
+    // The room's grid.
+    std::array<std::size_t, 3> cellCounts {};
+    std::array<double, 3> spacingM {};
+    // The cells containing throughM and the source.
+    std::array<std::size_t, 3> throughCell {};
+    std::array<std::size_t, 3> sourceCell {};
+    std::array<WaveFieldSlice, waveFieldSliceCount> slices;
+    // The sizes of the blocks, in cells: the smallest that keeps the codes
+    // and the levels within the request's limits; for the maps, at least
+    // the largest that keeps a block within 1/8 of the shortest wavelength
+    // of the frequencies (WaveFieldSliceRequest).
+    std::size_t frameBlock = 1;
+    std::size_t levelBlock = 1;
+
+    // The frames: their times after the excitation's centre (the field of
+    // the step nearest to it), the largest magnitude of each over the three
+    // planes (the scale of its codes), and the largest over every frame
+    // without the blocks near the source (a cell of the block within 2
+    // cells of the source's cell along every axis), or with them when every
+    // block is near.
+    std::vector<double> frameTimesSeconds;
+    std::vector<float> framePeaksPa;
+    double frameDisplayPeakPa = 0.0;
+
+    // The maps: per frequency, the highest level of the three planes
+    // without the blocks near the source (as above). The transform sums the
+    // field every sumInterval steps, the last tenth of the run faded by a
+    // half cosine (acoustic-model.md 8.15).
+    std::vector<float> levelPeaksDb;
+    std::size_t sumInterval = 1;
+
+    // The bytes of the codes, the levels and the per-frame and
+    // per-frequency values (what SimulationCache counts).
+    [[nodiscard]] std::size_t bytes() const noexcept;
+};
+
+// The 8-bit code of a frame value (mu-law with mu = 255 on 127 steps each
+// side of 0): with x = min(|v| / peak, 1) and the thresholds
+//   T_k = ((1 + mu)^((k - 1/2) / 127) - 1) / mu,  k = 1 .. 127,
+// the code is the number of thresholds at or below x, with the sign of v
+// (127 rounds 127 ln(1 + mu x) / ln(1 + mu) to the nearest step). 0 when
+// peak is not positive or a value is not finite.
+inline constexpr double waveFieldFrameMu = 255.0;
+[[nodiscard]] std::int8_t encodeWaveFieldFrame (double valuePa, double peakPa) noexcept;
+// The codes of values with one peak: codes[i] = encodeWaveFieldFrame
+// (values[i], peakPa), for the first min(sizes) values.
+void encodeWaveFieldFrames (std::span<const float> valuesPa, double peakPa, std::span<std::int8_t> codes) noexcept;
+// peak ((1 + mu)^(|q| / 127) - 1) / mu with the sign of q. Within
+// 0.0224 (|v| + peak / mu) of the value encoded (for |v| <= peak).
+[[nodiscard]] double decodeWaveFieldFrame (std::int8_t code, double peakPa) noexcept;
+
+// The frequencies of the plug-in's level maps (owner's decision,
+// 2026-12-08): the 16 lowest distinct frequencies of the rigid box's modes
+// up to upperHz (modes within a relative 1e-9 of each other count as one),
+// and 20 2^(k/6) Hz up to upperHz, in ascending order (a point of the
+// series that is a mode's frequency is that mode's entry). Empty when a
+// value is not finite or not positive.
+inline constexpr std::size_t waveFieldSliceModeCount = 16;
+inline constexpr double waveFieldSliceSeriesStartHz = 20.0;
+[[nodiscard]] std::vector<WaveFieldSliceFrequency> waveFieldSliceFrequencies (const RoomDimensions& room, double speedOfSoundMetresPerSecond,
+                                                                              double upperHz);
 
 struct WaveFieldResult
 {
@@ -199,6 +363,10 @@ struct WaveFieldResult
     WaveFieldGridSummary freeFieldGrid;
     // Time steps of the reference (ceil(T_ref fs)).
     std::size_t freeFieldSamples = 0;
+
+    // The slices (WaveFieldRequest::slices) of a complete room's run; null
+    // when none were requested or the room's run was stopped.
+    std::shared_ptr<const WaveFieldSlices> slices;
 
     bool completed = false;
     // waveFieldSolverVersion of the code that made it.
@@ -261,6 +429,13 @@ struct WaveFieldEstimate
     // faces (a cell in an edge or a corner has two or three).
     std::size_t wallCellCount = 0;
     std::size_t wallFaceCount = 0;
+    // The slices (LF-Step 7c): the memory of their recording during the
+    // room's run (the frames as 4-byte floats, the transform's sums, 16
+    // bytes per block and frequency, and the means of 8 sums waiting to be
+    // added, 8 bytes per block each) and of the result kept
+    // (WaveFieldSlices::bytes); 0 without them.
+    std::size_t sliceRecordingBytes = 0;
+    std::size_t sliceResultBytes = 0;
     // cells x steps of the room plus those of the reference.
     std::uint64_t cellUpdates = 0;
     // The larger of the two phases (the room's solver is gone before the
@@ -273,6 +448,8 @@ struct WaveFieldEstimate
     //              x 8 bytes);
     //   reference: its pressure arrays, the room's receiver signals and its
     //              own (receivers x its steps x 8 bytes).
+    // The slices add their recording and their result to the room's phase
+    // and their result to the reference's (LF-Step 7c).
     // Small arrays (the excitation, the branch coefficients, the source's
     // weights) are left out. An upper bound of the wall state, since the
     // fitted number of branches is not known before the fit.
@@ -305,7 +482,13 @@ struct WaveFieldEstimate
 // negative. With freeFieldReference also when the tail multiple is outside
 // its range, the top of the excitation does not propagate along every axis,
 // or the reference would exceed maxSampleCount samples or
-// FdtdGridSettings::maxCellCount cells. Also empty when the request is over
+// FdtdGridSettings::maxCellCount cells. With slices also when their point
+// is outside the room or not finite, there are more than maxFrequencyCount
+// frequencies or one is not finite, not positive or above the maximum
+// frequency, the frame interval is not finite or not positive, the end of
+// the frames is not finite, negative or above maxDurationSeconds, there
+// would be more than maxFrameCount frames, or even blocks as large as the
+// grid would exceed a limit. Also empty when the request is over
 // its budget (estimateWaveField says which limit). These checks come before
 // any large allocation and before the walls are fitted; keepGoing and
 // progress are not called then. With the reference, keepGoing stops both runs and progress

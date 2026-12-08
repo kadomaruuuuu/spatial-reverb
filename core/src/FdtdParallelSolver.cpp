@@ -1,5 +1,7 @@
 #include "spatial/FdtdParallelSolver.h"
 
+#include "spatial/FdtdSliceRecorder.h"
+
 #include <algorithm>
 #include <atomic>
 #include <utility>
@@ -251,6 +253,8 @@ void FdtdParallelSolver::work (std::size_t thread) noexcept
         stepBarrier.arriveAndWait();
         if (stopping)
             break;
+        if (sliceRecorder != nullptr)
+            sliceRecorder->observe (stepIndex, current(), thread, threads);
         updatePlanes (share);
         stepBarrier.arriveAndWait();
         correctWalls (share);
@@ -265,12 +269,16 @@ void FdtdParallelSolver::advance (std::span<const FdtdCellWeight> injection, dou
     stepAmount = amountPa;
     if (workers.empty())
     {
+        if (sliceRecorder != nullptr)
+            sliceRecorder->observe (stepIndex, current(), 0, threads);
         updatePlanes (shares[0]);
         correctWalls (shares[0]);
     }
     else
     {
         stepBarrier.arriveAndWait();
+        if (sliceRecorder != nullptr)
+            sliceRecorder->observe (stepIndex, current(), 0, threads);
         updatePlanes (shares[0]);
         stepBarrier.arriveAndWait();
         correctWalls (shares[0]);
@@ -434,7 +442,8 @@ void FdtdParallelSolver::correctWalls (const Share& share) noexcept
 
 FdtdRunResult runFdtdParallel (const FdtdGrid& grid, const FdtdWalls& walls, const AcousticExcitation& source,
                                std::span<const AcousticReceiver> receivers, std::size_t sampleCount, std::size_t threadCount,
-                               const std::function<bool()>& keepGoing, const std::function<void (double)>& progress)
+                               const std::function<bool()>& keepGoing, const std::function<void (double)>& progress,
+                               FdtdSliceRecorder* recorder)
 {
     FdtdRunResult result;
     result.receiverSignals.resize (receivers.size());
@@ -442,6 +451,7 @@ FdtdRunResult runFdtdParallel (const FdtdGrid& grid, const FdtdWalls& walls, con
         signal.assign (sampleCount, 0.0);
 
     FdtdParallelSolver solver (grid, walls, threadCount);
+    solver.setRecorder (recorder);
     for (std::size_t n = 0; n < sampleCount; ++n)
     {
         if (keepGoing && ! keepGoing())
@@ -462,6 +472,10 @@ FdtdRunResult runFdtdParallel (const FdtdGrid& grid, const FdtdWalls& walls, con
         if (progress)
             progress (static_cast<double> (n + 1) / static_cast<double> (sampleCount));
     }
+
+    // The last field, which no step reads.
+    if (recorder != nullptr && sampleCount > 0)
+        recorder->observe (solver.step(), solver.current(), 0, 1);
 
     result.samples = sampleCount;
     result.completed = true;

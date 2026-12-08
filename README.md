@@ -6,7 +6,7 @@
 
 ## 現在の状態
 
-**版 1.0.0。Step 10（品質改善とリリース準備）まで承認済み。低域の波動音響シミュレーション（FDTD）を足す計画（LF-Step 0〜8）を進めている。FDTD の参照実装（LF-Step 1）、吸音の壁（LF-Step 2）、低域 IR の生成（LF-Step 3。CLI の `--wave-ir` で WAV に書ける）、幾何音響の IR との合成（LF-Step 4。CLI の `--crossover`）、計算の速さ（LF-Step 5）、予算の上限と Auto の縮退とキャッシュ（LF-Step 5b）、プラグインへの統合（LF-Step 6。初期値は Off）、画面の低域のタブ（LF-Step 7。設定、状態と理由、中止と再計算、周波数特性、モードの一覧、低域 IR の書き出し）、聴き比べと低域の減衰の表示（LF-Step 7b）まで作った。音場の断面（LF-Step 7c）、品質の検証（LF-Step 8）はまだない。** ビルドの仕組み、テスト、CI がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）、ヘッドホン用の HRTF とスピーカー用のパンの切り替え（Step 5b）がある。
+**版 1.0.0。Step 10（品質改善とリリース準備）まで承認済み。低域の波動音響シミュレーション（FDTD）を足す計画（LF-Step 0〜8）を進めている。FDTD の参照実装（LF-Step 1）、吸音の壁（LF-Step 2）、低域 IR の生成（LF-Step 3。CLI の `--wave-ir` で WAV に書ける）、幾何音響の IR との合成（LF-Step 4。CLI の `--crossover`）、計算の速さ（LF-Step 5）、予算の上限と Auto の縮退とキャッシュ（LF-Step 5b）、プラグインへの統合（LF-Step 6。初期値は Off）、画面の低域のタブ（LF-Step 7。設定、状態と理由、中止と再計算、周波数特性、モードの一覧、低域 IR の書き出し）、聴き比べと低域の減衰の表示（LF-Step 7b）、空間エディタの音場の断面（LF-Step 7c）まで作った。品質の検証（LF-Step 8）はまだない。** ビルドの仕組み、テスト、CI がある。`core/` には、音響計算の部品（Step 2）、鏡像音源法による直接音と初期反射（Step 3）、レイトレーシング（Step 4）、後期残響の波形化、3 つの IR の組み立て、IR の分析、WAV の書き出し（Step 5）、ヘッドホン用の HRTF とスピーカー用のパンの切り替え（Step 5b）がある。
 
 プラグイン（VST3、Standalone）は、画面で設定した直方体の部屋の IR を計算して畳み込み、11 個の DSP パラメータ（Mix、Pre-Delay、Early と Late のレベル、Low Cut、High Cut、Stereo Width など）を持つ（Step 6、7）。画面（Step 7）では、部屋の寸法、音源と聴取者の位置、材質、空気、品質、再生の方式（既定はスピーカー）、計算の詳細を変えられ、IR の波形、減衰曲線、帯域ごとの RT60 などの分析と、計算の状態を見られる。中央の空間エディタ（Step 8）では、部屋を疑似 3D、上面、正面、側面で表示し、計算した直接音、初期反射の経路、レイの見本を描く。音源と聴取者はドラッグで動かせ（疑似 3D では Shift で高さ）、ドラッグ中は Draft の IR で音が付いてくる。面をクリックすると材質を選べる。ヘッダでは、出荷時の空間プリセット 9 種（Vocal Booth から Gymnasium まで。試聴用の IR の部屋 01〜09）を選び、いまの空間をユーザーのプリセットとして保存し、プリセットのファイル（JSON）を読み込める（Step 9）。最初の部屋は Studio Live Room（試聴用の 03。Normal、IR 2 秒）。DAW のプロジェクトには、DSP パラメータ、空間の設定のすべて、最後に選んだプリセット、空間エディタの表示を保存する。右の音響分析パネルの「低域」のタブでは、低域を波動音響（FDTD）で計算して合成する機能を On にし、クロスオーバー、計算の状態、周波数特性、低域の減衰、モードの一覧を見られる。鳴らす IR を、合成、幾何音響だけ、低域だけに切り替えて聴き比べられる（LF-Step 7、7b。[docs/user-guide.md](docs/user-guide.md) 3.5 節）。CLI では、任意の直方体の部屋の IR を WAV に書き出して聴ける。
 
@@ -43,7 +43,7 @@ build/release/cli/spatial_cli --room 20,14,8 --material wood --floor carpet --ce
 | [docs/development-plan.md](docs/development-plan.md) | Step の一覧、Step ごとの計画、技術的リスク |
 | [docs/known-limitations.md](docs/known-limitations.md) | モデルの限界と近似 |
 | [docs/validation.md](docs/validation.md) | 別の実装（pyroomacoustics）との比較 |
-| [docs/wave-acoustics-design.md](docs/wave-acoustics-design.md) | 低域の波動音響シミュレーション（FDTD）の設計。LF-Step 7b（画面の低域のタブ、聴き比べ、低域の減衰の表示）まで実装した。音場の断面は未実装（LF-Step 7c）。数値スキーム、境界条件、ハイブリッド合成、検証、計算量の 5 つの文書をここから指す |
+| [docs/wave-acoustics-design.md](docs/wave-acoustics-design.md) | 低域の波動音響シミュレーション（FDTD）の設計。LF-Step 7c（画面の低域のタブ、聴き比べ、低域の減衰の表示、音場の断面）まで実装した。数値スキーム、境界条件、ハイブリッド合成、検証、計算量の 5 つの文書をここから指す |
 | [docs/references.md](docs/references.md) | 出典（材質データを含む）、ライセンス |
 
 ## ビルド

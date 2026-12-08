@@ -6,12 +6,16 @@
 // paths the simulation computed (the direct sound, the strongest early
 // reflections, sample rays). Dragging the source or the listener moves it
 // within the constraints and asks for the IR as the drag goes
-// (docs/threading-model.md 2); clicking a face chooses its material. It only
-// reads the simulation's results (SimulationManager::latestPaths).
+// (docs/threading-model.md 2); clicking a face chooses its material. From
+// LF-Step 7c it also draws the low band's field (docs/gui-design.md 14): the
+// slice through the listener in the top, front and side views. It only
+// reads the simulation's results (SimulationManager::latestPaths,
+// latestWaveDisplay).
 
 #include "DisplayPaths.h"
 #include "RoomViewGeometry.h"
 #include "SimulationSettings.h"
+#include "WaveFieldView.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -71,7 +75,9 @@ public:
     {
         direct,
         early,
-        rays
+        rays,
+        // The low band's field (LF-Step 7c).
+        field
     };
     void setLayerVisible (Layer layer, bool visible);
     [[nodiscard]] bool isLayerVisible (Layer layer) const noexcept;
@@ -124,6 +130,32 @@ public:
     // last), each point the projection of the path's point.
     [[nodiscard]] std::vector<DrawnLine> layerLines (Layer layer) const;
 
+    // ---- The field (LF-Step 7c; docs/gui-design.md 14) ----
+
+    // The display the field is drawn from (the latest), and why it is not
+    // drawn now (none: drawn while the layer is on).
+    [[nodiscard]] std::shared_ptr<const WaveDisplay> fieldDisplay() const noexcept { return fieldShown; }
+    [[nodiscard]] WaveFieldAbsence fieldAbsence() const;
+    // The frequency's or the frame's index drawn (the choices of
+    // SpatialReverbProcessor::waveFieldView within the display's); empty
+    // when nothing is drawn.
+    [[nodiscard]] std::optional<std::size_t> fieldIndex() const;
+    // The legend's lines of the field (shown while the layer is on): their
+    // area (a colour bar on the left of the first while the field is
+    // drawn), their number (enough for the longest text at the view's
+    // width, up to maxLegendTextLines), and the text (the scale, the plane's
+    // position and the frequency or the time; or why the field is not
+    // drawn).
+    [[nodiscard]] juce::Rectangle<int> fieldLegendArea() const noexcept;
+    [[nodiscard]] int fieldLegendLines() const noexcept { return fieldLines; }
+    [[nodiscard]] juce::String fieldLegendText() const;
+    // Where the text goes in the field's legend: right of the colour bar.
+    [[nodiscard]] juce::Rectangle<int> fieldLegendTextArea() const noexcept;
+    static constexpr int fieldColourBarWidth = 64;
+    // The room's section in the plane, on the screen: where the field is
+    // drawn (empty when it is not).
+    [[nodiscard]] juce::Rectangle<float> fieldArea() const;
+
     // The colour of a material's faces, and of an early reflection by order.
     [[nodiscard]] static juce::Colour materialColour (const AcousticMaterial& material);
     [[nodiscard]] static juce::Colour orderColour (int order);
@@ -169,6 +201,10 @@ private:
     };
 
     void paintFaces (juce::Graphics& g, const RoomViewGeometry& view) const;
+    void paintEdges (juce::Graphics& g, const RoomViewGeometry& view) const;
+    void paintField (juce::Graphics& g, const RoomViewGeometry& view) const;
+    // The corners of the room's section in the slice's plane, on the screen.
+    [[nodiscard]] std::array<juce::Point<float>, 4> fieldCorners (const RoomViewGeometry& view, const WaveFieldSlice& slice) const;
     void paintGrid (juce::Graphics& g, const RoomViewGeometry& view) const;
     void paintPaths (juce::Graphics& g) const;
     void paintObjects (juce::Graphics& g, const RoomViewGeometry& view) const;
@@ -186,7 +222,7 @@ private:
 
     RoomView currentView = RoomView::perspective;
     ViewCamera currentCamera;
-    std::array<bool, 3> layers { true, true, false };
+    std::array<bool, roomViewLayerCount> layers { true, true, false, false };
 
     juce::TextButton perspectiveButton;
     juce::TextButton topButton;
@@ -195,15 +231,32 @@ private:
     juce::TextButton directButton;
     juce::TextButton earlyButton;
     juce::TextButton raysButton;
+    juce::TextButton fieldButton;
 
     juce::Rectangle<int> drawing;
     juce::Rectangle<int> legendArea;
-    // Lines of the hint or note at the bottom of the legend.
+    // Lines of the hint or note at the bottom of the legend, and of the
+    // field's text (0 while its layer is off).
     int textLines = 1;
+    int fieldLines = 0;
 
     // What was drawn last (update compares).
     std::shared_ptr<const DisplayPaths> paths;
     std::optional<SimulationSettings> drawnSpace;
+    std::shared_ptr<const WaveDisplay> fieldShown;
+    WaveFieldViewState drawnFieldView;
+    WaveFieldAbsence drawnFieldAbsence = WaveFieldAbsence::none;
+    // The image of the field drawn last, and what it was made from.
+    struct FieldImageKey
+    {
+        const WaveFieldSlices* slices = nullptr;
+        std::size_t slice = 0;
+        WaveFieldKind kind = WaveFieldKind::level;
+        std::size_t index = 0;
+        bool operator== (const FieldImageKey&) const = default;
+    };
+    mutable juce::Image fieldImage;
+    mutable std::optional<FieldImageKey> fieldImageKey;
 
     // The pointer.
     Gesture gesture = Gesture::none;
