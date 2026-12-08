@@ -233,7 +233,12 @@ SimulationBands airDecayPerMetre (const Medium& medium) noexcept
 }
 } // namespace
 
-SimulationBands analysisBandWeights (double frequencyHz) noexcept
+namespace
+{
+// Octave bands with midbands centres[0 .. count - 1] and one more band above
+// them that reaches up without limit: the crossovers of analysisBandWeights
+// at the edges centres[e] 10^0.15.
+SimulationBands octaveBandWeights (double frequencyHz, const double* centres, std::size_t count) noexcept
 {
     constexpr double halfCrossoverOctaves = 1.0 / 6.0;
     SimulationBands weights {};
@@ -243,9 +248,9 @@ SimulationBands analysisBandWeights (double frequencyHz) noexcept
         return weights;
     }
 
-    for (std::size_t edge = 0; edge + 1 < simulationBandCount; ++edge)
+    for (std::size_t edge = 0; edge < count; ++edge)
     {
-        const auto edgeHz = exactBandFrequenciesHz[edge] * std::pow (10.0, 0.15);
+        const auto edgeHz = centres[edge] * std::pow (10.0, 0.15);
         const auto u = std::log2 (frequencyHz / edgeHz);
         if (u >= halfCrossoverOctaves)
             continue;
@@ -259,8 +264,36 @@ SimulationBands analysisBandWeights (double frequencyHz) noexcept
         weights[edge + 1] = std::sin (theta);
         return weights;
     }
-    weights[simulationBandCount - 1] = 1.0;
+    weights[count] = 1.0;
     return weights;
+}
+} // namespace
+
+SimulationBands analysisBandWeights (double frequencyHz) noexcept
+{
+    // Seven edges; the 16 kHz band reaches up without limit.
+    return octaveBandWeights (frequencyHz, exactBandFrequenciesHz.data(), simulationBandCount - 1);
+}
+
+SimulationBands lowDecayBandWeights (double frequencyHz) noexcept
+{
+    static_assert (lowDecayBandCount + 1 <= simulationBandCount);
+    return octaveBandWeights (frequencyHz, lowDecayExactFrequenciesHz.data(), lowDecayBandCount);
+}
+
+double lowDecayBandLowerEdgeHz (std::size_t band) noexcept
+{
+    if (band == 0 || band >= lowDecayBandCount)
+        return 0.0;
+    return lowDecayExactFrequenciesHz[band] * std::pow (10.0, -0.15);
+}
+
+std::size_t lowDecayBandCountBelow (double crossoverHz) noexcept
+{
+    std::size_t count = 1;
+    while (count < lowDecayBandCount && lowDecayBandLowerEdgeHz (count) < crossoverHz)
+        ++count;
+    return count;
 }
 
 std::optional<double> reverberationTimeSeconds (const BandDecay& decay) noexcept
@@ -275,8 +308,13 @@ DecayAnalysis analyzeDecay (std::span<const float> waveform, double sampleRateHz
     return *analyzeDecay (waveform, sampleRateHz, lengthSeconds, {});
 }
 
-std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds,
-                                           const AnalysisStopCheck& shouldStop)
+namespace
+{
+// analyzeDecay with the band weights `weights` (8 bands, as
+// analysisBandWeights), for bands 0 .. bandCount - 1.
+template <typename Weights>
+std::optional<DecayAnalysis> decayOfBands (std::span<const float> waveform, double sampleRateHz, double lengthSeconds, Weights&& weights,
+                                           std::size_t bandCount, const AnalysisStopCheck& shouldStop)
 {
     const auto stopped = [&shouldStop] { return shouldStop && shouldStop(); };
     DecayAnalysis analysis;
@@ -294,7 +332,7 @@ std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, doub
     const auto fftSize = nextPowerOfTwo (samples + std::max<std::size_t> (2, static_cast<std::size_t> (std::llround (paddingSeconds * sampleRate))));
     const auto before = (fftSize - samples) / 2;
     const Fft fft (static_cast<unsigned> (std::countr_zero (fftSize)));
-    const detail::BandFilterTable filters (fftSize, sampleRate, [] (double frequencyHz) { return analysisBandWeights (frequencyHz); });
+    const detail::BandFilterTable filters (fftSize, sampleRate, weights);
 
     if (stopped())
         return std::nullopt;
@@ -308,7 +346,7 @@ std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, doub
 
     std::vector<std::complex<double>> bands (fftSize);
     std::vector<double> energies (fftSize);
-    for (std::size_t pair = 0; pair < simulationBandCount; pair += 2)
+    for (std::size_t pair = 0; pair < bandCount; pair += 2)
     {
         for (std::size_t k = 0; k < fftSize; ++k)
             bands[k] = spectrum[k] * std::complex<double> { filters.at (pair, k), filters.at (pair + 1, k) };
@@ -316,7 +354,7 @@ std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, doub
         if (stopped())
             return std::nullopt;
 
-        for (std::size_t band = pair; band < pair + 2; ++band)
+        for (std::size_t band = pair; band < std::min (pair + 2, bandCount); ++band)
         {
             // Sample n of the IR is at buffer index n mod fftSize; keep
             // n = -before .. fftSize - before - 1.
@@ -332,6 +370,21 @@ std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, doub
         }
     }
     return analysis;
+}
+} // namespace
+
+std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds,
+                                           const AnalysisStopCheck& shouldStop)
+{
+    return decayOfBands (waveform, sampleRateHz, lengthSeconds, [] (double frequencyHz) { return analysisBandWeights (frequencyHz); },
+                         simulationBandCount, shouldStop);
+}
+
+std::optional<DecayAnalysis> analyzeLowDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds, std::size_t bandCount,
+                                              const AnalysisStopCheck& shouldStop)
+{
+    return decayOfBands (waveform, sampleRateHz, lengthSeconds, [] (double frequencyHz) { return lowDecayBandWeights (frequencyHz); },
+                         std::min (bandCount, lowDecayBandCount), shouldStop);
 }
 
 void thirdOctaveSpectrum (std::span<const float> waveform, double sampleRateHz, std::vector<double>& frequenciesHz, std::vector<double>& levelsDb)

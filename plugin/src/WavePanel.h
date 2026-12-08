@@ -4,7 +4,8 @@
 // 12): the settings of the low-frequency wave simulation, its state and why
 // the IR is the geometric one, Cancel and Recalculate, the spectra of the
 // geometric, low-frequency and hybrid IRs, the mode list, the values of the
-// computation and the export of the low-frequency IR. It shows what
+// computation and the export of the low-frequency IR. LF-Step 7b
+// (gui-design.md 13) added the audition and the decay of the low bands. It shows what
 // SimulationManager published (the offered report and the WaveDisplay) and
 // computes nothing itself (CLAUDE.md: the GUI reads the manager's results
 // only). The panel scrolls inside a viewport of the analysis panel.
@@ -14,6 +15,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -56,6 +58,19 @@ public:
     [[nodiscard]] juce::TextButton& recalculateButton() noexcept { return recalculate; }
     [[nodiscard]] juce::TextButton& computeOverBudgetButton() noexcept { return computeOverBudget; }
     [[nodiscard]] juce::TextButton& exportButton() noexcept { return exportWave; }
+    [[nodiscard]] juce::TextButton& auditionButton (WaveAudition audition) noexcept;
+    // The decay of the low bands (LF-Step 7b): the band buttons (one per
+    // low-frequency decay band; those of the display's bands are shown), the
+    // band shown, where the EDC plot draws, and the table.
+    [[nodiscard]] juce::TextButton& decayBandButton (std::size_t band) noexcept { return decayBandButtons[band]; }
+    void setDecayBand (std::size_t band);
+    [[nodiscard]] std::size_t decayBand() const noexcept { return selectedDecayBand; }
+    [[nodiscard]] juce::Rectangle<float> decayPlotArea() const;
+    [[nodiscard]] bool decayVisible() const;
+    // The rows of the decay table (the IRs that have a decay) and their
+    // cells: column 0 the IR, 1 T20, 2 T30, 3 EDT, for the band shown.
+    [[nodiscard]] int decayRowCount() const noexcept;
+    [[nodiscard]] juce::String decayCell (int row, int column) const;
     // Where the spectrum plot draws its lines, in this panel's coordinates.
     [[nodiscard]] juce::Rectangle<float> spectrumPlotArea() const;
     [[nodiscard]] bool spectrumVisible() const;
@@ -90,6 +105,16 @@ public:
 private:
     class SpectrumPlot;
     class ModeTable;
+    class DecayPlot;
+
+    // A row of the decay table.
+    struct DecayRow
+    {
+        juce::String name;
+        juce::Colour colour;
+        const DecayAnalysis* decay = nullptr;
+    };
+    [[nodiscard]] std::vector<DecayRow> decayRows() const;
 
     struct Heading
     {
@@ -100,6 +125,7 @@ private:
 
     void layout (bool apply, int& height) const;
     void edit (const std::function<void (WaveAcousticsSettings&)>& change, bool now);
+    void setAudition (WaveAudition audition);
     void showSettings();
     void startExport();
     void exportChosen (std::shared_ptr<const WaveDisplay> display, const juce::File& chosen);
@@ -124,6 +150,13 @@ private:
     juce::TextButton recalculate;
     juce::TextButton computeOverBudget;
     juce::TextButton exportWave;
+    juce::Label auditionLabel;
+    juce::TextButton auditionHybrid;
+    juce::TextButton auditionGeometric;
+    juce::TextButton auditionWave;
+    std::array<juce::TextButton, lowDecayBandCount> decayBandButtons;
+    std::size_t selectedDecayBand = 0;
+    std::unique_ptr<DecayPlot> decayPlot;
     std::unique_ptr<SpectrumPlot> spectrum;
     std::unique_ptr<ModeTable> modeTable;
     juce::Viewport modeViewport;
@@ -137,6 +170,7 @@ private:
     mutable juce::Rectangle<int> modeNoteArea;
     mutable juce::Rectangle<int> valuesArea;
     mutable juce::Rectangle<int> exportTextArea;
+    mutable juce::Rectangle<int> decayTableArea;
 };
 
 } // namespace spatial::plugin

@@ -286,6 +286,21 @@ std::optional<WaveAcousticsReport> SimulationManager::offeredWaveReport() const
     return offeredWave;
 }
 
+std::optional<WaveAudition> SimulationManager::offeredAudition() const
+{
+    const std::scoped_lock lock (timingsMutex);
+    return offeredAuditionValue;
+}
+
+std::optional<WaveAudition> SimulationManager::soundingAudition() const
+{
+    const auto adopted = engine.adoptedGeneration();
+    const std::scoped_lock lock (timingsMutex);
+    const auto found = std::find_if (offeredAuditions.begin(), offeredAuditions.end(),
+                                     [adopted] (const OfferedAudition& entry) { return entry.generation == adopted; });
+    return found != offeredAuditions.end() ? found->audition : std::nullopt;
+}
+
 std::shared_ptr<const DisplayAnalysis> SimulationManager::latestAnalysis() const
 {
     const std::scoped_lock lock (analysisMutex);
@@ -630,6 +645,8 @@ void SimulationManager::process (const Request& request)
     // fail, apart from running out of memory).
     std::optional<WaveAcousticsReport> waveReport;
     std::optional<WaveDisplayInputs> waveInputs;
+    std::shared_ptr<const ImpulseResponse> hybrid;
+    std::optional<WaveAudition> audition;
     if (wavePlan)
     {
         const auto geometric = response;
@@ -648,7 +665,25 @@ void SimulationManager::process (const Request& request)
             heartbeat();
             waveReport = combined.report;
             if (combined.report.outcome == WaveAcousticsOutcome::combined)
-                response = std::make_shared<const ImpulseResponse> (std::move (combined.response));
+            {
+                hybrid = std::make_shared<const ImpulseResponse> (std::move (combined.response));
+                response = hybrid;
+                // The audition (LF-Step 7b): the IR offered, made from the
+                // same geometric IR and low band as the hybrid one.
+                audition = request.settings.audition;
+                if (*audition == WaveAudition::geometricOnly)
+                    response = geometric;
+                else if (*audition == WaveAudition::waveOnly)
+                {
+                    auto alone = makeWaveOnlyImpulseResponse (*geometric, lowBand.wave.response);
+                    heartbeat();
+                    // It needs what the combination needed, which it had.
+                    if (alone.accepted)
+                        response = std::make_shared<const ImpulseResponse> (std::move (alone));
+                    else
+                        audition = WaveAudition::hybrid;
+                }
+            }
         }
         // What the low band's display is made from (LF-Step 7): the
         // low-frequency IR only when it is in the IR offered
@@ -656,7 +691,8 @@ void SimulationManager::process (const Request& request)
         std::shared_ptr<const WaveImpulseResponse> wave;
         if (waveReport->outcome == WaveAcousticsOutcome::combined && lowBand.wave.response.accepted)
             wave = std::make_shared<const WaveImpulseResponse> (std::move (lowBand.wave.response));
-        waveInputs = WaveDisplayInputs { *waveReport, geometric, std::move (wave), times.waveWaitingSeconds, times.waveSimulationSeconds };
+        waveInputs = WaveDisplayInputs { *waveReport, geometric, std::move (wave), hybrid, audition, times.waveWaitingSeconds,
+                                         times.waveSimulationSeconds };
     }
 
     if (options.impulseResponseHook)
@@ -730,6 +766,21 @@ void SimulationManager::process (const Request& request)
         return;
     }
 
+    {
+        // Before the offer: the slot the audio thread adopts has its
+        // audition. Those below the slot adopted can sound no more. When
+        // the list is full (slots offered while no audio is processed), the
+        // oldest slot not adopted goes: it was replaced by a later offer and
+        // can no longer be taken, and the one adopted sounds until the audio
+        // thread takes another.
+        const std::scoped_lock lock (timingsMutex);
+        const auto adopted = engine.adoptedGeneration();
+        std::erase_if (offeredAuditions, [adopted] (const OfferedAudition& entry) { return entry.generation < adopted; });
+        if (offeredAuditions.size() >= maximumOfferedAuditions)
+            offeredAuditions.erase (std::find_if (offeredAuditions.begin(), offeredAuditions.end(),
+                                                  [adopted] (const OfferedAudition& entry) { return entry.generation != adopted; }));
+        offeredAuditions.push_back ({ request.generation, audition });
+    }
     destroy (engine.offer (std::move (slot)));
     lastOffered = OfferedContent { request.settings, spec, request.generation, {}, drawn, waveReport, {} };
     offeredGenerationValue.store (request.generation);
@@ -739,6 +790,7 @@ void SimulationManager::process (const Request& request)
         timings = times;
         offered = request.settings;
         offeredWave = waveReport;
+        offeredAuditionValue = audition;
     }
     currentErrorReason.store (ErrorReason::none);
     completed.store (request.generation);
@@ -787,6 +839,7 @@ SimulationManager::AnalysisOutcome SimulationManager::analyse (const SimulationS
             analysesStopped.fetch_add (1);
             return AnalysisOutcome::skipped;
         }
+        made->audition = wave != nullptr ? wave->audition : std::nullopt;
         // The low band's display (LF-Step 7), published with the analysis.
         std::shared_ptr<const WaveDisplay> waveResult;
         if (wave != nullptr)

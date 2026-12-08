@@ -102,6 +102,42 @@ using AnalysisStopCheck = std::function<bool()>;
 [[nodiscard]] std::optional<DecayAnalysis> analyzeDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds,
                                                          const AnalysisStopCheck& shouldStop);
 
+// The bands of the low-frequency decay (LF-Step 7b, owner's decision
+// 2026-12-08; docs/acoustic-model.md 8.14): the octave bands of the same
+// base-10 series below the analysis bands, nominally 31.5, 63, 125, 250 and
+// 500 Hz (midband 1000 * 10^(3k/10) Hz, k = -5 .. -1), with the crossovers of
+// analysisBandWeights at the edges f_m 10^(+-0.15). The 31.5 Hz band reaches
+// down to 0 Hz; above the 500 Hz band, one more band (index
+// lowDecayBandCount) takes the rest, so that the squares of the weights add
+// up to 1 at every frequency. Unlike the analysis bands, the 125 Hz band here
+// starts at its lower edge (about 89 Hz): its values differ from those of
+// the analysis tab's 125 Hz band, which reaches down to 0 Hz.
+inline constexpr std::size_t lowDecayBandCount = 5;
+inline constexpr std::array<double, lowDecayBandCount> lowDecayNominalFrequenciesHz { 31.5, 63.0, 125.0, 250.0, 500.0 };
+inline constexpr std::array<double, lowDecayBandCount> lowDecayExactFrequenciesHz {
+    31.622776601683793, 63.095734448019336, 125.89254117941672, 251.18864315095797, 501.18723362727229
+};
+
+// The weights of the low-frequency decay bands at a frequency: index b <
+// lowDecayBandCount the band b, index lowDecayBandCount the rest above the
+// 500 Hz band, the others 0.
+[[nodiscard]] SimulationBands lowDecayBandWeights (double frequencyHz) noexcept;
+
+// The lower edge of a low-frequency decay band: 0 for the 31.5 Hz band,
+// f_m 10^(-0.15) for the others (the middle of the crossover below it).
+[[nodiscard]] double lowDecayBandLowerEdgeHz (std::size_t band) noexcept;
+
+// The low-frequency decay bands to show for a crossover f_c: those whose
+// lower edge is below f_c (bands 0 .. count - 1). At least 1.
+[[nodiscard]] std::size_t lowDecayBandCountBelow (double crossoverHz) noexcept;
+
+// analyzeDecay with the low-frequency decay bands, for bands 0 ..
+// bandCount - 1 only (at most lowDecayBandCount); the other entries of the
+// result stay empty. The same steps and the same values as a run with more
+// bands, for the bands both have.
+[[nodiscard]] std::optional<DecayAnalysis> analyzeLowDecay (std::span<const float> waveform, double sampleRateHz, double lengthSeconds,
+                                                            std::size_t bandCount, const AnalysisStopCheck& shouldStop = {});
+
 struct AcousticAnalysis
 {
     DecayAnalysis decay;

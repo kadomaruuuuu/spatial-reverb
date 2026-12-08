@@ -32,6 +32,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <future>
@@ -39,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <system_error>
@@ -53,6 +55,7 @@ using spatial::plugin::RayTracingPool;
 using spatial::plugin::SimulationManager;
 using spatial::plugin::SimulationSettings;
 using spatial::plugin::SpatialReverbProcessor;
+using spatial::plugin::WaveAudition;
 using spatial::plugin::WaveSimulationGate;
 using Stage = SimulationManager::Stage;
 using WaitResult = SimulationManager::WaitResult;
@@ -919,6 +922,461 @@ TEST_CASE ("Wave plugin: without a low band the display has the geometric spectr
     CHECK (display->waveChannels.empty());
     CHECK (display->theory.totalCount > 0);
     CHECK (manager.waveSimulationCount() == 0);
+}
+
+// ---- The audition (LF-Step 7b, docs/hybrid-ir-design.md 9) ----
+
+namespace
+{
+// The low-frequency IR of the settings at f_max = 2 f_c, as hybridOf.
+spatial::WaveImpulseResponse waveOf (const SimulationSettings& settings, double crossoverHz, double rateHz = spec48k.sampleRateHz)
+{
+    spatial::WaveImpulseResponseSettings waveSettings;
+    waveSettings.maximumFrequencyHz = spatial::defaultWaveMaximumFrequency (crossoverHz);
+    waveSettings.lengthSeconds = settings.irLengthSeconds;
+    waveSettings.sampleRateHz = rateHz;
+    auto wave = spatial::generateWaveImpulseResponse (settings.scene, waveSettings);
+    REQUIRE (wave.accepted);
+    return wave;
+}
+
+SimulationSettings withAudition (SimulationSettings settings, WaveAudition audition)
+{
+    settings.audition = audition;
+    return settings;
+}
+
+const char* nameOf (WaveAudition audition)
+{
+    switch (audition)
+    {
+        case WaveAudition::hybrid:
+            return "hybrid";
+        case WaveAudition::geometricOnly:
+            return "geometric only";
+        case WaveAudition::waveOnly:
+            return "wave only";
+    }
+    return "?";
+}
+} // namespace
+
+TEST_CASE ("Wave plugin: the audition offers the hybrid, the geometric or the low-frequency IR, from the same ray tracing and simulation",
+           "[plugin][wave][audition]")
+{
+    Setup setup;
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    const auto settings = withLowBand (smallRoom());
+    CHECK (settings.audition == WaveAudition::hybrid);
+    manager.setSettings (settings);
+    requireReady (setup);
+    CHECK (manager.offeredAudition() == WaveAudition::hybrid);
+
+    const auto geometric = geometricOf (settings);
+    const auto hybrid = hybridOf (settings, lowCrossoverHz);
+    const auto alone = spatial::makeWaveOnlyImpulseResponse (geometric, waveOf (settings, lowCrossoverHz));
+    REQUIRE (alone.accepted);
+    {
+        const auto offered = setup.captured.of (manager.offeredGeneration());
+        REQUIRE (offered.has_value());
+        checkSameResponse (*offered, hybrid);
+    }
+
+    // Each switch is a new IR (a slot, through the engine's cross-fade),
+    // with neither a new ray tracing nor a new simulation.
+    auto slots = manager.builtSlotCount();
+    for (const auto audition : { WaveAudition::geometricOnly, WaveAudition::waveOnly, WaveAudition::hybrid, WaveAudition::waveOnly })
+    {
+        CAPTURE (nameOf (audition));
+        manager.setSettings (withAudition (settings, audition));
+        requireReady (setup);
+        CHECK (manager.builtSlotCount() == ++slots);
+        CHECK (manager.offeredAudition() == audition);
+        const auto report = manager.offeredWaveReport();
+        REQUIRE (report.has_value());
+        CHECK (report->outcome == WaveAcousticsOutcome::combined);
+        const auto offered = setup.captured.of (manager.offeredGeneration());
+        REQUIRE (offered.has_value());
+        // The geometric IR alone is the IR with the low band off.
+        checkSameResponse (*offered, audition == WaveAudition::geometricOnly ? geometric : audition == WaveAudition::waveOnly ? alone : hybrid);
+    }
+    CHECK (manager.rayTracingCount() == 1);
+    CHECK (manager.waveSimulationCount() == 1);
+
+    // The same audition again: no slot.
+    manager.setSettings (withAudition (settings, WaveAudition::waveOnly));
+    REQUIRE (manager.waitForImpulseResponse() == WaitResult::ready);
+    CHECK (manager.builtSlotCount() == slots);
+
+    // Another sample rate keeps the audition (the cache gives the low band).
+    const AudioSpec spec44k { 44100.0, 256, 2 };
+    setup.engine.prepare (spec44k.sampleRateHz, spec44k.maximumBlockSize, spec44k.numChannels);
+    manager.setAudioSpec (spec44k);
+    requireReady (setup);
+    CHECK (manager.offeredAudition() == WaveAudition::waveOnly);
+    {
+        const auto offered = setup.captured.of (manager.offeredGeneration());
+        REQUIRE (offered.has_value());
+        const auto geometric44 = geometricOf (settings, spec44k.sampleRateHz);
+        checkSameResponse (*offered, spatial::makeWaveOnlyImpulseResponse (geometric44, waveOf (settings, lowCrossoverHz, spec44k.sampleRateHz)));
+    }
+    CHECK (manager.waveSimulationCount() == 1);
+
+    // With the low band off the audition makes no difference: the same IR,
+    // no slot for a switch, and no audition offered.
+    auto off = withAudition (settings, WaveAudition::waveOnly);
+    off.waveAcoustics.enabled = false;
+    manager.setSettings (off);
+    requireReady (setup);
+    CHECK_FALSE (manager.offeredAudition().has_value());
+    {
+        const auto offered = setup.captured.of (manager.offeredGeneration());
+        REQUIRE (offered.has_value());
+        checkSameResponse (*offered, geometricOf (settings, spec44k.sampleRateHz));
+    }
+    slots = manager.builtSlotCount();
+    manager.setSettings (withAudition (off, WaveAudition::geometricOnly));
+    REQUIRE (manager.waitForImpulseResponse() == WaitResult::ready);
+    CHECK (manager.builtSlotCount() == slots);
+    CHECK (spatial::plugin::sameImpulseResponseInputs (off, withAudition (off, WaveAudition::hybrid)));
+    CHECK_FALSE (spatial::plugin::sameImpulseResponseInputs (settings, withAudition (settings, WaveAudition::waveOnly)));
+}
+
+TEST_CASE ("Wave plugin: an audition switch goes through the input cross-fade, without a step in the output", "[plugin][wave][audition]")
+{
+    // A 1 kHz sine through the engine the manager offers its IRs to (48 kHz,
+    // stereo, 256-sample blocks): the hybrid IR, then 低域だけ, which has
+    // next to nothing at 1 kHz. Switched without the cross-fade, the output
+    // would drop by up to its amplitude from one sample to the next. With
+    // it, the largest change between two samples stays within twice the sum
+    // of the largest changes of the two steady outputs (validation 8, LF-Step
+    // 7: no click when the comparison mode changes). The engine's own tests
+    // check the cross-fade's formula.
+    Setup setup;
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    const auto settings = withLowBand (smallRoom());
+    manager.setSettings (settings);
+    requireReady (setup);
+
+    constexpr int blockSize = 256;
+    constexpr double frequencyHz = 1000.0;
+    std::vector<std::vector<float>> output (2);
+    std::array<float, blockSize> inputBlock {};
+    std::array<std::array<float, blockSize>, 2> outputBlock {};
+    long long sample = 0;
+    const auto runSeconds = [&] (double seconds) {
+        const auto blocks = static_cast<int> (seconds * spec48k.sampleRateHz / blockSize);
+        for (int block = 0; block < blocks; ++block)
+        {
+            for (int n = 0; n < blockSize; ++n, ++sample)
+                inputBlock[static_cast<std::size_t> (n)]
+                    = static_cast<float> (0.5 * std::sin (2.0 * std::numbers::pi * frequencyHz * static_cast<double> (sample) / spec48k.sampleRateHz));
+            const std::array<const float*, 2> in { inputBlock.data(), inputBlock.data() };
+            const std::array<float*, 2> out { outputBlock[0].data(), outputBlock[1].data() };
+            spatial::test::runAsAudioThread ([&] { setup.engine.process (in.data(), out.data(), blockSize, 1.0f, 1.0f, manager.minValidGeneration()); });
+            for (std::size_t channel = 0; channel < 2; ++channel)
+                output[channel].insert (output[channel].end(), outputBlock[channel].begin(), outputBlock[channel].end());
+        }
+    };
+    // Past the IR's length (0.25 s), the steady output of the hybrid IR.
+    runSeconds (0.6);
+    const auto hybridGeneration = setup.engine.adoptedGeneration();
+    REQUIRE (hybridGeneration == manager.offeredGeneration());
+    const auto switchAt = output[0].size();
+    manager.setSettings (withAudition (settings, WaveAudition::waveOnly));
+    requireReady (setup);
+    REQUIRE (manager.offeredAudition() == WaveAudition::waveOnly);
+    runSeconds (0.8);
+    CHECK (setup.engine.adoptedGeneration() == manager.offeredGeneration());
+    CHECK (setup.engine.adoptedGeneration() != hybridGeneration);
+
+    const auto largestStep = [] (const std::vector<float>& signal, std::size_t first, std::size_t last) {
+        double step = 0.0;
+        for (std::size_t n = first + 1; n < last; ++n)
+            step = std::max (step, std::abs (static_cast<double> (signal[n]) - static_cast<double> (signal[n - 1])));
+        return step;
+    };
+    const auto largestValue = [] (const std::vector<float>& signal, std::size_t first, std::size_t last) {
+        double peak = 0.0;
+        for (std::size_t n = first; n < last; ++n)
+            peak = std::max (peak, std::abs (static_cast<double> (signal[n])));
+        return peak;
+    };
+    const auto steady = static_cast<std::size_t> (0.3 * spec48k.sampleRateHz);
+    for (std::size_t channel = 0; channel < 2; ++channel)
+    {
+        CAPTURE (channel);
+        const auto& signal = output[channel];
+        const auto before = largestStep (signal, steady, switchAt);
+        const auto after = largestStep (signal, signal.size() - steady, signal.size());
+        const auto around = largestStep (signal, switchAt, signal.size());
+        const auto amplitude = largestValue (signal, steady, switchAt);
+        CAPTURE (before, after, around, amplitude);
+        // The hybrid IR passes 1 kHz, the low-frequency IR alone does not.
+        CHECK (after < 0.01 * before);
+        // A step of the amplitude would show.
+        CHECK (amplitude > 3.0 * 2.0 * (before + after));
+        CHECK (around <= 2.0 * (before + after));
+    }
+}
+
+TEST_CASE ("Wave plugin: the audition that sounds is that of the IR the audio thread took, not of the IR offered last", "[plugin][wave][audition]")
+{
+    // A review of LF-Step 7b: the audio thread takes an IR offered at its
+    // next block, and while an earlier IR rings out, only after that IR has
+    // faded out over 100 ms (ConvolutionEngine::process). The IR before
+    // sounds meanwhile.
+    Setup setup;
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    const auto settings = withLowBand (smallRoom());
+    constexpr int blockSize = 256;
+    std::array<float, blockSize> inputBlock {};
+    std::array<std::array<float, blockSize>, 2> outputBlock {};
+    const auto runBlock = [&] {
+        const std::array<const float*, 2> in { inputBlock.data(), inputBlock.data() };
+        const std::array<float*, 2> out { outputBlock[0].data(), outputBlock[1].data() };
+        spatial::test::runAsAudioThread ([&] { setup.engine.process (in.data(), out.data(), blockSize, 1.0f, 1.0f, manager.minValidGeneration()); });
+    };
+    // Until the IR of the request is offered; no block runs meanwhile.
+    const auto offer = [&] (WaveAudition audition) {
+        manager.setSettings (withAudition (settings, audition));
+        return eventually ([&] { return manager.offeredGeneration() == manager.latestRequestedGeneration() && manager.stage() == Stage::idle; });
+    };
+    // Blocks until the audio thread has taken the IR offered last.
+    const auto runUntilTaken = [&] {
+        auto blocks = 0;
+        while (manager.soundingGeneration() < manager.offeredGeneration() && blocks < 1000)
+        {
+            runBlock();
+            ++blocks;
+        }
+        return blocks;
+    };
+
+    // Nothing offered, nothing sounds.
+    CHECK (manager.soundingGeneration() == 0);
+    CHECK_FALSE (manager.soundingAudition().has_value());
+
+    // The first IR: taken at the next block.
+    REQUIRE (offer (WaveAudition::hybrid));
+    CHECK (manager.offeredAudition() == WaveAudition::hybrid);
+    CHECK (manager.soundingGeneration() == 0);
+    CHECK_FALSE (manager.soundingAudition().has_value());
+    runBlock();
+    CHECK (manager.soundingGeneration() == manager.offeredGeneration());
+    CHECK (manager.soundingAudition() == WaveAudition::hybrid);
+    // Past the IR's length (0.25 s): nothing rings out.
+    for (int block = 0; block < 100; ++block)
+        runBlock();
+
+    // 低域だけ: offered, the hybrid IR sounds until the next block.
+    REQUIRE (offer (WaveAudition::waveOnly));
+    CHECK (manager.offeredAudition() == WaveAudition::waveOnly);
+    CHECK (manager.soundingGeneration() < manager.offeredGeneration());
+    CHECK (manager.soundingAudition() == WaveAudition::hybrid);
+    runBlock();
+    CHECK (manager.soundingGeneration() == manager.offeredGeneration());
+    CHECK (manager.soundingAudition() == WaveAudition::waveOnly);
+
+    // 幾何音響だけ while the hybrid IR still rings out: the offer waits
+    // until it has faded out, and 低域だけ sounds meanwhile.
+    REQUIRE (offer (WaveAudition::geometricOnly));
+    runBlock();
+    CHECK (setup.engine.offerWaitsForRoom());
+    CHECK (manager.soundingGeneration() < manager.offeredGeneration());
+    CHECK (manager.soundingAudition() == WaveAudition::waveOnly);
+    const auto blocks = runUntilTaken() + 1;
+    CAPTURE (blocks);
+    CHECK (static_cast<double> (blocks * blockSize) >= 0.1 * spec48k.sampleRateHz - blockSize);
+    CHECK (manager.soundingGeneration() == manager.offeredGeneration());
+    CHECK (manager.soundingAudition() == WaveAudition::geometricOnly);
+
+    // No block for six offers (more than the list holds), as while the
+    // audio is stopped: the audition of the IR that sounds is kept.
+    const auto sounding = manager.soundingGeneration();
+    for (const auto audition : { WaveAudition::hybrid, WaveAudition::waveOnly, WaveAudition::hybrid, WaveAudition::waveOnly, WaveAudition::hybrid,
+                                 WaveAudition::waveOnly })
+    {
+        CAPTURE (nameOf (audition));
+        REQUIRE (offer (audition));
+        CHECK (manager.offeredAudition() == audition);
+        CHECK (manager.soundingGeneration() == sounding);
+        CHECK (manager.soundingAudition() == WaveAudition::geometricOnly);
+    }
+    // The last one is taken when blocks run again.
+    runUntilTaken();
+    CHECK (manager.soundingGeneration() == manager.offeredGeneration());
+    CHECK (manager.soundingAudition() == WaveAudition::waveOnly);
+}
+
+TEST_CASE ("Wave plugin: without the low band in the IR the audition plays the geometric IR", "[plugin][wave][audition]")
+{
+    // Over the budget (Manual): the geometric IR, whichever is chosen, and
+    // no audition offered.
+    auto options = testOptions();
+    options.waveBudget.maxCellUpdates = 1000;
+    Setup setup (std::move (options));
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    for (const auto audition : { WaveAudition::waveOnly, WaveAudition::hybrid })
+    {
+        CAPTURE (nameOf (audition));
+        manager.setSettings (withAudition (withLowBand (smallRoom()), audition));
+        REQUIRE (manager.waitForImpulseResponse() == WaitResult::ready);
+        const auto report = manager.offeredWaveReport();
+        REQUIRE (report.has_value());
+        CHECK (report->outcome == WaveAcousticsOutcome::overBudget);
+        CHECK_FALSE (manager.offeredAudition().has_value());
+        const auto offered = setup.captured.of (manager.offeredGeneration());
+        REQUIRE (offered.has_value());
+        checkSameResponse (*offered, geometricOf (smallRoom()));
+    }
+    CHECK (manager.waveSimulationCount() == 0);
+}
+
+TEST_CASE ("Wave plugin: the display shows the hybrid spectrum and the low decays whichever IR sounds, and names it", "[plugin][wave][audition][display]")
+{
+    Setup setup;
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    const auto settings = withAudition (withLowBand (smallRoom()), WaveAudition::geometricOnly);
+    manager.setSettings (settings);
+    requireReady (setup);
+    REQUIRE (eventually ([&] { return manager.waveDisplayCount() == 1 && manager.analysisCount() == 1 && manager.stage() == Stage::idle; }));
+    const auto display = manager.latestWaveDisplay();
+    REQUIRE (display != nullptr);
+    CHECK (display->generation == manager.offeredGeneration());
+    CHECK (display->audition == WaveAudition::geometricOnly);
+    const auto analysis = manager.latestAnalysis();
+    REQUIRE (analysis != nullptr);
+    CHECK (analysis->generation == manager.offeredGeneration());
+    CHECK (analysis->audition == WaveAudition::geometricOnly);
+
+    // The spectra: still the hybrid one beside the two it is made from.
+    const auto geometric = geometricOf (settings);
+    const auto hybrid = hybridOf (settings, lowCrossoverHz);
+    const auto wave = waveOf (settings, lowCrossoverHz);
+    const auto levelsOf = [&] (std::span<const float> signal) {
+        return spatial::plugin::levelsAtFrequencies (spatial::levelSpectrum (signal, spec48k.sampleRateHz, display->highHz * 1.1),
+                                                     display->frequenciesHz);
+    };
+    const auto geometricMono = spatial::combineParts (geometric, spatial::IrChannel::mono, false);
+    const auto hybridMono = spatial::combineParts (hybrid, spatial::IrChannel::mono, false);
+    const auto& waveMono = wave.channels[spatial::channelIndex (spatial::IrChannel::mono)];
+    CHECK (display->hybridDb == levelsOf (hybridMono));
+    CHECK (display->geometricDb == levelsOf (geometricMono));
+    CHECK (display->waveDb == levelsOf (waveMono));
+
+    // The decays of the same mono Wet IRs, in the bands below f_c = 80 Hz
+    // (31.5 and 63 Hz).
+    CHECK (display->decayBandCount == 2);
+    const auto lengthSeconds = geometric.timeFrame.lengthSeconds;
+    const auto decayOf = [&] (std::span<const float> signal) {
+        auto decay = spatial::analyzeLowDecay (signal, spec48k.sampleRateHz, lengthSeconds, 2);
+        REQUIRE (decay.has_value());
+        return *decay;
+    };
+    REQUIRE (display->waveDecay.has_value());
+    REQUIRE (display->hybridDecay.has_value());
+    const auto checkDecay = [] (const spatial::DecayAnalysis& shown, const spatial::DecayAnalysis& expected) {
+        for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+        {
+            CAPTURE (band);
+            CHECK (shown.edcDb[band] == expected.edcDb[band]);
+            CHECK (shown.bands[band].t30Seconds == expected.bands[band].t30Seconds);
+            CHECK (shown.bands[band].t20Seconds == expected.bands[band].t20Seconds);
+            CHECK (shown.bands[band].edtSeconds == expected.bands[band].edtSeconds);
+            CHECK (shown.edcDb[band].empty() == (band >= 2));
+        }
+    };
+    checkDecay (display->geometricDecay, decayOf (geometricMono));
+    checkDecay (*display->waveDecay, decayOf (waveMono));
+    checkDecay (*display->hybridDecay, decayOf (hybridMono));
+
+    // The analysis is of the IR that sounds: the geometric one.
+    const auto expected = spatial::plugin::makeDisplayAnalysis (geometric, settings, spec48k.numChannels, analysis->generation);
+    for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+        CHECK (analysis->acoustic.decay.edcDb[band] == expected.acoustic.decay.edcDb[band]);
+
+    // Back to hybrid: the display is made again, the same but for the
+    // audition.
+    manager.setSettings (withAudition (settings, WaveAudition::hybrid));
+    requireReady (setup);
+    REQUIRE (eventually ([&] { return manager.waveDisplayCount() == 2 && manager.analysisCount() == 2 && manager.stage() == Stage::idle; }));
+    const auto again = manager.latestWaveDisplay();
+    REQUIRE (again != nullptr);
+    CHECK (again->audition == WaveAudition::hybrid);
+    CHECK (again->hybridDb == display->hybridDb);
+    CHECK (manager.latestAnalysis()->audition == WaveAudition::hybrid);
+}
+
+TEST_CASE ("Wave plugin: without a low band the decay shows the geometric IR alone", "[plugin][wave][audition][display]")
+{
+    auto options = testOptions();
+    options.waveBudget.maxCellUpdates = 1000;
+    Setup setup (std::move (options));
+    auto& manager = setup.manager;
+    manager.setAudioSpec (spec48k);
+    // 200 Hz: the bands 31.5 to 250 Hz.
+    manager.setSettings (withLowBand (smallRoom(), 200.0));
+    requireReady (setup);
+    REQUIRE (eventually ([&] { return manager.waveDisplayCount() == 1 && manager.stage() == Stage::idle; }));
+    const auto display = manager.latestWaveDisplay();
+    REQUIRE (display != nullptr);
+    CHECK_FALSE (display->audition.has_value());
+    CHECK (display->decayBandCount == 4);
+    CHECK_FALSE (display->waveDecay.has_value());
+    CHECK_FALSE (display->hybridDecay.has_value());
+    for (std::size_t band = 0; band < spatial::simulationBandCount; ++band)
+        CHECK (display->geometricDecay.edcDb[band].empty() == (band >= 4));
+    const auto analysis = manager.latestAnalysis();
+    REQUIRE (analysis != nullptr);
+    CHECK_FALSE (analysis->audition.has_value());
+}
+
+TEST_CASE ("Wave plugin: the audition is not saved, and settings read play the hybrid IR", "[plugin][wave][audition][state]")
+{
+    using spatial::plugin::readSettingsJson;
+    using spatial::plugin::writeSettingsJson;
+    auto settings = withLowBand (smallRoom());
+    const auto plain = writeSettingsJson (settings);
+    for (const auto audition : { WaveAudition::geometricOnly, WaveAudition::waveOnly })
+    {
+        CAPTURE (nameOf (audition));
+        const auto chosen = withAudition (settings, audition);
+        // The same text as with the hybrid IR.
+        CHECK (writeSettingsJson (chosen) == plain);
+        CHECK_FALSE (plain.containsIgnoreCase ("audition"));
+        // Read over settings that have it: the hybrid IR.
+        const auto read = readSettingsJson (plain, chosen);
+        REQUIRE (read.settings.has_value());
+        CHECK (read.settings->audition == WaveAudition::hybrid);
+        // Not part of a preset; a preset keeps the space's audition, as it
+        // keeps the playback mode.
+        CHECK (spatial::plugin::writePresetJson (spatial::plugin::presetOf (chosen, "Room")) == spatial::plugin::writePresetJson (spatial::plugin::presetOf (settings, "Room")));
+        CHECK (spatial::plugin::applyPreset (chosen, spatial::plugin::presetOf (settings, "Room")).audition == audition);
+    }
+
+    // The processor: a state loaded plays the hybrid IR, and the state
+    // saved does not change with the audition.
+    SpatialReverbProcessor processor (testOptions());
+    processor.setSpaceSettingsNow (withAudition (settings, WaveAudition::waveOnly));
+    juce::MemoryBlock withAlone;
+    processor.getStateInformation (withAlone);
+    processor.setSpaceSettingsNow (withAudition (settings, WaveAudition::hybrid));
+    juce::MemoryBlock withHybrid;
+    processor.getStateInformation (withHybrid);
+    CHECK (withAlone == withHybrid);
+    processor.setSpaceSettingsNow (withAudition (settings, WaveAudition::geometricOnly));
+    processor.setStateInformation (withAlone.getData(), static_cast<int> (withAlone.getSize()));
+    REQUIRE (eventually ([&] {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        return processor.spaceSettings().audition == WaveAudition::hybrid;
+    }));
+    CHECK (processor.spaceSettings().waveAcoustics.enabled);
 }
 
 TEST_CASE ("Wave plugin: lifting the limit of the cell updates computes Manual over it, never over the memory", "[plugin][wave][budget]")

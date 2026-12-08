@@ -1963,3 +1963,93 @@ TEST_CASE ("Crossover: the transition band and the upper edge of the low-frequen
     CHECK_FALSE (spatial::crossoverFitsWaveBand (std::numeric_limits<double>::quiet_NaN(), band (400.0)));
     CHECK_FALSE (spatial::crossoverFitsWaveBand (0.0, band (400.0)));
 }
+
+// ---------------------------------------------------------------------------
+// The audition Wave Only (LF-Step 7b, docs/hybrid-ir-design.md 9).
+
+TEST_CASE ("Hybrid IR: the low-frequency IR alone is the wave IR from time 0, split by the early window, with the geometric direct sound",
+           "[fdtd][hybrid][audition]")
+{
+    // Speakers (three channels) and headphones without an HRTF (mono only):
+    // the channels, the sample rate, the time frame and the direct sound are
+    // the geometric IR's; early + late is the low-frequency IR as the
+    // combination takes it (makeHybridLowInput from t_wet = 0), early being
+    // w_e x and late (1 - w_e) x, each within a float rounding of it. Up to
+    // 60 ms the early part, and from 100 ms the late part, are the exported
+    // low-frequency IR to the bit (w_e is 1 and 0 there).
+    const auto scene = smallRoomCentre();
+    const auto wave = spatial::generateWaveImpulseResponse (scene, waveSettings (lowMaximumHz, 0.2));
+    REQUIRE (wave.accepted);
+    const auto low = spatial::makeHybridLowInput (wave);
+    for (const auto playback : { spatial::PlaybackMode::speakers, spatial::PlaybackMode::headphones })
+    {
+        CAPTURE (static_cast<int> (playback));
+        const auto geometric = simulateGeometric (scene, 0.2, playback);
+        const auto alone = spatial::makeWaveOnlyImpulseResponse (geometric, wave);
+        REQUIRE (alone.accepted);
+        CHECK (alone.sampleRateHz == geometric.sampleRateHz);
+        CHECK (alone.timeFrame.originSeconds == geometric.timeFrame.originSeconds);
+        CHECK (alone.timeFrame.lengthSeconds == geometric.timeFrame.lengthSeconds);
+        CHECK (alone.firstReflectionSeconds == geometric.firstReflectionSeconds);
+        const auto count = sampleCount (geometric);
+        const auto windowEnd = static_cast<std::size_t> (0.06 * hostRate);
+        const auto lateStart = static_cast<std::size_t> (0.1 * hostRate) + 1;
+        for (std::size_t c = 0; c < spatial::irChannelCount; ++c)
+        {
+            CAPTURE (c);
+            const auto present = ! geometric.early[c].empty() || ! geometric.late[c].empty();
+            CHECK (alone.direct[c] == geometric.direct[c]);
+            CHECK (! alone.early[c].empty() == present);
+            CHECK (! alone.late[c].empty() == present);
+            if (! present)
+                continue;
+            CHECK (alone.early[c].size() <= count);
+            CHECK (alone.late[c].size() <= count);
+            const auto exported = toDouble (wave.channels[c], count);
+            const auto early = toDouble (alone.early[c], count);
+            const auto late = toDouble (alone.late[c], count);
+            const auto peak = peakOf (exported);
+            REQUIRE (peak > 0.0);
+            double sumError = 0.0;
+            double partError = 0.0;
+            for (std::size_t n = 0; n < count; ++n)
+            {
+                const auto x = low.channels[c][low.leadSamples + n];
+                const auto weight = spatial::earlyWindowWeight (static_cast<double> (n) / hostRate);
+                sumError = std::max (sumError, std::abs (early[n] + late[n] - x));
+                partError = std::max ({ partError, std::abs (early[n] - weight * x), std::abs (late[n] - (1.0 - weight) * x) });
+                if (n < windowEnd)
+                {
+                    CHECK (early[n] == exported[n]);
+                    CHECK (late[n] == 0.0);
+                }
+                if (n >= lateStart)
+                {
+                    CHECK (late[n] == exported[n]);
+                    CHECK (early[n] == 0.0);
+                }
+            }
+            CAPTURE (sumError / peak, partError / peak);
+            CHECK (sumError <= 1e-6 * peak);
+            CHECK (partError <= 1e-6 * peak);
+        }
+    }
+}
+
+TEST_CASE ("Hybrid IR: the low-frequency IR alone is refused when the combination would be", "[fdtd][hybrid][audition]")
+{
+    const auto scene = smallRoomCentre();
+    const auto pair = simulatePair (scene, 0.2);
+    CHECK (spatial::makeWaveOnlyImpulseResponse (pair.geometric, pair.wave).accepted);
+    CHECK_FALSE (spatial::makeWaveOnlyImpulseResponse (spatial::ImpulseResponse {}, pair.wave).accepted);
+    CHECK_FALSE (spatial::makeWaveOnlyImpulseResponse (pair.geometric, spatial::WaveImpulseResponse {}).accepted);
+    auto otherRate = pair.geometric;
+    otherRate.sampleRateHz = 44100.0;
+    CHECK_FALSE (spatial::makeWaveOnlyImpulseResponse (otherRate, pair.wave).accepted);
+    auto longer = pair.geometric;
+    longer.timeFrame.lengthSeconds = 0.3;
+    CHECK_FALSE (spatial::makeWaveOnlyImpulseResponse (longer, pair.wave).accepted);
+    auto moved = pair.geometric;
+    moved.timeFrame.originSeconds += 1e-6;
+    CHECK_FALSE (spatial::makeWaveOnlyImpulseResponse (moved, pair.wave).accepted);
+}

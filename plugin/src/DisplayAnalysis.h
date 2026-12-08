@@ -73,6 +73,11 @@ struct DisplayAnalysis
     // The ray count and reflection limit the IR was traced with.
     QualityPreset rayCounts;
 
+    // Which IR this is when its low band is in it (the audition of LF-Step
+    // 7b, SimulationManager::offeredAudition); empty otherwise. Set by the
+    // manager: the analysis itself only sees the IR.
+    std::optional<WaveAudition> audition;
+
     // The time the analysis took on the management thread.
     double analysisSeconds = 0.0;
 

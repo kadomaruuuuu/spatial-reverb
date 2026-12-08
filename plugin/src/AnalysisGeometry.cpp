@@ -363,4 +363,57 @@ juce::String rt60Note()
     return ui ("隣の帯域と残響時間が大きく違うと、短いほうの帯域の RT60 は、その帯域だけの残響時間より長く出ることがあります。");
 }
 
+// ---- Axes drawn ----
+
+juce::String secondsText (double seconds)
+{
+    if (seconds < 1.0)
+        return juce::String (juce::roundToInt (seconds * 1000.0)) + " ms";
+    return juce::String (seconds, seconds < 10.0 && std::abs (seconds - std::round (seconds)) > 1e-9 ? 1 : 0) + " s";
+}
+
+void drawGrid (juce::Graphics& g, juce::Rectangle<float> area)
+{
+    g.setColour (theme::grid);
+    g.drawRect (area, 1.0f);
+}
+
+void drawTimeAxis (juce::Graphics& g, juce::Rectangle<float> area, double axisSeconds)
+{
+    if (axisSeconds <= 0.0)
+        return;
+    const auto step = niceStep (axisSeconds, 5);
+    g.setFont (uiFont (theme::smallFontHeight - 1.0f));
+    auto first = true;
+    for (auto seconds = 0.0; seconds <= axisSeconds * (1.0 + 1e-9); seconds += step)
+    {
+        const auto x = timeToX (seconds, axisSeconds, area);
+        g.setColour (theme::grid);
+        g.drawVerticalLine (juce::roundToInt (x), area.getY(), area.getBottom());
+        g.setColour (theme::secondaryText);
+        // The label of 0 starts at the left edge, clear of the decibel labels left of the plot.
+        if (first)
+            g.drawText (secondsText (seconds), juce::Rectangle<float> (x, area.getBottom() + 1.0f, 60.0f, 13.0f),
+                        juce::Justification::topLeft);
+        else
+            g.drawText (secondsText (seconds), juce::Rectangle<float> (x - 30.0f, area.getBottom() + 1.0f, 60.0f, 13.0f),
+                        juce::Justification::centredTop);
+        first = false;
+    }
+}
+
+void drawDecibelAxis (juce::Graphics& g, juce::Rectangle<float> area, double topDb, double rangeDb, double stepDb)
+{
+    g.setFont (uiFont (theme::smallFontHeight - 1.0f));
+    for (auto db = topDb; db >= topDb - rangeDb - 1e-9; db -= stepDb)
+    {
+        const auto y = decibelsToY (db, topDb, rangeDb, area);
+        g.setColour (theme::grid);
+        g.drawHorizontalLine (juce::roundToInt (y), area.getX(), area.getRight());
+        g.setColour (theme::secondaryText);
+        g.drawText (juce::String (juce::roundToInt (db)), juce::Rectangle<float> (area.getX() - 34.0f, y - 6.0f, 30.0f, 12.0f),
+                    juce::Justification::centredRight);
+    }
+}
+
 } // namespace spatial::plugin

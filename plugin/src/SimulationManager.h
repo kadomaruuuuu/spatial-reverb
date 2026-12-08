@@ -29,6 +29,7 @@
 #include <optional>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace spatial::plugin
 {
@@ -311,6 +312,22 @@ public:
     // geometric one); empty when its settings had the low band off. For the
     // screen of LF-Step 7.
     [[nodiscard]] std::optional<WaveAcousticsReport> offeredWaveReport() const;
+    // Which IR the last slot offered is, when its low band is in it (the
+    // audition of LF-Step 7b: the hybrid IR, the geometric IR alone or the
+    // low-frequency IR alone); empty when the low band is not in it (off, or
+    // the geometric IR for a reason). Kept with offeredWaveReport.
+    [[nodiscard]] std::optional<WaveAudition> offeredAudition() const;
+    // The generation of the slot the audio thread adopted last (0: none
+    // yet): the IR that sounds. Below offeredGeneration while the slot
+    // offered last waits to be taken: until the next block, and up to
+    // 100 ms more while an earlier slot rings out (ConvolutionEngine::process).
+    [[nodiscard]] std::uint64_t soundingGeneration() const noexcept { return engine.adoptedGeneration(); }
+    // Which IR sounds (the audition of LF-Step 7b): offeredAudition as it
+    // was for the slot of soundingGeneration, so the slot before while the
+    // one offered last waits. Empty when the low band is not in that IR
+    // and before any slot has been adopted. Kept however many slots are
+    // offered while no audio is processed.
+    [[nodiscard]] std::optional<WaveAudition> soundingAudition() const;
 
     // ---- The display analysis (the message thread) ----
 
@@ -487,6 +504,18 @@ private:
     Timings timings;
     std::optional<SimulationSettings> offered;
     std::optional<WaveAcousticsReport> offeredWave;
+    std::optional<WaveAudition> offeredAuditionValue;
+    // The audition of the slot adopted and of the slots offered after it,
+    // oldest first (at most maximumOfferedAuditions: the one adopted and
+    // the last ones offered), for soundingAudition. One is added before its
+    // slot is offered, so the slot the audio thread adopts has one.
+    struct OfferedAudition
+    {
+        std::uint64_t generation = 0;
+        std::optional<WaveAudition> audition;
+    };
+    static constexpr std::size_t maximumOfferedAuditions = 4;
+    std::vector<OfferedAudition> offeredAuditions;
 
     // The display analysis (docs/threading-model.md 4: a shared_ptr to a
     // const result, swapped under a mutex; the audio thread never touches it).

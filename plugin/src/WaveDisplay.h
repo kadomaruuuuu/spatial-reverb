@@ -46,15 +46,20 @@ inline constexpr std::size_t maxModeRows = 200;
 [[nodiscard]] std::vector<double> logFrequencies (double lowHz, double highHz, std::size_t count);
 
 // What the low-frequency display is made from: the report of the IR, the
-// geometric IR and the low-frequency IR (null when none was made). The
-// hybrid IR is the IR offered when the report says combined. The
-// low-frequency IR is used only then: one the combination refused, or whose
-// hybrid IR held NaN or Inf, is not shown (docs/gui-design.md 12.4).
+// geometric IR, the low-frequency IR (null when none was made) and the
+// hybrid IR (null unless the report says combined). The low-frequency IR is
+// used only when the report says combined: one the combination refused, or
+// whose hybrid IR held NaN or Inf, is not shown (docs/gui-design.md 12.4).
+// The IR offered is one of the three (the audition, LF-Step 7b).
 struct WaveDisplayInputs
 {
     WaveAcousticsReport report;
     std::shared_ptr<const ImpulseResponse> geometric;
     std::shared_ptr<const WaveImpulseResponse> wave;
+    std::shared_ptr<const ImpulseResponse> hybrid;
+    // Which of them was offered, when the low band is in it
+    // (SimulationManager::offeredAudition); empty otherwise.
+    std::optional<WaveAudition> audition;
     // The times of the request (SimulationManager::Timings).
     double waitingSeconds = 0.0;
     double simulationSeconds = 0.0;
@@ -73,6 +78,8 @@ struct WaveDisplay
     int numChannels = 0;
     double waitingSeconds = 0.0;
     double simulationSeconds = 0.0;
+    // Which IR was offered, when the low band is in it (the audition).
+    std::optional<WaveAudition> audition;
 
     // The spectra of the mono Wet IRs (no direct sound), without a scale of
     // their own: 0 dB is the 1 m free field (levelSpectrum). On
@@ -83,8 +90,19 @@ struct WaveDisplay
     std::vector<double> geometricDb;
     // Empty unless the IR offered has the low band (hasWave).
     std::vector<double> waveDb;
-    // Empty unless the IR is the hybrid one.
+    // Empty unless the low band is in the IR (the report says combined).
     std::vector<double> hybridDb;
+
+    // The decay of the low bands (LF-Step 7b, docs/gui-design.md 13) of the
+    // same mono Wet IRs: analyzeLowDecay for the low-frequency decay bands 0
+    // .. decayBandCount - 1 (those whose lower edge is below f_c,
+    // lowDecayBandCountBelow); the later bands of each analysis are empty.
+    // The low-frequency and the hybrid ones only when their spectra are
+    // there.
+    std::size_t decayBandCount = 0;
+    DecayAnalysis geometricDecay;
+    std::optional<DecayAnalysis> waveDecay;
+    std::optional<DecayAnalysis> hybridDecay;
 
     // The mode list up to f_c: the modes of the rigid box (theory; the
     // lowest maxModeRows) and the peaks of the low-frequency IR's mono
@@ -123,9 +141,9 @@ struct WaveDisplay
 [[nodiscard]] bool waveLeftOut (const WaveAcousticsReport& report) noexcept;
 
 // Makes the display. numChannels is the number of Wet output channels;
-// `offered` is the IR offered (the hybrid one when the report says
-// combined). Stops, and returns nothing, once shouldStop returns true (asked
-// between the parts).
+// `offered` is the IR offered (its sample rate and time frame are those of
+// the three). Stops, and returns nothing, once shouldStop returns true
+// (asked between the parts).
 [[nodiscard]] std::optional<WaveDisplay> makeWaveDisplay (const SimulationSettings& settings, std::uint64_t generation, const WaveDisplayInputs& inputs,
                                                           const ImpulseResponse& offered, int numChannels,
                                                           const AnalysisStopCheck& shouldStop = {});

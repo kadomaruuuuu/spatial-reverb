@@ -501,6 +501,9 @@ SettingsReadResult readSettingsJson (const juce::String& text, const SimulationS
 
     settings.stereoSeparation = numberOr (root, "stereoSeparation", settings.stereoSeparation, 0.0, 1.0);
     settings.waveAcoustics = waveAcousticsOf (root.getProperty ("waveAcoustics", {}));
+    // The audition is never saved: settings read play the hybrid IR
+    // (LF-Step 7b, owner's decision 2026-12-08).
+    settings.audition = WaveAudition::hybrid;
     return { settings, {} };
 }
 

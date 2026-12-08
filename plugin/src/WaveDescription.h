@@ -56,6 +56,22 @@ inline constexpr double remainingTimeAfterSeconds = 1.0;
 // (waveLeftOut), otherwise "低域を計算していません".
 [[nodiscard]] juce::String missingWaveText (const WaveAcousticsReport& report);
 
+// The name of an audition (LF-Step 7b): "合成", "幾何音響だけ", "低域だけ".
+[[nodiscard]] juce::String auditionName (WaveAudition audition);
+
+// The note beside the analysis panel's tabs while the IR that sounds is not
+// the hybrid one: "聴き比べ: 低域だけ" (docs/gui-design.md 13.1). Empty for
+// the hybrid IR and when the low band is not in the IR.
+[[nodiscard]] juce::String auditionNote (std::optional<WaveAudition> sounding);
+
+// The note of the acoustic analysis tab for the IR it analysed: "聴き比べ:
+// 低域だけの IR の分析" when it is not the hybrid one, else empty.
+[[nodiscard]] juce::String analysedAuditionNote (std::optional<WaveAudition> analysed);
+
+// A decay time of the low-frequency decay table: "0.42 秒", or "—" when it
+// could not be measured.
+[[nodiscard]] juce::String decaySecondsText (std::optional<double> seconds);
+
 // The estimate against the budget: which limit, the cell updates and the
 // memory with their limits, and the estimated time (labelled with what it
 // comes from), on separate lines.
@@ -79,6 +95,12 @@ struct WaveStatusInputs
     // same IR inputs).
     bool offeredIsCurrent = false;
     std::optional<double> lastSpeed;
+    // Which IR was offered last, when its low band is in it (the audition,
+    // LF-Step 7b; SimulationManager::offeredAudition).
+    std::optional<WaveAudition> offeredAudition;
+    // False while the audio thread has not taken the IR offered last: the
+    // IR before still sounds (SimulationManager::soundingGeneration).
+    bool offeredSounds = true;
 };
 
 enum class WaveStatusTone

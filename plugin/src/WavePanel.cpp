@@ -26,6 +26,13 @@ constexpr int valueRowHeight = 16;
 constexpr int valueNameWidth = 132;
 constexpr double spectrumRangeDb = 60.0;
 constexpr int crossoverModeRadioGroup = 0x5741;
+constexpr int auditionRadioGroup = 0x5742;
+constexpr int decayBandRadioGroup = 0x5743;
+constexpr int auditionLabelWidth = 92;
+constexpr int decayPlotHeight = 150;
+constexpr int decayRowHeight = 16;
+constexpr int decayNameWidth = 92;
+constexpr double decayRangeDb = 60.0;
 
 const juce::Colour geometricColour { 0xff9aa3b2 };
 const juce::Colour waveColour = theme::earlyPart;
@@ -96,6 +103,21 @@ juce::String kindText (RoomModeKind kind)
 juce::String orderText (const ModeOrder& order)
 {
     return "(" + juce::String (order[0]) + ", " + juce::String (order[1]) + ", " + juce::String (order[2]) + ")";
+}
+
+// "31.5 Hz", "63 Hz".
+juce::String decayBandLabel (std::size_t band)
+{
+    const auto hertz = lowDecayNominalFrequenciesHz[band];
+    return (std::abs (hertz - std::round (hertz)) > 1e-9 ? juce::String (hertz, 1) : juce::String (juce::roundToInt (hertz))) + " Hz";
+}
+
+juce::String decayBandTooltip (std::size_t band)
+{
+    const auto lower = lowDecayBandLowerEdgeHz (band);
+    const auto upper = lowDecayExactFrequenciesHz[band] * std::pow (10.0, 0.15);
+    return decayBandLabel (band) + ui (" のオクターブ帯域（") + juce::String (juce::roundToInt (lower)) + ui ("〜") + juce::String (juce::roundToInt (upper))
+         + ui (" Hz。境目は隣の帯域と 1/3 オクターブ重なる）。音響分析のタブの帯域を下へ延ばしたもので、125 Hz の帯域も 0 Hz からではありません");
 }
 
 juce::String axisLabel (double frequencyHz)
@@ -264,11 +286,81 @@ private:
     WavePanel& owner;
 };
 
+// ---- The decay of the low bands (LF-Step 7b) ----
+
+class WavePanel::DecayPlot final : public juce::Component,
+                                   public juce::SettableTooltipClient
+{
+public:
+    explicit DecayPlot (WavePanel& ownerIn) : owner (ownerIn)
+    {
+        setTooltip (ui ("選んだ帯域の EDC（シュレーダーの積分）。モノラルの Wet の IR（直接音を含まない）から、音響分析のタブと同じ方法で求めます。"
+                        "どの曲線も時刻 0 で 0 dB です（レベルの違いは周波数特性で見ます）"));
+    }
+
+    [[nodiscard]] juce::Rectangle<float> lineArea() const
+    {
+        return getLocalBounds().toFloat().withTrimmedLeft (34.0f).withTrimmedRight (6.0f).withTrimmedTop (18.0f).withTrimmedBottom (16.0f);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = lineArea();
+        g.setColour (theme::background);
+        g.fillRect (area);
+        const auto* display = owner.shown.get();
+        const auto rows = owner.decayRows();
+        const auto band = owner.selectedDecayBand;
+        if (display == nullptr || rows.empty())
+        {
+            drawGrid (g, area);
+            return;
+        }
+
+        // The time axis up to where the longest curve ends, within the IR.
+        auto longest = 0.0;
+        for (const auto& row : rows)
+            longest = std::max (longest, static_cast<double> (row.decay->edcDb[band].size()) * row.decay->edcStepSeconds);
+        const auto axisSeconds = std::min (std::max (0.1, niceCeiling (longest)), std::max (0.1, display->settings.irLengthSeconds));
+        drawTimeAxis (g, area, axisSeconds);
+        drawDecibelAxis (g, area, 0.0, decayRangeDb, 10.0);
+
+        g.saveState();
+        g.reduceClipRegion (area.toNearestInt());
+        auto width = 1.2f;
+        for (const auto& row : rows)
+        {
+            const auto points = edcPoints (row.decay->edcDb[band], row.decay->edcStepSeconds, axisSeconds, area, decayRangeDb);
+            g.setColour (row.colour);
+            g.strokePath (pathThrough (points), juce::PathStrokeType (width));
+            width += 0.2f;
+        }
+        g.restoreState();
+        drawGrid (g, area);
+
+        g.setFont (uiFont (theme::smallFontHeight));
+        auto legend = getLocalBounds().toFloat().withTrimmedLeft (34.0f).removeFromTop (16.0f);
+        for (const auto& row : rows)
+        {
+            g.setColour (row.colour);
+            g.fillRect (legend.removeFromLeft (10.0f).withSizeKeepingCentre (10.0f, 2.5f));
+            legend.removeFromLeft (4.0f);
+            g.drawText (row.name, legend.removeFromLeft (62.0f), juce::Justification::centredLeft);
+        }
+        g.setColour (theme::secondaryText);
+        g.drawFittedText (decayBandLabel (band) + ui ("、dB"), legend.toNearestInt(), juce::Justification::centredRight, 1, 0.7f);
+    }
+
+private:
+    WavePanel& owner;
+};
+
 // ---- WavePanel ----
 
 WavePanel::WavePanel (SpatialReverbProcessor& processorIn)
     : processor (processorIn),
       crossover (ui ("周波数"), "Hz", "wave_crossover", 0),
+      decayPlot (std::make_unique<DecayPlot> (*this)),
       spectrum (std::make_unique<SpectrumPlot> (*this)),
       modeTable (std::make_unique<ModeTable> (*this))
 {
@@ -337,6 +429,51 @@ WavePanel::WavePanel (SpatialReverbProcessor& processorIn)
     for (auto* button : { &cancel, &recalculate, &computeOverBudget })
         addChildComponent (*button);
 
+    // The audition (LF-Step 7b).
+    auditionLabel.setText (ui ("聴き比べ"), juce::dontSendNotification);
+    auditionLabel.setFont (uiFont (theme::bodyFontHeight));
+    auditionLabel.setColour (juce::Label::textColourId, theme::secondaryText);
+    addAndMakeVisible (auditionLabel);
+    const auto auditionTooltip = ui ("鳴らす IR を選びます。合成と、その材料の幾何音響だけ、低域だけを聴き比べます（どれも同じ計算の結果から作り、"
+                                     "個別には正規化しません）。保存はしません。オフラインの書き出しも、選んだ IR で行います。低域が入った IR が鳴っているときだけ選べます");
+    for (const auto& [button, audition, text, id] : { std::tuple { &auditionHybrid, WaveAudition::hybrid, ui ("合成"), "wave_audition_hybrid" },
+                                                      std::tuple { &auditionGeometric, WaveAudition::geometricOnly, ui ("幾何音響だけ"),
+                                                                   "wave_audition_geometric" },
+                                                      std::tuple { &auditionWave, WaveAudition::waveOnly, ui ("低域だけ"), "wave_audition_wave" } })
+    {
+        button->setButtonText (text);
+        button->setComponentID (id);
+        button->setClickingTogglesState (true);
+        button->setRadioGroupId (auditionRadioGroup);
+        button->setTooltip (auditionTooltip);
+        button->onClick = [this, clicked = button, chosen = audition] {
+            if (clicked->getToggleState())
+                setAudition (chosen);
+        };
+        addAndMakeVisible (*button);
+    }
+    auditionHybrid.setConnectedEdges (juce::Button::ConnectedOnRight);
+    auditionGeometric.setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
+    auditionWave.setConnectedEdges (juce::Button::ConnectedOnLeft);
+
+    // The bands of the decay (LF-Step 7b).
+    for (std::size_t band = 0; band < lowDecayBandCount; ++band)
+    {
+        auto& button = decayBandButtons[band];
+        button.setButtonText (decayBandLabel (band));
+        button.setComponentID ("wave_decay_band_" + juce::String (static_cast<int> (band)));
+        button.setClickingTogglesState (true);
+        button.setRadioGroupId (decayBandRadioGroup);
+        button.setTooltip (decayBandTooltip (band));
+        button.setConnectedEdges ((band > 0 ? juce::Button::ConnectedOnLeft : 0) | (band + 1 < lowDecayBandCount ? juce::Button::ConnectedOnRight : 0));
+        button.onClick = [this, band] {
+            if (decayBandButtons[band].getToggleState())
+                setDecayBand (band);
+        };
+        addChildComponent (button);
+    }
+    addChildComponent (*decayPlot);
+
     exportWave.setButtonText (ui ("低域 IR を書き出す…"));
     exportWave.setComponentID ("wave_export");
     exportWave.setTooltip (ui ("低域 IR（直接音を引いたもの。合成はしない）を 32 bit float の WAV に書き出します。チャンネルは Wet の出力と同じ"));
@@ -367,8 +504,55 @@ void WavePanel::edit (const std::function<void (WaveAcousticsSettings&)>& change
     update();
 }
 
+void WavePanel::setAudition (WaveAudition audition)
+{
+    auto settings = processor.spaceSettings();
+    settings.audition = audition;
+    // At once, as the playback mode: it only chooses among IRs made from the
+    // same results.
+    processor.setSpaceSettingsNow (settings);
+    showSettings();
+    update();
+}
+
+juce::TextButton& WavePanel::auditionButton (WaveAudition audition) noexcept
+{
+    switch (audition)
+    {
+        case WaveAudition::geometricOnly:
+            return auditionGeometric;
+        case WaveAudition::waveOnly:
+            return auditionWave;
+        case WaveAudition::hybrid:
+            break;
+    }
+    return auditionHybrid;
+}
+
+void WavePanel::setDecayBand (std::size_t band)
+{
+    selectedDecayBand = std::min (band, lowDecayBandCount - 1);
+    for (std::size_t b = 0; b < lowDecayBandCount; ++b)
+        decayBandButtons[b].setToggleState (b == selectedDecayBand, juce::dontSendNotification);
+    decayPlot->repaint();
+    repaint();
+}
+
 void WavePanel::showSettings()
 {
+    // The audition: chosen in the space settings, available while the IR
+    // that sounds has its low band: the IR the audio thread took, not the
+    // one offered last (SimulationManager::soundingAudition; a review of
+    // LF-Step 7b).
+    const auto audition = processor.spaceSettings().audition;
+    const auto available = processor.spaceSettings().waveAcoustics.enabled && processor.simulation().soundingAudition().has_value();
+    for (const auto choice : { WaveAudition::hybrid, WaveAudition::geometricOnly, WaveAudition::waveOnly })
+    {
+        auto& button = auditionButton (choice);
+        button.setToggleState (choice == audition, juce::dontSendNotification);
+        button.setEnabled (available);
+    }
+
     const auto& settings = processor.spaceSettings().waveAcoustics;
     enabled.setToggleState (settings.enabled, juce::dontSendNotification);
     automatic.setToggleState (settings.crossoverMode == CrossoverMode::automatic, juce::dontSendNotification);
@@ -429,10 +613,64 @@ void WavePanel::showDisplay (std::shared_ptr<const WaveDisplay> display, bool fo
         exportText.clear();
     }
     modeTable->setSize (std::max (1, modeViewport.getWidth() - modeViewport.getScrollBarThickness()), std::max (1, modeRowCount() * modeRowHeight));
+    // The band chosen stays, within the bands of the new display.
+    if (shown != nullptr && shown->decayBandCount > 0)
+        setDecayBand (std::min (selectedDecayBand, shown->decayBandCount - 1));
     resized();
     repaint();
     spectrum->repaint();
+    decayPlot->repaint();
     modeTable->repaint();
+}
+
+std::vector<WavePanel::DecayRow> WavePanel::decayRows() const
+{
+    std::vector<DecayRow> rows;
+    if (shown == nullptr || shown->decayBandCount == 0)
+        return rows;
+    rows.push_back ({ ui ("幾何音響"), geometricColour, &shown->geometricDecay });
+    if (shown->waveDecay)
+        rows.push_back ({ ui ("低域 IR"), waveColour, &*shown->waveDecay });
+    if (shown->hybridDecay)
+        rows.push_back ({ ui ("合成"), hybridColour, &*shown->hybridDecay });
+    return rows;
+}
+
+int WavePanel::decayRowCount() const noexcept
+{
+    return static_cast<int> (decayRows().size());
+}
+
+juce::String WavePanel::decayCell (int row, int column) const
+{
+    const auto rows = decayRows();
+    if (row < 0 || static_cast<std::size_t> (row) >= rows.size())
+        return {};
+    const auto& entry = rows[static_cast<std::size_t> (row)];
+    const auto& decay = entry.decay->bands[selectedDecayBand];
+    switch (column)
+    {
+        case 0:
+            return entry.name;
+        case 1:
+            return decaySecondsText (decay.t20Seconds);
+        case 2:
+            return decaySecondsText (decay.t30Seconds);
+        case 3:
+            return decaySecondsText (decay.edtSeconds);
+        default:
+            return {};
+    }
+}
+
+juce::Rectangle<float> WavePanel::decayPlotArea() const
+{
+    return decayPlot->lineArea() + decayPlot->getPosition().toFloat();
+}
+
+bool WavePanel::decayVisible() const
+{
+    return decayPlot->isVisible();
 }
 
 int WavePanel::modeRowCount() const noexcept
@@ -524,6 +762,16 @@ void WavePanel::layout (bool apply, int& total) const
         row (rowHeight);
         row (rowHeight);
     }
+    {
+        auto area = row (rowHeight);
+        if (apply)
+        {
+            self->auditionLabel.setBounds (area.removeFromLeft (auditionLabelWidth));
+            self->auditionHybrid.setBounds (area.removeFromLeft (52).reduced (0, 1));
+            self->auditionGeometric.setBounds (area.removeFromLeft (96).reduced (0, 1));
+            self->auditionWave.setBounds (area.removeFromLeft (76).reduced (0, 1));
+        }
+    }
 
     // The state.
     heading (ui ("状態"));
@@ -571,6 +819,9 @@ void WavePanel::layout (bool apply, int& total) const
     if (apply)
     {
         self->spectrum->setVisible (hasDisplay);
+        self->decayPlot->setVisible (hasDisplay && shown->decayBandCount > 0);
+        for (std::size_t band = 0; band < lowDecayBandCount; ++band)
+            self->decayBandButtons[band].setVisible (hasDisplay && band < shown->decayBandCount);
         self->modeViewport.setVisible (hasDisplay);
         self->exportWave.setVisible (hasDisplay);
         self->exportWave.setEnabled (hasDisplay && shown->hasWave && ! shown->waveChannels.empty());
@@ -578,6 +829,7 @@ void WavePanel::layout (bool apply, int& total) const
         modeNoteArea = {};
         valuesArea = {};
         exportTextArea = {};
+        decayTableArea = {};
     }
     if (resultsShown && ! hasDisplay)
     {
@@ -594,6 +846,28 @@ void WavePanel::layout (bool apply, int& total) const
             self->spectrum->setBounds (row (spectrumHeight));
         else
             row (spectrumHeight);
+
+        // The decay of the low bands (LF-Step 7b).
+        if (shown->decayBandCount > 0)
+        {
+            heading (ui ("低域の減衰（モノラルの Wet の IR）"), olderNote);
+            {
+                auto area = row (rowHeight);
+                if (apply)
+                    for (std::size_t band = 0; band < shown->decayBandCount; ++band)
+                        self->decayBandButtons[band].setBounds (area.removeFromLeft (std::min (64, area.getWidth())).reduced (0, 1));
+            }
+            if (apply)
+                self->decayPlot->setBounds (row (decayPlotHeight));
+            else
+                row (decayPlotHeight);
+            // A header, the rows, and a line for a missing low band.
+            const auto lines = 1 + decayRowCount() + (shown->waveDecay ? 0 : 1);
+            if (apply)
+                decayTableArea = row (lines * decayRowHeight);
+            else
+                row (lines * decayRowHeight);
+        }
 
         heading (ui ("モード（") + hertzText (shown->modeListHighHz) + ui (" まで）"), olderNote);
         const auto note = ui ("左は剛壁の箱の理論値（")
@@ -705,7 +979,7 @@ void WavePanel::paint (juce::Graphics& g)
     {
         g.setColour (theme::secondaryText);
         g.setFont (uiFont (theme::bodyFontHeight));
-        g.drawFittedText (ui ("低域を含む IR ができると、周波数特性、モードの一覧、計算の値をここに出します"), placeholderArea, juce::Justification::centredLeft, 2);
+        g.drawFittedText (ui ("低域を含む IR ができると、周波数特性、低域の減衰、モードの一覧、計算の値をここに出します"), placeholderArea, juce::Justification::centredLeft, 2);
     }
 
     if (! modeNoteArea.isEmpty() && shown != nullptr)
@@ -721,6 +995,36 @@ void WavePanel::paint (juce::Graphics& g)
                         + ui ("）。左右はモードと 1 対 1 には対応しません");
         makeLayout (note, juce::Font (uiFont (theme::smallFontHeight)), theme::secondaryText, static_cast<float> (modeNoteArea.getWidth()))
             .draw (g, modeNoteArea.toFloat());
+    }
+
+    if (! decayTableArea.isEmpty() && shown != nullptr)
+    {
+        auto area = decayTableArea;
+        const auto columnWidth = std::max (1, (area.getWidth() - decayNameWidth) / 3);
+        g.setFont (uiFont (theme::smallFontHeight));
+        auto header = area.removeFromTop (decayRowHeight);
+        g.setColour (theme::secondaryText);
+        g.drawText (decayBandLabel (selectedDecayBand), header.removeFromLeft (decayNameWidth), juce::Justification::centredLeft);
+        for (const auto* name : { "T20", "T30", "EDT" })
+            g.drawText (name, header.removeFromLeft (columnWidth), juce::Justification::centredLeft);
+        g.setColour (theme::panelBorder);
+        g.drawHorizontalLine (area.getY(), static_cast<float> (area.getX()), static_cast<float> (area.getRight()));
+        const auto rows = decayRows();
+        for (int index = 0; index < static_cast<int> (rows.size()); ++index)
+        {
+            auto line = area.removeFromTop (decayRowHeight);
+            g.setColour (rows[static_cast<std::size_t> (index)].colour);
+            g.drawText (decayCell (index, 0), line.removeFromLeft (decayNameWidth), juce::Justification::centredLeft);
+            g.setColour (theme::primaryText);
+            for (int column = 1; column <= 3; ++column)
+                g.drawText (decayCell (index, column), line.removeFromLeft (columnWidth), juce::Justification::centredLeft);
+        }
+        if (! shown->waveDecay)
+        {
+            g.setColour (theme::secondaryText);
+            g.drawFittedText (ui ("低域 IR、合成: —（") + missingWaveText (shown->report) + ui ("）"), area.removeFromTop (decayRowHeight),
+                              juce::Justification::centredLeft, 1, 0.8f);
+        }
     }
 
     if (! valuesArea.isEmpty())
@@ -760,6 +1064,9 @@ juce::String WavePanel::getTooltip()
         if (index < values.size())
             return values[index].tooltip;
     }
+    if (decayTableArea.contains (position))
+        return ui ("選んだ帯域の残響時間（T20: −5〜−25 dB、T30: −5〜−35 dB の傾きから。EDT: 0〜−10 dB から）。"
+                   "減衰の幅が足りないときは「—」です。求め方は音響分析のタブと同じ");
     if (statusArea.contains (position) && status.tone == WaveStatusTone::geometric)
         return ui ("幾何音響だけの IR でも、空間の音は鳴ります。低域（クロスオーバーより下）のモードの響きが、幾何音響の近似のままになります");
     return {};

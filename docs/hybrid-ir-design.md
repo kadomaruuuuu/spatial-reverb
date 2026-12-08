@@ -1,6 +1,6 @@
 # 低域 IR の生成とハイブリッド合成
 
-状態: LF-Step 0 の設計（2026-12-05 に承認）。LF-Step 3 で、3、4 節（低域 IR の生成と直接音の分離）と 8 節（ステレオの受音点）を実装した（`WaveImpulseResponseGenerator.h`、`WaveField.h`。作り方は acoustic-model.md 8.11 節）。LF-Step 3 で決めたことと測った値は、各節の「LF-Step 3」の段落に書いた。LF-Step 4 で、5〜7 節（合成、クロスオーバー、Early と Late への配分）を実装した（`HybridIrCombiner.h`、`CrossoverFrequencyEstimator.h`。作り方は acoustic-model.md 8.12 節）。LF-Step 4 で決めたことと測った値は、各節の「LF-Step 4」の段落に書いた。それ以外の、5〜7 節の遅延や減り方の数値は、式からの計算値（試算）である。9 節（比較のモード）は LF-Step 7 で、製品のコードはまだない。
+状態: LF-Step 0 の設計（2026-12-05 に承認）。LF-Step 3 で、3、4 節（低域 IR の生成と直接音の分離）と 8 節（ステレオの受音点）を実装した（`WaveImpulseResponseGenerator.h`、`WaveField.h`。作り方は acoustic-model.md 8.11 節）。LF-Step 3 で決めたことと測った値は、各節の「LF-Step 3」の段落に書いた。LF-Step 4 で、5〜7 節（合成、クロスオーバー、Early と Late への配分）を実装した（`HybridIrCombiner.h`、`CrossoverFrequencyEstimator.h`。作り方は acoustic-model.md 8.12 節）。LF-Step 4 で決めたことと測った値は、各節の「LF-Step 4」の段落に書いた。それ以外の、5〜7 節の遅延や減り方の数値は、式からの計算値（試算）である。9 節（比較のモード）のうち、Geometric Only、Wave Only、Hybrid の聴き比べと、周波数特性の比較は LF-Step 7 と 7b で実装した（9.1 節）。クロスオーバーの応答の表示はない。
 
 記号と単位は fdtd-numerical-scheme.md 1 節、出典は references.md 5 節。
 
@@ -434,6 +434,16 @@ LF-Step 3 の決定と結果（所有者の決定、2026-12-06）: S2。モノ�
 - 比べる応答を個別に正規化しない。
 - モードの切り替えは、既存の IR の切り替え（入力側のクロスフェード）を通す。
 - どのモードも、同じ世代の結果から作る。
+
+### 9.1 LF-Step 7 と 7b の実装（2026-12-08）
+
+- 周波数特性の比較は LF-Step 7 で、低域のタブに、幾何音響だけ、低域 IR、合成の 3 本を重ねた（gui-design.md 12.4 節）。基準は 1 m の自由音場で 0 dB（上の表の「1 m で振幅 1」と同じ）。
+- 聴き比べ（Geometric Only、Wave Only、Hybrid）は LF-Step 7b で、低域のタブの「聴き比べ」の 3 つのボタンにした（gui-design.md 13.1 節。所有者の決定、2026-12-08。development-plan.md 6.11 節）。式は acoustic-model.md 8.14 節の 1。
+  - 幾何音響だけ: 低域を Off にしたときと同じ IR（低域の計算は続けて行い、合成した IR と低域 IR は表示に使う）。
+  - 低域だけ: 書き出す低域 IR（8.11 節。`f_max` までの帯域で、クロスオーバーの重みを掛けない）を、合成と同じく時刻 0 より前で切り、合成と同じ 60〜100 ms の窓で Early と Late に分けたもの。上の表の「有効帯域の中だけ」は、`f_max` までの帯域（有効帯域の上の、平らでない部分を含む）にした。中高域は無音。直接音は幾何音響の IR のもの（Dry 側）。
+  - 合成: 既定。保存しないので、開いたときと状態を読み込んだときは合成。
+- 切り替えは新しい IR として渡し、入力側の 30 ms のクロスフェードを通す。レイトレーシングと低域の計算はやり直さない（テストで確かめた）。1 kHz の正弦波で合成から低域だけに切り替えたとき、出力の 1 サンプルの変化のいちばん大きい値は、切り替えの前後の定常の値の和の 1.4 倍以下だった（テストの基準は 2 倍。test-strategy.md 5.15 節）。
+- クロスオーバーの応答（`W_low·H_wave`、`W_high·H_geo`、その和）の表示は入れていない（LF-Step 7b の範囲の外）。
 
 ## 10. 確かめていないこと
 

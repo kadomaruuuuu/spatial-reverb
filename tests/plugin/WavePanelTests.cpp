@@ -5,6 +5,7 @@
 // are driven directly.
 
 #include "AnalysisPanel.h"
+#include "AudioThread.h"
 #include "EditorTheme.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
@@ -41,6 +42,7 @@ using spatial::plugin::SimulationManager;
 using spatial::plugin::SimulationSettings;
 using spatial::plugin::SpatialReverbProcessor;
 using spatial::plugin::ui;
+using spatial::plugin::WaveAudition;
 using spatial::plugin::WavePanel;
 using spatial::plugin::WaveStatusInputs;
 using spatial::plugin::WaveStatusTone;
@@ -125,8 +127,10 @@ struct ProcessorFixture
         processor.setSpaceSettingsNow (settings);
     }
 
-    // Until the IR of the latest request is offered and its displays are made.
-    bool settled()
+    // Until the IR of the latest request is offered and its displays are
+    // made. No block runs: the audio thread has not taken the IR, the IR
+    // before sounds.
+    bool offered()
     {
         auto& manager = processor.simulation();
         return runMessageLoopUntil ([&] {
@@ -135,7 +139,40 @@ struct ProcessorFixture
         });
     }
 
+    // One block of silence on the audio thread.
+    void processBlock()
+    {
+        block.clear();
+        spatial::test::runAsAudioThread ([&] { processor.processBlock (block, midi); });
+    }
+
+    // Blocks until the audio thread has taken the IR offered last (the next
+    // block, or after the 100 ms fade of an IR that still rings out).
+    // Returns the blocks run.
+    int takeOffer()
+    {
+        auto& manager = processor.simulation();
+        auto blocks = 0;
+        while (manager.soundingGeneration() < manager.offeredGeneration() && blocks < 1000)
+        {
+            processBlock();
+            ++blocks;
+        }
+        return blocks;
+    }
+
+    // Offered, and taken by the audio thread: the IR sounds.
+    bool settled()
+    {
+        if (! offered())
+            return false;
+        takeOffer();
+        return processor.simulation().soundingGeneration() == processor.simulation().offeredGeneration();
+    }
+
     SpatialReverbProcessor processor;
+    juce::AudioBuffer<float> block { 2, 512 };
+    juce::MidiBuffer midi;
 };
 
 WaveStatusInputs offeredInputs (WaveAcousticsOutcome outcome)
@@ -713,6 +750,12 @@ TEST_CASE ("Wave panel: a low band the combination leaves out shows as none, bes
         CHECK (display->peaks.empty());
         CHECK (display->waveChannels.empty());
         CHECK (display->theory.totalCount > 0);
+        // The decay: the geometric IR's only; no audition (LF-Step 7b).
+        CHECK (display->decayBandCount == 2);
+        CHECK_FALSE (display->waveDecay.has_value());
+        CHECK_FALSE (display->hybridDecay.has_value());
+        CHECK_FALSE (display->audition.has_value());
+        CHECK_FALSE (manager.offeredAudition().has_value());
 
         // The panel: the geometric IR's state, nothing of the low band to
         // show or export.
@@ -727,6 +770,10 @@ TEST_CASE ("Wave panel: a low band the combination leaves out shows as none, bes
         CHECK (panel.spectrumVisible());
         CHECK (panel.peakCell (0) == ui ("—（低域を入れられませんでした）"));
         CHECK_FALSE (panel.exportButton().isEnabled());
+        CHECK_FALSE (panel.auditionButton (WaveAudition::waveOnly).isEnabled());
+        CHECK (panel.decayVisible());
+        CHECK (panel.decayRowCount() == 1);
+        CHECK (panel.decayCell (0, 0) == ui ("幾何音響"));
         auto band = false;
         for (const auto& row : panel.valueRows())
             if (row.name == ui ("有効帯域"))
@@ -821,6 +868,309 @@ TEST_CASE ("Wave panel: over the limit of the cell updates the button lifts it a
     REQUIRE (fixture.settled());
     panel.update();
     CHECK (panel.statusView().detail.contains (ui ("推定時間 約 ")));
+}
+
+// ---- The audition and the decay of the low bands (LF-Step 7b, docs/gui-design.md 13) ----
+
+TEST_CASE ("Wave panel texts: the audition's names and notes, and the decay times", "[plugin][wave][panel][audition]")
+{
+    using namespace spatial::plugin;
+    CHECK (auditionName (WaveAudition::hybrid) == ui ("合成"));
+    CHECK (auditionName (WaveAudition::geometricOnly) == ui ("幾何音響だけ"));
+    CHECK (auditionName (WaveAudition::waveOnly) == ui ("低域だけ"));
+    CHECK (auditionNote (std::nullopt).isEmpty());
+    CHECK (auditionNote (WaveAudition::hybrid).isEmpty());
+    CHECK (auditionNote (WaveAudition::waveOnly) == ui ("聴き比べ: 低域だけ"));
+    CHECK (auditionNote (WaveAudition::geometricOnly) == ui ("聴き比べ: 幾何音響だけ"));
+    CHECK (analysedAuditionNote (std::nullopt).isEmpty());
+    CHECK (analysedAuditionNote (WaveAudition::hybrid).isEmpty());
+    CHECK (analysedAuditionNote (WaveAudition::waveOnly) == ui ("聴き比べ: 低域だけの IR の分析"));
+    CHECK (decaySecondsText (0.4237) == ui ("0.42 秒"));
+    CHECK (decaySecondsText (std::nullopt) == ui ("—"));
+    CHECK (decaySecondsText (std::numeric_limits<double>::infinity()) == ui ("—"));
+
+    // The state of a combined IR names the IR that sounds.
+    auto inputs = offeredInputs (WaveAcousticsOutcome::combined);
+    CHECK (describeWaveStatus (inputs).title == ui ("低域を含む IR が鳴っています"));
+    inputs.offeredAudition = WaveAudition::hybrid;
+    auto view = describeWaveStatus (inputs);
+    CHECK (view.title == ui ("低域を含む IR が鳴っています"));
+    CHECK_FALSE (view.detail.contains (ui ("「合成」に戻す")));
+    inputs.offeredAudition = WaveAudition::waveOnly;
+    view = describeWaveStatus (inputs);
+    CHECK (view.tone == WaveStatusTone::combined);
+    CHECK (view.title == ui ("聴き比べ: 低域だけの IR が鳴っています"));
+    CHECK (view.detail.contains (ui ("「合成」に戻すと、低域を含む IR が鳴ります")));
+    inputs.offeredAudition = WaveAudition::geometricOnly;
+    CHECK (describeWaveStatus (inputs).title == ui ("聴き比べ: 幾何音響だけの IR が鳴っています"));
+
+    // Until the audio thread takes it, the IR offered does not sound,
+    // whatever it is (a review of LF-Step 7b).
+    for (const auto outcome : { WaveAcousticsOutcome::combined, WaveAcousticsOutcome::overBudget })
+    {
+        auto waiting = offeredInputs (outcome);
+        waiting.offeredAudition = WaveAudition::waveOnly;
+        waiting.offeredSounds = false;
+        view = describeWaveStatus (waiting);
+        CHECK (view.tone == WaveStatusTone::computing);
+        CHECK (view.title == ui ("IR を切り替え中"));
+        CHECK (view.detail == ui ("オーディオの処理が新しい IR を受け取るのを待っています。それまでは前の IR が鳴っています"));
+        CHECK_FALSE (view.showRecalculate);
+        CHECK_FALSE (view.showComputeOverBudget);
+        CHECK_FALSE (view.showCancel);
+    }
+}
+
+TEST_CASE ("Wave panel: the audition switches the IR at once, both tabs say so, and the decay shows the three IRs", "[plugin][wave][panel][audition]")
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto& manager = processor.simulation();
+    // Before the low band: the audition cannot be chosen.
+    auto off = processor.spaceSettings();
+    off.waveAcoustics.enabled = false;
+    processor.setSpaceSettingsNow (off);
+    fixture.prepare();
+    REQUIRE (fixture.settled());
+    // Until the analysis of the IR offered is made.
+    const auto analysed = [&] {
+        return runMessageLoopUntil ([&] {
+            const auto latest = manager.latestAnalysis();
+            return manager.stage() == Stage::idle && latest != nullptr && latest->generation == manager.offeredGeneration();
+        });
+    };
+    const auto waveformNote = ui ("Wet の IR（時刻 0 は直接音の到達。直接音は Dry 側）");
+    REQUIRE (analysed());
+
+    spatial::plugin::AnalysisPanel analysis (processor);
+    spatial::plugin::EditorLookAndFeel lookAndFeel;
+    analysis.setLookAndFeel (&lookAndFeel);
+    analysis.setSize (520, 560);
+    analysis.update();
+    auto& panel = analysis.wavePanel();
+    panel.update();
+    for (const auto audition : { WaveAudition::hybrid, WaveAudition::geometricOnly, WaveAudition::waveOnly })
+        CHECK_FALSE (panel.auditionButton (audition).isEnabled());
+    CHECK (panel.auditionButton (WaveAudition::hybrid).getToggleState());
+    CHECK (analysis.captionText() == waveformNote);
+
+    // With the low band: offered, the three cannot be chosen yet, since the
+    // IR without it still sounds (a review of LF-Step 7b); once the audio
+    // thread has taken the IR, they can, and the hybrid IR sounds.
+    auto on = processor.spaceSettings();
+    on.waveAcoustics.enabled = true;
+    processor.setSpaceSettingsNow (on);
+    REQUIRE (fixture.offered());
+    REQUIRE (runMessageLoopUntil ([&] { return manager.waveDisplayCount() == 1 && manager.stage() == Stage::idle; }));
+    REQUIRE (analysed());
+    panel.update();
+    CHECK (manager.offeredAudition() == WaveAudition::hybrid);
+    CHECK_FALSE (manager.soundingAudition().has_value());
+    for (const auto audition : { WaveAudition::hybrid, WaveAudition::geometricOnly, WaveAudition::waveOnly })
+        CHECK_FALSE (panel.auditionButton (audition).isEnabled());
+    CHECK (fixture.takeOffer() >= 1);
+    panel.update();
+    analysis.update();
+    for (const auto audition : { WaveAudition::hybrid, WaveAudition::geometricOnly, WaveAudition::waveOnly })
+        CHECK (panel.auditionButton (audition).isEnabled());
+    CHECK (manager.offeredAudition() == WaveAudition::hybrid);
+    CHECK (analysis.captionText() == waveformNote);
+
+    // The decay: 31.5 and 63 Hz below f_c = 80 Hz, the three IRs.
+    panel.setSize (400, panel.preferredHeight());
+    REQUIRE (panel.shownDisplay() != nullptr);
+    const auto* display = panel.shownDisplay();
+    CHECK (display->decayBandCount == 2);
+    CHECK (panel.decayVisible());
+    CHECK (panel.decayBandButton (0).isVisible());
+    CHECK (panel.decayBandButton (1).isVisible());
+    CHECK_FALSE (panel.decayBandButton (2).isVisible());
+    CHECK (panel.decayBandButton (0).getButtonText() == "31.5 Hz");
+    CHECK (panel.decayBandButton (1).getButtonText() == "63 Hz");
+    CHECK (panel.decayBand() == 0);
+    CHECK (panel.decayBandButton (0).getToggleState());
+    CHECK (panel.decayPlotArea().getWidth() > 200.0f);
+    REQUIRE (panel.decayRowCount() == 3);
+    CHECK (panel.decayCell (0, 0) == ui ("幾何音響"));
+    CHECK (panel.decayCell (1, 0) == ui ("低域 IR"));
+    CHECK (panel.decayCell (2, 0) == ui ("合成"));
+    CHECK (panel.decayCell (1, 2) == spatial::plugin::decaySecondsText (display->waveDecay->bands[0].t30Seconds));
+    panel.decayBandButton (1).setToggleState (true, juce::sendNotificationSync);
+    CHECK (panel.decayBand() == 1);
+    CHECK (panel.decayCell (0, 1) == spatial::plugin::decaySecondsText (display->geometricDecay.bands[1].t20Seconds));
+    CHECK (panel.decayCell (2, 3) == spatial::plugin::decaySecondsText (display->hybridDecay->bands[1].edtSeconds));
+    CHECK (panel.decayCell (3, 0).isEmpty());
+    CHECK (panel.createComponentSnapshot (panel.getLocalBounds(), true, 1.0f).isValid());
+
+    // 低域だけ: a request at once, then the IR alone sounds; the state,
+    // both tabs' note and the analysis say so.
+    const auto simulations = manager.waveSimulationCount();
+    const auto traced = manager.rayTracingCount();
+    panel.auditionButton (WaveAudition::waveOnly).setToggleState (true, juce::sendNotificationSync);
+    CHECK (processor.spaceSettings().audition == WaveAudition::waveOnly);
+    CHECK_FALSE (processor.hasPendingSpaceRequest());
+    REQUIRE (fixture.settled());
+    REQUIRE (analysed());
+    CHECK (manager.offeredAudition() == WaveAudition::waveOnly);
+    CHECK (manager.waveSimulationCount() == simulations);
+    CHECK (manager.rayTracingCount() == traced);
+    panel.update();
+    analysis.update();
+    CHECK (panel.auditionButton (WaveAudition::waveOnly).getToggleState());
+    CHECK (panel.statusView().title == ui ("聴き比べ: 低域だけの IR が鳴っています"));
+    CHECK (analysis.tab() == spatial::plugin::AnalysisPanel::Tab::analysis);
+    CHECK (analysis.captionText() == ui ("聴き比べ: 低域だけの IR の分析"));
+    analysis.waveTabButton().setToggleState (true, juce::sendNotificationSync);
+    CHECK (analysis.captionText() == ui ("聴き比べ: 低域だけ"));
+    // The band chosen stays with the new display.
+    panel.update();
+    CHECK (panel.decayBand() == 1);
+    CHECK (analysis.createComponentSnapshot (analysis.getLocalBounds(), true, 1.0f).isValid());
+
+    // 幾何音響だけ: the note on both tabs.
+    panel.auditionButton (WaveAudition::geometricOnly).setToggleState (true, juce::sendNotificationSync);
+    CHECK (processor.spaceSettings().audition == WaveAudition::geometricOnly);
+    REQUIRE (fixture.settled());
+    REQUIRE (analysed());
+    analysis.update();
+    CHECK (analysis.captionText() == ui ("聴き比べ: 幾何音響だけ"));
+    analysis.analysisTabButton().setToggleState (true, juce::sendNotificationSync);
+    CHECK (analysis.captionText() == ui ("聴き比べ: 幾何音響だけの IR の分析"));
+
+    // Back to 合成: no note.
+    panel.auditionButton (WaveAudition::hybrid).setToggleState (true, juce::sendNotificationSync);
+    REQUIRE (fixture.settled());
+    REQUIRE (analysed());
+    analysis.update();
+    panel.update();
+    CHECK (manager.offeredAudition() == WaveAudition::hybrid);
+    CHECK (panel.statusView().title == ui ("低域を含む IR が鳴っています"));
+    CHECK (analysis.captionText() == waveformNote);
+
+    // Low band off with 低域だけ chosen: the geometric IR, no note, the
+    // buttons disabled.
+    panel.auditionButton (WaveAudition::waveOnly).setToggleState (true, juce::sendNotificationSync);
+    REQUIRE (fixture.settled());
+    panel.enabledToggle().setToggleState (false, juce::sendNotificationSync);
+    REQUIRE (fixture.settled());
+    REQUIRE (analysed());
+    panel.update();
+    analysis.update();
+    CHECK (processor.spaceSettings().audition == WaveAudition::waveOnly);
+    CHECK_FALSE (manager.offeredAudition().has_value());
+    CHECK_FALSE (manager.latestAnalysis()->audition.has_value());
+    CHECK_FALSE (panel.auditionButton (WaveAudition::waveOnly).isEnabled());
+    CHECK (analysis.captionText() == waveformNote);
+    analysis.setLookAndFeel (nullptr);
+}
+
+TEST_CASE ("Wave panel: until the audio thread takes the IR, the note, the status and the analysis stay with the IR that sounds", "[plugin][wave][panel][audition]")
+{
+    // A review of LF-Step 7b: the IR offered sounds once the audio thread
+    // has taken it, at its next block, or while an earlier IR rings out,
+    // after that IR has faded out over 100 ms.
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto& manager = processor.simulation();
+    fixture.prepareThenTurnLowBandOn();
+    REQUIRE (fixture.settled());
+    const auto analysed = [&] {
+        return runMessageLoopUntil ([&] {
+            const auto latest = manager.latestAnalysis();
+            return manager.stage() == Stage::idle && latest != nullptr && latest->generation == manager.offeredGeneration();
+        });
+    };
+    REQUIRE (analysed());
+    // Past the IR's length (0.25 s): nothing rings out.
+    for (int block = 0; block < 50; ++block)
+        fixture.processBlock();
+
+    spatial::plugin::AnalysisPanel analysis (processor);
+    spatial::plugin::EditorLookAndFeel lookAndFeel;
+    analysis.setLookAndFeel (&lookAndFeel);
+    analysis.setSize (520, 560);
+    auto& panel = analysis.wavePanel();
+    const auto refresh = [&] {
+        analysis.update();
+        panel.update();
+    };
+    const auto analysisTabNote = [&] {
+        analysis.analysisTabButton().setToggleState (true, juce::sendNotificationSync);
+        return analysis.captionText();
+    };
+    const auto waveTabNote = [&] {
+        analysis.waveTabButton().setToggleState (true, juce::sendNotificationSync);
+        return analysis.captionText();
+    };
+    refresh();
+    REQUIRE (manager.soundingAudition() == WaveAudition::hybrid);
+    CHECK (panel.statusView().title == ui ("低域を含む IR が鳴っています"));
+    CHECK (analysisTabNote() == ui ("Wet の IR（時刻 0 は直接音の到達。直接音は Dry 側）"));
+
+    // 低域だけ, offered and analysed: the hybrid IR sounds until the next
+    // block, and nothing says otherwise.
+    panel.auditionButton (WaveAudition::waveOnly).setToggleState (true, juce::sendNotificationSync);
+    REQUIRE (fixture.offered());
+    REQUIRE (analysed());
+    refresh();
+    CHECK (manager.offeredAudition() == WaveAudition::waveOnly);
+    CHECK (manager.soundingAudition() == WaveAudition::hybrid);
+    CHECK (panel.statusView().title == ui ("IR を切り替え中"));
+    CHECK_FALSE (panel.statusView().showRecalculate);
+    // The hybrid IR that sounds has the low band: the three can be chosen.
+    for (const auto audition : { WaveAudition::hybrid, WaveAudition::geometricOnly, WaveAudition::waveOnly })
+        CHECK (panel.auditionButton (audition).isEnabled());
+    CHECK (analysis.showsAnalysisBeforeItSounds());
+    CHECK (analysisTabNote() == ui ("切り替え待ちの IR の分析"));
+    CHECK (waveTabNote().isEmpty());
+    CHECK (fixture.takeOffer() == 1);
+    refresh();
+    CHECK (panel.statusView().title == ui ("聴き比べ: 低域だけの IR が鳴っています"));
+    CHECK (waveTabNote() == ui ("聴き比べ: 低域だけ"));
+    CHECK (analysisTabNote() == ui ("聴き比べ: 低域だけの IR の分析"));
+    CHECK_FALSE (analysis.showsAnalysisBeforeItSounds());
+
+    // 幾何音響だけ while the hybrid IR still rings out: the offer waits for
+    // its fade, and 低域だけ sounds meanwhile.
+    panel.auditionButton (WaveAudition::geometricOnly).setToggleState (true, juce::sendNotificationSync);
+    REQUIRE (fixture.offered());
+    REQUIRE (analysed());
+    fixture.processBlock();
+    CHECK (processor.wetProcessor().convolution().offerWaitsForRoom());
+    refresh();
+    CHECK (manager.soundingAudition() == WaveAudition::waveOnly);
+    CHECK (panel.statusView().title == ui ("IR を切り替え中"));
+    CHECK (analysisTabNote() == ui ("聴き比べ: 低域だけ・切り替え待ちの IR の分析"));
+    CHECK (waveTabNote() == ui ("聴き比べ: 低域だけ"));
+    CHECK (analysis.createComponentSnapshot (analysis.getLocalBounds(), true, 1.0f).isValid());
+    CHECK (fixture.takeOffer() > 1);
+    refresh();
+    CHECK (manager.soundingAudition() == WaveAudition::geometricOnly);
+    CHECK (panel.statusView().title == ui ("聴き比べ: 幾何音響だけの IR が鳴っています"));
+    CHECK (waveTabNote() == ui ("聴き比べ: 幾何音響だけ"));
+    CHECK (analysisTabNote() == ui ("聴き比べ: 幾何音響だけの IR の分析"));
+
+    // No more blocks, as when the audio stops: the IR taken last has the
+    // low band, so the three can still be chosen. Each choice waits, and the
+    // note stays with the IR that sounds, however many choices there are.
+    for (const auto audition : { WaveAudition::hybrid, WaveAudition::waveOnly, WaveAudition::hybrid, WaveAudition::waveOnly, WaveAudition::hybrid })
+    {
+        panel.auditionButton (audition).setToggleState (true, juce::sendNotificationSync);
+        REQUIRE (fixture.offered());
+        refresh();
+        CHECK (manager.offeredAudition() == audition);
+        CHECK (panel.statusView().title == ui ("IR を切り替え中"));
+        CHECK (waveTabNote() == ui ("聴き比べ: 幾何音響だけ"));
+        for (const auto choice : { WaveAudition::hybrid, WaveAudition::geometricOnly, WaveAudition::waveOnly })
+            CHECK (panel.auditionButton (choice).isEnabled());
+    }
+    // Blocks again: the last choice sounds.
+    CHECK (fixture.takeOffer() >= 1);
+    refresh();
+    CHECK (manager.soundingAudition() == WaveAudition::hybrid);
+    CHECK (panel.statusView().title == ui ("低域を含む IR が鳴っています"));
+    CHECK (waveTabNote().isEmpty());
+    analysis.setLookAndFeel (nullptr);
 }
 
 TEST_CASE ("Wave panel: the analysis panel has the two tabs, and the low band's tab scrolls", "[plugin][wave][panel]")

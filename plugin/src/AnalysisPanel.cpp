@@ -2,6 +2,7 @@
 
 #include "EditorTheme.h"
 #include "PluginProcessor.h"
+#include "WaveDescription.h"
 #include "WavePanel.h"
 
 #include <algorithm>
@@ -33,48 +34,9 @@ juce::Colour bandColour (std::size_t band)
     return juce::Colour::fromHSV (0.6f - 0.6f * position, 0.65f, 0.95f, 1.0f);
 }
 
-juce::String secondsText (double seconds)
+juce::String waveformCaption()
 {
-    if (seconds < 1.0)
-        return juce::String (juce::roundToInt (seconds * 1000.0)) + " ms";
-    return juce::String (seconds, seconds < 10.0 && std::abs (seconds - std::round (seconds)) > 1e-9 ? 1 : 0) + " s";
-}
-
-void drawGrid (juce::Graphics& g, juce::Rectangle<float> area)
-{
-    g.setColour (theme::grid);
-    g.drawRect (area, 1.0f);
-}
-
-void drawTimeAxis (juce::Graphics& g, juce::Rectangle<float> area, double axisSeconds)
-{
-    if (axisSeconds <= 0.0)
-        return;
-    const auto step = niceStep (axisSeconds, 5);
-    g.setFont (uiFont (theme::smallFontHeight - 1.0f));
-    for (auto seconds = 0.0; seconds <= axisSeconds * (1.0 + 1e-9); seconds += step)
-    {
-        const auto x = timeToX (seconds, axisSeconds, area);
-        g.setColour (theme::grid);
-        g.drawVerticalLine (juce::roundToInt (x), area.getY(), area.getBottom());
-        g.setColour (theme::secondaryText);
-        g.drawText (secondsText (seconds), juce::Rectangle<float> (x - 30.0f, area.getBottom() + 1.0f, 60.0f, 13.0f),
-                    juce::Justification::centredTop);
-    }
-}
-
-void drawDecibelAxis (juce::Graphics& g, juce::Rectangle<float> area, double topDb, double rangeDb, double stepDb)
-{
-    g.setFont (uiFont (theme::smallFontHeight - 1.0f));
-    for (auto db = topDb; db >= topDb - rangeDb - 1e-9; db -= stepDb)
-    {
-        const auto y = decibelsToY (db, topDb, rangeDb, area);
-        g.setColour (theme::grid);
-        g.drawHorizontalLine (juce::roundToInt (y), area.getX(), area.getRight());
-        g.setColour (theme::secondaryText);
-        g.drawText (juce::String (juce::roundToInt (db)), juce::Rectangle<float> (area.getX() - 34.0f, y - 6.0f, 30.0f, 12.0f),
-                    juce::Justification::centredRight);
-    }
+    return ui ("Wet の IR（時刻 0 は直接音の到達。直接音は Dry 側）");
 }
 } // namespace
 
@@ -469,18 +431,35 @@ void AnalysisPanel::update()
 {
     if (currentTab == Tab::wave)
         wave->update();
-    auto latest = processor.simulation().latestAnalysis();
+    auto& simulation = processor.simulation();
+    // The audition of the IR that sounds (LF-Step 7b), beside the tabs: of
+    // the slot the audio thread took, not of the one offered last.
+    if (const auto audition = simulation.soundingAudition(); audition != soundingAudition)
+    {
+        soundingAudition = audition;
+        repaint();
+    }
+    auto latest = simulation.latestAnalysis();
     // By generation, not by the space settings: the same space makes another
     // IR at another sample rate or channel count.
-    const auto older = latest != nullptr && latest->generation != processor.simulation().offeredGeneration();
+    const auto older = latest != nullptr && latest->generation != simulation.offeredGeneration();
+    // The IR analysed is the one offered last, and the audio thread has not
+    // taken it yet.
+    const auto beforeItSounds = latest != nullptr && ! older && simulation.soundingGeneration() < latest->generation;
     if (latest != shown || older != shownForOlderSettings)
         showAnalysis (std::move (latest), older);
+    if (beforeItSounds != shownBeforeItSounds)
+    {
+        shownBeforeItSounds = beforeItSounds;
+        repaint();
+    }
 }
 
 void AnalysisPanel::showAnalysis (std::shared_ptr<const DisplayAnalysis> analysis, bool forOlderSettings)
 {
     shown = std::move (analysis);
     shownForOlderSettings = forOlderSettings;
+    shownBeforeItSounds = false;
     repaint();
 }
 
@@ -586,25 +565,41 @@ CellText AnalysisPanel::tableCell (int row, std::size_t band) const
     }
 }
 
+juce::String AnalysisPanel::captionText() const
+{
+    const auto sounding = auditionNote (soundingAudition);
+    if (currentTab == Tab::wave)
+        return sounding;
+    const auto afterSounding = [&sounding] (const juce::String& note) { return (sounding.isNotEmpty() ? sounding + ui ("・") : juce::String()) + note; };
+    if (shown != nullptr && shownForOlderSettings)
+        return afterSounding (ui ("前の設定の IR の分析"));
+    if (shown != nullptr && shownBeforeItSounds)
+        return afterSounding (ui ("切り替え待ちの IR の分析"));
+    // The IR analysed says which it is; it is the one that sounds unless the
+    // analysis is an older one or its IR waits.
+    if (const auto analysed = shown != nullptr ? analysedAuditionNote (shown->audition) : juce::String(); analysed.isNotEmpty())
+        return analysed;
+    if (sounding.isNotEmpty())
+        return sounding;
+    if (shown != nullptr && currentView == View::waveform)
+        return waveformCaption();
+    return {};
+}
+
 void AnalysisPanel::paint (juce::Graphics& g)
 {
     // The tabs stand for the title.
     drawPanel (g, getLocalBounds(), {});
+    // While the IR that sounds is not the hybrid one (the audition, LF-Step
+    // 7b), both tabs say so beside them (docs/gui-design.md 13.1).
+    if (const auto caption = captionText(); caption.isNotEmpty())
+    {
+        g.setColour (caption == waveformCaption() ? theme::secondaryText : theme::warning);
+        g.setFont (uiFont (theme::smallFontHeight));
+        g.drawFittedText (caption, captionArea, juce::Justification::centredRight, 1, 0.8f);
+    }
     if (currentTab == Tab::wave)
         return;
-
-    if (shown != nullptr && shownForOlderSettings)
-    {
-        g.setColour (theme::warning);
-        g.setFont (uiFont (theme::smallFontHeight));
-        g.drawText (ui ("前の設定の IR の分析"), captionArea, juce::Justification::centredRight);
-    }
-    else if (shown != nullptr && currentView == View::waveform)
-    {
-        g.setColour (theme::secondaryText);
-        g.setFont (uiFont (theme::smallFontHeight));
-        g.drawText (ui ("Wet の IR（時刻 0 は直接音の到達。直接音は Dry 側）"), captionArea, juce::Justification::centredRight);
-    }
 
     // The broadband values.
     if (shown == nullptr)

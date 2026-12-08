@@ -17,6 +17,15 @@ namespace spatial::plugin
 
 // ---- Axes ----
 
+// A time on an axis: "250 ms", "1.5 s", "10 s".
+[[nodiscard]] juce::String secondsText (double seconds);
+// The frame of a plot.
+void drawGrid (juce::Graphics& g, juce::Rectangle<float> area);
+// The time axis: a line and a label every niceStep (axisSeconds, 5).
+void drawTimeAxis (juce::Graphics& g, juce::Rectangle<float> area, double axisSeconds);
+// The level axis from topDb down by rangeDb, a line and a label every stepDb.
+void drawDecibelAxis (juce::Graphics& g, juce::Rectangle<float> area, double topDb, double rangeDb, double stepDb);
+
 // Time 0 at the left edge, axisSeconds at the right edge.
 [[nodiscard]] float timeToX (double seconds, double axisSeconds, juce::Rectangle<float> area) noexcept;
 // topDb at the top edge, topDb - rangeDb at the bottom edge; lower values
