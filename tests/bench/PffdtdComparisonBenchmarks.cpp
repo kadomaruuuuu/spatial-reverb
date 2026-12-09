@@ -129,7 +129,15 @@ struct RunOutput
 
 std::filesystem::path outputFolder()
 {
+#if defined(_MSC_VER)
+    // C4996 suggests _dupenv_s; the value is only read here, once.
+    #pragma warning(push)
+    #pragma warning(disable : 4996)
+#endif
     const char* text = std::getenv ("SPATIAL_PFFDTD_OUT");
+#if defined(_MSC_VER)
+    #pragma warning(pop)
+#endif
     if (text != nullptr && *text != '\0')
         return std::filesystem::path (text);
     return std::filesystem::temp_directory_path() / "spatial-pffdtd-comparison";

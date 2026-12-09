@@ -1213,4 +1213,4 @@ LF-Step 7c のマージ（2026-12-08、Pull Request #30）のあとで計画を�
 - 試聴: WAV と確かめの一覧を渡した。所有者は REAPER のリアルタイムの再生で、On と Off の切り替え、Early Level と Late Level、聴き比べ、2 つの方式での低域の左右、音場の表示、操作感、開き直したあとの書き出しを確かめ、不自然さやクリック、途切れはなかった（2026-12-09。wave-acoustics-validation.md 9.1 節）。
 - 低域の初期値（決まったことの 7）: 試聴と確認のあと、所有者は Off のままにすると決めた。Manual 200 Hz と Auto も今のままにする（2026-12-09。wave-acoustics-design.md 11 節の 9）。
 - Pull Request #31 の CI: `tsan` で、既存の低域のオフラインの待機のテスト（短い上限を使う）が 2 回続けて `stalled` で失敗した（ほかの 4 つの構成は合格）。生存通知を出さない段階（最後のステップのあとの低域 IR、IR の生成と合成）が、負荷の下で 3 秒の上限を超えたため。手元の `tsan` を 8 CPU に絞って 8 本を同時に動かすと再現した（8 本のうち 5 本で 3.04〜4.06 秒止まった。単独では 0.77 秒）。所有者の決定（2026-12-09）で、このテストだけ段階の上限を短い上限の 3 倍にした（同じ条件で、直す前は 8 本のうち 3 本が失敗し、直したあとは 16 本すべて合格した。test-strategy.md 5.1 節）。LF-Step 7b の決定（短い上限を今は変えない。6.11 節）は、ほかのテストについてそのまま。
-- Windows と macOS の確認（ラベル `windows-macos`）は、Pull Request を作り、Linux の CI が通ってから行う。
+- Windows と macOS の確認（ラベル `windows-macos`）: 1 回目は、macOS（Apple Clang。ctest 622 件、pluginval の strictness 10）は合格し、Windows（MSVC）はビルドで止まった。LF-Step 8 で足した `tests/bench/PffdtdComparisonBenchmarks.cpp` の `std::getenv` に MSVC が警告 C4996 を出し、警告をエラーにする設定で止まった。既存の計測（`WaveSpeedBenchmarks.cpp`）と同じく、その行だけ警告を止めた。
