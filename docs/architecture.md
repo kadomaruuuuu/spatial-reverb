@@ -230,6 +230,14 @@ LF-Step 7c で作ったもの、変えたもの（gui-design.md 14 節、acousti
 | `RoomViewport.{h,cpp}`、`RoomViewGeometry.h`、`PluginState.cpp`（変更） | 「音場」の層（4 つ目の層。状態の属性 `field`）、断面を描く、凡例の行 |
 | `WavePanel.{h,cpp}`、`WaveDisplay.{h,cpp}`、`PluginProcessor.h`、`PluginEditor.cpp`（変更） | 「音場の断面」の欄、表示のデータの断面、選んだ値をセッションのあいだ持つ、エディタのタイマーで再生を進める |
 
+v1.1.0 のあと、メニューとダイアログをエディタの中に出す変更で変えたもの（gui-design.md 15 節）:
+
+| ファイル | 内容 |
+|---|---|
+| `EditorTheme.{h,cpp}`（変更） | メニューとダイアログの親を決める関数（`popupParentFor`、`messageBoxFrom`）。`EditorLookAndFeel` がメニューの親をエディタにし、プルダウンのメニューを部品の下に開き、ダイアログの字と既定の字をエディタの字にする |
+| `PluginEditor.{h,cpp}`（変更） | `EditorLookAndFeel` を開いているエディタで共有し（`juce::SharedResourcePointer`）、エディタが開いているあいだは JUCE の既定にする |
+| `PresetBar.cpp`、`WavePanel.cpp`（変更） | 名前のダイアログ、確かめ、誤りの知らせ、低域 IR の上書きの確かめを、エディタの中に出す |
+
 ## 4. 依存の向き
 
 ```

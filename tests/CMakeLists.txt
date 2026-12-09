@@ -125,6 +125,7 @@ if(SPATIAL_BUILD_PLUGIN)
         plugin/ConvolutionEngineTests.cpp
         plugin/DragRequestTests.cpp
         plugin/EditorBehaviourTests.cpp
+        plugin/EditorPopupTests.cpp
         plugin/JuceConvolutionTests.cpp
         plugin/PluginProcessorTests.cpp
         plugin/PluginEditorTests.cpp

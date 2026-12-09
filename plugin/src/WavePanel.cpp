@@ -1340,13 +1340,13 @@ void WavePanel::exportChosen (std::shared_ptr<const WaveDisplay> display, const 
         return;
     }
     constexpr int overwriteResult = 1;
-    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
-                                      .withIconType (juce::MessageBoxIconType::QuestionIcon)
-                                      .withTitle (ui ("低域 IR を書き出す"))
-                                      .withMessage (ui ("「") + file.getFileName() + ui ("」はすでにあります。上書きしますか？"))
-                                      .withButton (ui ("上書き"), overwriteResult)
-                                      .withButton (ui ("キャンセル"), 0)
-                                      .withAssociatedComponent (this),
+    juce::AlertWindow::showAsync (messageBoxFrom (juce::MessageBoxOptions()
+                                                      .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                                      .withTitle (ui ("低域 IR を書き出す"))
+                                                      .withMessage (ui ("「") + file.getFileName() + ui ("」はすでにあります。上書きしますか？"))
+                                                      .withButton (ui ("上書き"), overwriteResult)
+                                                      .withButton (ui ("キャンセル"), 0),
+                                                  this),
                                   [replace = std::move (answer)] (int result) { replace (result == overwriteResult); });
 }
 

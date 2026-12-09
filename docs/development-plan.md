@@ -545,7 +545,7 @@ v1.0.0 のあとに足す機能。低い周波数を 3 次元の FDTD（時間�
 | 7 | GUI: 低域のタブ（設定、状態と理由、計算の値、中止、再計算、周波数特性、モードの一覧、低域 IR の書き出し） | マージされた（2026-12-08、Pull Request #28。所有者の決定、2026-12-07。6.10 節） |
 | 7b | GUI: 聴き比べ、低域の減衰の表示 | マージされた（2026-12-08、Pull Request #29。LF-Step 7 から分けた。所有者の決定、2026-12-08。6.11 節） |
 | 7c | GUI: 音場の断面（Wave Field） | マージされた（2026-12-08、Pull Request #30。LF-Step 7b から分けた。所有者の決定、2026-12-08。6.12 節） |
-| 8 | 品質の検証 | 実装済み、レビュー待ち（Pull Request #31。所有者の決定、2026-12-09。ブランチ `lf-step-8-quality-validation`。6.13 節） |
+| 8 | 品質の検証 | マージされた（2026-12-09、Pull Request #31。所有者の決定、2026-12-09。タグ `v1.1.0`。6.13 節） |
 
 各 LF-Step の成果物と完了の条件は wave-acoustics-design.md 13 節。LF-Step 1 の実施計画の案は同 13.1 節（承認のあと、着手の前に細かい計画を示す）。
 
@@ -1215,3 +1215,40 @@ LF-Step 7c のマージ（2026-12-08、Pull Request #30）のあとで計画を�
 - Pull Request #31 の CI: `tsan` で、既存の低域のオフラインの待機のテスト（短い上限を使う）が 2 回続けて `stalled` で失敗した（ほかの 4 つの構成は合格）。生存通知を出さない段階（最後のステップのあとの低域 IR、IR の生成と合成）が、負荷の下で 3 秒の上限を超えたため。手元の `tsan` を 8 CPU に絞って 8 本を同時に動かすと再現した（8 本のうち 5 本で 3.04〜4.06 秒止まった。単独では 0.77 秒）。所有者の決定（2026-12-09）で、このテストだけ段階の上限を短い上限の 3 倍にした（同じ条件で、直す前は 8 本のうち 3 本が失敗し、直したあとは 16 本すべて合格した。test-strategy.md 5.1 節）。LF-Step 7b の決定（短い上限を今は変えない。6.11 節）は、ほかのテストについてそのまま。
 - Windows と macOS の確認（ラベル `windows-macos`）: 1 回目（run 48227325880）は、macOS（Apple Clang。ctest 622 件、pluginval の strictness 10）は合格し、Windows（MSVC）はビルドで止まった。LF-Step 8 で足した `tests/bench/PffdtdComparisonBenchmarks.cpp` の `std::getenv` に MSVC が警告 C4996 を出し、警告をエラーにする設定で止まった。既存の計測（`WaveSpeedBenchmarks.cpp`）と同じく、その行だけ警告を止めた。
 - CI（2026-12-09、Pull Request #31）: 直したあとの run 48223579633（コミット c75d0e4）と run 48229360883（コミット 16da91d）で、Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）がすべて合格した（ctest は 411、627、628、627、628 件で、手元と同じ）。16da91d の ctest の時間は、`core-only` 44.2 秒、`release` 15.7 秒、`asan` 269.2 秒、`tsan` 574.6 秒、`rtsan` 86.5 秒。Windows と macOS の確認（run 48236894523。ラベル `windows-macos` を外して付け直した）も合格した。ctest は両方とも 622 件（Linux だけのテストを除く。LF-Step 7c と同じ数）で、Windows 164.5 秒、macOS 243.8 秒。pluginval（strictness 10）も両方で合格した。Windows のビルドには、この Pull Request で変えていないファイルの警告が 2 つ出た（`tests/support/DisplayConnection.cpp` の C4996、`tests/plugin/WavePanelTests.cpp` の C4702。エラーにはならない）。ラベル `macos-measure` の計測は、ラベルが合わないので飛ばされた（想定どおり）。
+
+## 7. そのほかの変更
+
+Step と LF-Step の計画の外で行った変更。
+
+### 7.1 メニューとダイアログをエディタの中に出す
+
+LF-Step 8 のマージ（2026-12-09、Pull Request #31）と `v1.1.0` のタグのあと、所有者の依頼で、開発機の Ableton Live 11（Wine の上で動く）で使えるように、Windows の VST3 をリポジトリの外でクロスビルドした（手順はリポジトリに入れていない）。Live でプラグインは開けたが、プリセットを選ぼうとするとメニューがぼけて、プリセットの名前が読めなかった（所有者の報告、2026-12-09）。
+
+Live と同じ Wine で Windows の Standalone を動かして再現し、原因を 2 つ見つけた（gui-design.md 15 節）。
+
+- JUCE が別のウィンドウとして出すメニューには、影を描く透明なウィンドウが添えられる。開発機のウィンドウマネージャー（Hyprland）では、この影のウィンドウがメニューの上に重なり、透明なウィンドウの下がぼかされた。
+- プリセットのメニューとダイアログは、エディタの `LookAndFeel` を使わず、JUCE の既定の字で描かれた。その字は、Wine では日本語を描かなかった。
+
+原因と、メニューとダイアログをエディタの中に出す直し方を所有者に示し、所有者が Pull Request にすることを認めた（2026-12-09）。ブランチは `plugin-popups-in-editor`。
+
+行ったこと:
+
+- メニューとダイアログを、エディタとは別のウィンドウにせず、エディタの中に子の部品として出す（`popupParentFor`、`messageBoxFrom`、`EditorLookAndFeel::getParentComponentForMenuOptions`）。名前のダイアログ、プリセットの確かめと誤りの知らせ、低域 IR の上書きの確かめは、エディタの中央に出る。
+- エディタの `LookAndFeel` を、開いているエディタで共有し、エディタが開いているあいだは JUCE の既定にする。最後のエディタを閉じると JUCE の既定に戻す。
+- ダイアログの題、説明、入力欄の字と、エディタの `LookAndFeel` の既定の字を、エディタの字にする。
+- プルダウンのメニューは、部品の下に収まるときは部品の下に開く。
+- テスト: `tests/plugin/EditorPopupTests.cpp`（5 件。test-strategy.md 5.18 節）。
+- 文書: gui-design.md（11.3、15 節）、known-limitations.md（2.22 節、5 節）、test-strategy.md 5.18 節、architecture.md 3.3 節、user-guide.md 9 節、CLAUDE.md（現在の位置、設計上の決まり）、AGENTS.md。CLAUDE.md、AGENTS.md、6 節の表の LF-Step 8 を「マージされた（2026-12-09、Pull Request #31）」に直した。
+
+示した直し方との違い:
+
+- 示した直し方では、確かめと誤りの知らせに親（エディタ）を渡すだけだった。足したテストで、ダイアログがエディタの上端より上にはみ出すと分かった。JUCE は、関連付けた部品の周りに画面の座標でダイアログを置いてから親に入れるため。エディタの中に出すときは、関連付ける部品を渡さず、エディタの中央に置くようにした（`messageBoxFrom`）。
+- エディタの `LookAndFeel` の既定の字をエディタの字にした。Wine で、確かめのダイアログのアイコンの「?」が描かれなかったため。
+
+結果:
+
+- テスト: Xvfb の上（`SPATIAL_REQUIRE_DISPLAY=1`）の ctest で、`release`（632 件、15.8 秒）、`debug`（632 件、73.9 秒）、`core-only`（411 件、43.8 秒）、`asan`（633 件、262.1 秒）、`tsan`（632 件、544.1 秒）、`rtsan`（633 件、85.0 秒）がすべて合格した。足したテストは 5 件（`core-only` には入らない）。サニタイザの報告は 0 件。変えたファイルのビルドで、警告は 0 だった。
+- pluginval（strictness 10）: release の VST3 で合格した。
+- Wine の上の Windows の Standalone で、メニューとダイアログが、エディタの中にぼけずに字まで出た（gui-design.md 15.1 節）。
+- 確かめていないこと: Ableton Live の中での表示と操作（所有者が確かめる）、Windows と macOS の確認（ラベル `windows-macos`）。
+
