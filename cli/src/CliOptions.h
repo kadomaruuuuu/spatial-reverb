@@ -97,6 +97,10 @@ struct Options
     // updates (WaveFieldBudget::maxCellUpdates); the memory limit stays
     // (LF-Step 5b). Auto then lowers the crossover for the memory only.
     bool waveOverBudget = false;
+    // --wave-threads: threads of the wave simulation
+    // (WaveImpulseResponseSettings::threadCount). The result is the same, bit
+    // for bit, on any number (LF-Step 5); only the time changes.
+    std::size_t waveThreads = 1;
     bool help = false;
     bool listMaterials = false;
     bool quiet = false;

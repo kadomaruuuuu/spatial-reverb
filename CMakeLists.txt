@@ -7,7 +7,7 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 
 project(SpatialReverb
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Physically based spatial reverb plugin"
     LANGUAGES C CXX)
 

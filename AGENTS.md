@@ -12,4 +12,4 @@
 4. 担当する部分の設計書（`docs/acoustic-model.md`、`docs/dsp-design.md`、`docs/threading-model.md`、`docs/gui-design.md`）
 5. 低域の波動音響シミュレーション（LF-Step）を担当するときは、[docs/wave-acoustics-design.md](docs/wave-acoustics-design.md) と、そこから指す 5 つの文書
 
-Step 10（品質改善とリリース準備）まで承認された（版 1.0.0）。低域の波動音響シミュレーション（FDTD）を足す計画の LF-Step 0（現状調査と基本設計）は承認された。LF-Step 1（FDTD の参照実装。1 スレッド、剛壁）はマージされた。LF-Step 2（吸音境界）は承認された。LF-Step 3（低域 IR の生成）は承認された。LF-Step 4、4b、2b、5 はマージされた。LF-Step 5b（予算、縮退、キャッシュ）を実装した（Pull Request #24）。現在の位置の詳細は CLAUDE.md の「現在の位置」にある。
+Step 10（品質改善とリリース準備）まで承認された（版 1.0.0）。低域の波動音響シミュレーション（FDTD）を足す計画の LF-Step 0（現状調査と基本設計）は承認された。LF-Step 1（FDTD の参照実装。1 スレッド、剛壁）はマージされた。LF-Step 2（吸音境界）は承認された。LF-Step 3（低域 IR の生成）は承認された。LF-Step 4、4b、2b、5、5b、6、7、7b、7c はマージされた。LF-Step 8（品質の検証。版 1.1.0）は実装した（Pull Request #31。レビュー待ち）。現在の位置の詳細は CLAUDE.md の「現在の位置」にある。

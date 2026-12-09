@@ -40,18 +40,35 @@
 # 5.8), to compare. It is in the same group as NAME and NAME-hybrid. The
 # wave simulation runs again for it.
 #
+# --crossover also takes several values separated by commas (LF-Step 8, e.g.
+# --crossover 200,auto). Every room is then rendered once for each, as
+# NAME-hybrid-VALUE (NAME-hybrid-200, NAME-hybrid-auto), all in the group of
+# NAME. With one value the name stays NAME-hybrid. --amplitude-late needs a
+# single value.
+#
+# --wave-over-budget passes spatial_cli --wave-over-budget to the crossovers
+# given in Hz, so that a room over the budget of cell updates is computed
+# anyway (as the plug-in's "compute over the budget"); auto keeps the budget
+# and lowers the crossover, as the plug-in does by default. --wave-threads N
+# runs the wave simulation on N threads (spatial_cli --wave-threads; the IR
+# is the same, bit for bit, on any number).
+#
 # The rooms are provisional: box rooms with the preset materials, chosen to
 # span small to very large and dry to live. They are not the Step 9 presets
 # and do not model any real building.
 #
-# Usage: scripts/render-listening-irs.sh [--sound FILE] [--downmix] [--playback MODE] [--crossover auto|HZ [--amplitude-late]] [spatial_cli] [output folder]
+# Usage: scripts/render-listening-irs.sh [--sound FILE] [--downmix] [--playback MODE]
+#            [--crossover auto|HZ[,auto|HZ...] [--amplitude-late] [--wave-over-budget] [--wave-threads N]]
+#            [spatial_cli] [output folder]
 set -euo pipefail
 
 sound=""
 downmix=0
 playback=()
-crossover=()
+crossovers=()
 amplitude_late=0
+over_budget=0
+wave_threads=()
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
         --sound)
@@ -67,12 +84,20 @@ while [[ "${1:-}" == --* ]]; do
             shift 2
             ;;
         --crossover)
-            crossover=(--crossover "${2:?--crossover needs auto or a frequency}")
+            IFS=, read -r -a crossovers <<< "${2:?--crossover needs auto or a frequency}"
             shift 2
             ;;
         --amplitude-late)
             amplitude_late=1
             shift
+            ;;
+        --wave-over-budget)
+            over_budget=1
+            shift
+            ;;
+        --wave-threads)
+            wave_threads=(--wave-threads "${2:?--wave-threads needs a number}")
+            shift 2
             ;;
         *)
             echo "unknown option $1" >&2
@@ -80,8 +105,18 @@ while [[ "${1:-}" == --* ]]; do
             ;;
     esac
 done
-if ((amplitude_late)) && ((${#crossover[@]} == 0)); then
-    echo "--amplitude-late needs --crossover" >&2
+for value in "${crossovers[@]}"; do
+    if [[ -z "$value" ]]; then
+        echo "--crossover has an empty value" >&2
+        exit 2
+    fi
+done
+if ((amplitude_late)) && ((${#crossovers[@]} != 1)); then
+    echo "--amplitude-late needs --crossover with one value" >&2
+    exit 2
+fi
+if { ((over_budget)) || ((${#wave_threads[@]})); } && ((${#crossovers[@]} == 0)); then
+    echo "--wave-over-budget and --wave-threads need --crossover" >&2
     exit 2
 fi
 cli="${1:-build/release/cli/spatial_cli}"
@@ -120,18 +155,38 @@ convolve() {
         -c:a pcm_f32le "$3"
 }
 
-# One room: the geometric IR, and with --crossover also the hybrid IR (and
-# with --amplitude-late the hybrid IR with the late part complementary in
-# amplitude).
+# The spatial_cli arguments of the crossover value $1, in hybrid_args, and
+# the end of the file name, in hybrid_name: hybrid with one value,
+# hybrid-VALUE with several.
+hybrid_args=()
+hybrid_name=""
+hybrid() {
+    hybrid_args=(--crossover "$1" "${wave_threads[@]}")
+    if ((over_budget)) && [[ "$1" != auto ]]; then
+        hybrid_args+=(--wave-over-budget)
+    fi
+    if ((${#crossovers[@]} == 1)); then
+        hybrid_name="hybrid"
+    else
+        hybrid_name="hybrid-$1"
+    fi
+}
+
+# One room: the geometric IR, and with --crossover also the hybrid IR for
+# each value (and with --amplitude-late the hybrid IR with the late part
+# complementary in amplitude).
 render() {
     local name="$1"
     shift
     render_one "$name" "$@"
-    if ((${#crossover[@]})); then
-        render_one "$name-hybrid" "${crossover[@]}" "$@"
-    fi
+    local value
+    for value in "${crossovers[@]}"; do
+        hybrid "$value"
+        render_one "$name-$hybrid_name" "${hybrid_args[@]}" "$@"
+    done
     if ((amplitude_late)); then
-        render_one "$name-hybrid-amplitude" "${crossover[@]}" --late-weight amplitude "$@"
+        hybrid "${crossovers[0]}"
+        render_one "$name-hybrid-amplitude" "${hybrid_args[@]}" --late-weight amplitude "$@"
     fi
 }
 
@@ -201,24 +256,30 @@ render 10-wall-1.0m-normal --room 5.0,4.0,2.5 --material plasterboard --left cur
 # reflection FIRs on their own. With --sound, each part plays the sound alone.
 studio=(--seed 1 "${playback[@]}" --room 7.0,6.0,3.2 --material wood --left absorber_panel --ceiling absorber_panel --scattering 0.3
     --source 2.0,2.0,1.5 --listener 5.0,4.2,1.5 --length 1.5)
-variants=("11-studio-live-room")
-if ((${#crossover[@]})); then variants+=("11-studio-live-room-hybrid"); fi
-if ((amplitude_late)); then variants+=("11-studio-live-room-hybrid-amplitude"); fi
-for variant in "${variants[@]}"; do
-    extra=()
-    if [[ "$variant" == *-hybrid ]]; then extra=("${crossover[@]}"); fi
-    if [[ "$variant" == *-hybrid-amplitude ]]; then extra=("${crossover[@]}" --late-weight amplitude); fi
+studio_one() {
+    local variant="$1"
+    shift
     if [[ -z "$sound" ]]; then
-        "$cli" --output "$out/$variant.wav" --split "${studio[@]}" "${extra[@]}" > "$out/$variant.txt"
+        "$cli" --output "$out/$variant.wav" --split "${studio[@]}" "$@" > "$out/$variant.txt"
         ls "$out/$variant"-{direct,early,late}.wav
-        continue
+        return
     fi
-    "$cli" --output "$out/ir/$variant.wav" --split --rate "$rate" "${studio[@]}" "${extra[@]}" > "$out/ir/$variant.txt"
+    "$cli" --output "$out/ir/$variant.wav" --split --rate "$rate" "${studio[@]}" "$@" > "$out/ir/$variant.txt"
+    local part
     for part in direct early late; do
         convolve "$work/sound.wav" "$out/ir/$variant-$part.wav" "$work/$variant-$part.wav"
         finished+=("$variant-$part")
     done
+}
+studio_one 11-studio-live-room
+for value in "${crossovers[@]}"; do
+    hybrid "$value"
+    studio_one "11-studio-live-room-$hybrid_name" "${hybrid_args[@]}"
 done
+if ((amplitude_late)); then
+    hybrid "${crossovers[0]}"
+    studio_one 11-studio-live-room-hybrid-amplitude "${hybrid_args[@]}" --late-weight amplitude
+fi
 if [[ -z "$sound" ]]; then
     exit 0
 fi
@@ -234,7 +295,7 @@ for name in "${finished[@]}"; do
 done
 {
     echo "sound: $(basename "$sound") ($rate Hz, $duration s$( ((downmix)) && echo ", mixed to mono")). Files 01-10: the room part starts at $start s."
-    echo "Gain on each file (the loudest peak of its group at -1 dBFS; NAME, NAME-hybrid and NAME-hybrid-amplitude are in one group):"
+    echo "Gain on each file (the loudest peak of its group at -1 dBFS; NAME and its hybrid versions are in one group):"
 } > "$out/gain.txt"
 for name in "${finished[@]}"; do
     gain=$(awk "BEGIN { printf \"%.2f\", -1 - ${loudest[${name%%-*}]} }")

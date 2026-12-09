@@ -544,8 +544,8 @@ v1.0.0 のあとに足す機能。低い周波数を 3 次元の FDTD（時間�
 | 6 | プラグインへの統合 | マージされた（2026-12-07、Pull Request #27。所有者の決定、2026-12-07。6.9 節） |
 | 7 | GUI: 低域のタブ（設定、状態と理由、計算の値、中止、再計算、周波数特性、モードの一覧、低域 IR の書き出し） | マージされた（2026-12-08、Pull Request #28。所有者の決定、2026-12-07。6.10 節） |
 | 7b | GUI: 聴き比べ、低域の減衰の表示 | マージされた（2026-12-08、Pull Request #29。LF-Step 7 から分けた。所有者の決定、2026-12-08。6.11 節） |
-| 7c | GUI: 音場の断面（Wave Field） | 実装済み、レビュー待ち（Pull Request #30。LF-Step 7b から分けた。所有者の決定、2026-12-08。ブランチ `lf-step-7c-wave-field`。6.12 節） |
-| 8 | 品質の検証 | 未着手 |
+| 7c | GUI: 音場の断面（Wave Field） | マージされた（2026-12-08、Pull Request #30。LF-Step 7b から分けた。所有者の決定、2026-12-08。6.12 節） |
+| 8 | 品質の検証 | 実装済み、レビュー待ち（Pull Request #31。所有者の決定、2026-12-09。ブランチ `lf-step-8-quality-validation`。6.13 節） |
 
 各 LF-Step の成果物と完了の条件は wave-acoustics-design.md 13 節。LF-Step 1 の実施計画の案は同 13.1 節（承認のあと、着手の前に細かい計画を示す）。
 
@@ -1159,3 +1159,59 @@ LF-Step 7b のマージ（2026-12-08、Pull Request #29）のあとで計画を�
 - 計測（wave-acoustics-benchmark.md 16 節。開発機、release）: 記録のメモリは出荷時の 9 部屋で 1.1〜28.0 MiB、結果は 0.3〜6.9 MiB（どれもブロックは、フレームが 1 × 1、レベルが 2 × 2）。音場を描く時間は、Stone Church の Auto で、2 回目からの中央値が 1.67〜3.05 ms、再生の 200 フレームの最大が 5.18 ms。低域のタブは、欄の分だけ高さが 1,470 px に伸び、描く時間の中央値は 12.2〜12.4 ms（LF-Step 7b は高さ 1,332 px で約 8.2 ms）。
 - 画面の写し（Xvfb、Standalone、Studio Live Room の Manual 200 Hz）: 1200 × 760 と 960 × 620 で、37.7 Hz（モード (1, 1, 0)）の節が 3 つの図で剛壁のモードの形と同じ所にあること、時間の再生で波面が広がること、疑似 3D の理由の文、凡例の折り返し、低域のタブの欄を確かめた（gui-design.md 14.3 節）。写しは Git に入れていない。
 - CI（2026-12-08、Pull Request #30、run 48034961433。コミット a6197fb）: Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）がすべて合格した（ctest は 410、626、627、626、627 件で、手元と同じ）。ジョブは約 2 時間 54 分、どのランナーにも渡らずにキューで待った。ランナーは online で空いていた。組織の Default のランナーグループで、公開のリポジトリにランナーを使わせる設定（`allows_public_repositories`）が切れていて、所有者がこれを入れたあとでジョブが始まった。同じ日の 07:06 UTC までは、同じ公開のリポジトリのジョブがこのランナーで動いていた。その理由は分かっていない（組織の監査ログは Enterprise でないと読めない）。始まってからは 1 つずつ動いて、全体で約 25 分かかった。Windows と macOS の確認（run 48069430437。CI のあとでラベル `windows-macos` を付けた）も合格した。ctest は両方とも 622 件（Linux だけのテストを除く。LF-Step 7b の 600 件から、足した 22 件だけ増えた）で、Windows 202.3 秒、macOS 258.2 秒。足したテスト 22 件の合計は 6.63 秒、5.76 秒で、いちばん長いのは両方とも、断面の記録で信号が変わらないことのテスト（3.51 秒、2.53 秒）。pluginval（strictness 10）も両方で合格した。ラベル `macos-measure` の計測は、ラベルが合わないので飛ばされた（想定どおり）。
+
+### 6.13 LF-Step 8（品質の検証）
+
+LF-Step 7c のマージ（2026-12-08、Pull Request #30）のあとで計画を示し、所有者が推す案をすべて認めた（2026-12-09）。6.10 節の最後の 2 つの問い（推定時間の出し方、品質の段階）と、wave-acoustics-design.md 11 節の 9（低域の初期値）への答えを含む。ブランチは `lf-step-8-quality-validation`。
+
+計画のときに調べて分かったこと:
+
+- `std::thread::hardware_concurrency()` は、`taskset` で CPU を 2 つに絞っても 32 を返す（開発機、glibc 2.44）。プラグインのスレッドの数（低域は `clamp(論理コア数 / 2, 1, 8)`、レイトレーシングは `clamp(論理コア数 − 2, 1, 16)`）はこの値から決めるので、`taskset` で絞るだけでは、2 CPU の機械と同じスレッドの数にならない。
+- これまでの試聴（LF-Step 4、4b）は、LF-Step 2b で壁の当てはめを変える前の音だった。2b の前後の WAV は作ったが、聞こえ方は確かめていない。プラグインの中の低域（On と Off の切り替え、Early Level と Late Level、聴き比べ）は聞いていない。
+- 低域の設定はパラメータではなく状態の項目なので、pluginval のテストの中では、プラグインは低域を一度も計算しない。
+
+決まったこと:
+
+1. 少ない CPU の計測: `taskset` で 2 CPU と 4 CPU に絞り、(a) その数の CPU の機械でプラグインが選ぶスレッドの数（計測のプログラムから指定する。製品の既定は変えない）と、(b) 既定の数のまま（コンテナなどで CPU を絞られた場合）の両方を測る。低域だけを計算し直すあいだと、部屋を変えて全部を計算し直すあいだの `processBlock`（48 kHz、512 と 128 サンプル）と、IR が届くまでの時間。(b) で `processBlock` の時間が延びたら、直すかどうかを結果と一緒に問う（直す案は、Linux で CPU の数を `sched_getaffinity` から数える形）。macOS（3 CPU）は wave-acoustics-benchmark.md 12.4 節の 1 ステップの時間を引用する。
+2. pluginval: Linux の release で strictness 10。低域の初期値を On（Manual 200 Hz）にした使い捨てのビルド（コミットしない）でも strictness 10 を動かす。
+3. 試聴の WAV: いまのビルドで、9 部屋 × 3 種類（幾何音響だけ、Manual 200 Hz、Auto）× 2 方式（スピーカー、ヘッドホン）× 所有者の 3 つの音源。3 種類は部屋ごとに同じゲイン。Manual 200 Hz で予算を超える部屋は、更新の回数の上限を外して計算する（画面の「予算を超えて計算する」と同じ音）。Auto の倍率 `m` を変えた比較の音は作らない。あわせて、所有者に REAPER で確かめてもらう一覧を渡す。
+4. 外部の実装との比較: PFFDTD（MIT ライセンス、CPU の複数スレッドで動く）で、剛壁の直方体と、周波数によらない吸音の壁の直方体を 1 つずつ比べる。モードの周波数と減衰を比べ、合否ではなく報告にする。版はコミットで固定し、専用の Python の仮想環境で動かし、CI では動かさない。動かせなければ、理由を書いて未検証に残す。
+5. 品質の段階と推定時間: LF-Step 8 では機能を足さない。推定時間は、部屋ごとの計算の速さから誤差の幅を測って書く。試聴のあとでも品質の段階が要るなら、別の Step にする。
+6. 版: 1.1.0 に上げる。マージのあとで `v1.1.0` のタグを付け、`scripts/install-local.sh` で入れ替える。状態の形式の版は 1 のまま。
+7. 低域の初期値: 試聴と計測のあとで所有者が決める。計画のときの推す案は Off のまま（Manual 200 Hz は出荷時の 4 部屋で予算を超える、計算中は論理コアの半分の数のスレッド（最大 8 本）を使う、プロジェクトを開くと低域が On のインスタンスが 1 つずつ順に計算する）。
+
+ほかに、REAPER 7.82（別の設定ファイル、空のホームフォルダ、Xvfb、囲いの中）での保存、開き直し、書き出し、Windows と macOS の確認（ラベル `windows-macos`）、最後のビルドでの再計測（`"[report][wave]"`、`"[report][wave-display]"`）、文書の仕上げ（known-limitations.md 5 節を LF-Step 8 の時点に直す、2.21 節、performance.md 27 節、wave-acoustics-validation.md 8.3 節と 9 節、user-guide.md、README）を行う。CLAUDE.md とこの節の表の LF-Step 7c を「マージされた（2026-12-08、Pull Request #30）」に直した。
+
+行ったこと:
+
+- CLI: `--wave-threads N`（低域の計算のスレッドの数。1〜256、既定 1。結果はスレッドの数によらない）。既存の CLI のテスト 3 件に確かめを足した（test-strategy.md 5.17 節）。
+- 試聴のスクリプト（`scripts/render-listening-irs.sh`）: `--crossover` にカンマで区切った複数の値を渡せるようにした（値ごとの合成を `部屋-hybrid-値` の名前で同じゲインで書く。値が 1 つなら名前は `部屋-hybrid` のまま）。`--wave-over-budget`（Hz の値の合成だけに渡す）と `--wave-threads N`（合成のすべてに渡す）を足した。偽の `spatial_cli` で呼び出しを数えるテスト（`tests/scripts/render-listening-irs-tests.sh`。ctest に 1 件、Linux だけ）を足した。
+- 計測: `"[report][wave-cpus]"`（`tests/bench/PluginBenchmarks.cpp`。少ない CPU の `processBlock`。wave-acoustics-benchmark.md 17.1 節）を足し、`"[report][wave]"` に更新の回数と速さの列を足した（17.3 節）。PFFDTD との比較のために、`"[report][pffdtd]"`（`tests/bench/PffdtdComparisonBenchmarks.cpp`）、`scripts/compare-pffdtd.py`、`scripts/pffdtd-requirements.txt` を足した（wave-acoustics-validation.md 8.3.1 節、references.md R40 と 3 節）。
+- 版を 1.1.0 にした（`CMakeLists.txt`）。プラグインと core のコードは変えていない。
+- 試聴の WAV: `~/Music/spatial-reverb/lf-step-8/` に、3 つの音源 × 2 つの方式の 6 つのフォルダ（それぞれ 45 個の WAV と、IR と計算の表）と、所有者に頼む確かめの一覧（`試聴の手順.md`）を置いた（wave-acoustics-validation.md 9.1 節）。
+- 確かめ: pluginval（strictness 10。release と、低域の初期値を On にした使い捨てのビルド）、REAPER 7.86 での保存、開き直し、書き出し（wave-acoustics-validation.md 8.3.2、8.3.3 節）。PFFDTD との比較（8.3.1 節）。
+- 文書: wave-acoustics-validation.md（8.3、9.1 節）、wave-acoustics-benchmark.md 17 節、performance.md 27 節、known-limitations.md（2.21 節、5 節を LF-Step 8 の時点に直した、2.18 節の推定時間）、wave-acoustics-design.md 6.2 節の推定時間、test-strategy.md 5.17 節、references.md（R40、3 節）、user-guide.md（版、2、3.5、8、9 節）、README、CLAUDE.md、AGENTS.md（LF-Step 5b のあとの状態が古いままだったのを直した）。
+
+計画との違い:
+
+- REAPER は 7.86 に上がっていた（計画では 7.82）。
+- この環境ではオーディオの装置を開けないので、REAPER の音声の設定を「Dummy Audio」にした。装置がないと REAPER はプラグインの `processBlock` を呼ばず、オーディオスレッドが新しい IR を受け取らないので、画面が「IR を切り替え中」のままになる。版を上げる前のビルドで一度通したときに分かり、最後のビルドではすべての操作を Dummy Audio でやり直した（wave-acoustics-validation.md 8.3.3 節）。
+- CLI に `--wave-threads` を足した。計画にはなかった。試聴の WAV の低域（予算を超える 4 部屋は 1 部屋で数分かかる）を、既定の 1 スレッドより短い時間で作るため。
+- 少ない CPU の計測は、`"[report][wave]"` に足さず、別の報告 `"[report][wave-cpus]"` にした（`taskset` の下で、この報告だけを動かすため）。既定の数のときに締め切りを超えたブロックが出たので、それが低域によるものかを分けるために、低域を Off にして部屋を変える段階（`room_off`）を足して測り直した。
+- 推定時間の誤差を出すために、`"[report][wave]"` に更新の回数と速さの列を足した。予算を超える 4 部屋の実際の時間は、プラグインは予算を超えると計算しないので、CLI（`--wave-over-budget --wave-threads 8`）で測った。
+- PFFDTD を動かすスクリプトは、PFFDTD のコミットが固定したもの（`aa319f6`）かを確かめ、違えば止まるようにした。
+
+結果:
+
+- テスト: Xvfb の上（`SPATIAL_REQUIRE_DISPLAY=1`）の ctest で、`release`（627 件、14.2 秒）、`debug`（627 件、70.2 秒）、`core-only`（411 件、43.5 秒）、`asan`（628 件、252.2 秒）、`tsan`（627 件、526.3 秒）、`rtsan`（628 件、82.2 秒）がすべて合格した。サニタイザの報告は 0 件だった。どの構成も警告 0 でビルドした（performance.md 27.2 節）。
+- pluginval（strictness 10）: release の VST3（版 1.1.0）と、低域の初期値を On にした使い捨てのビルドの両方で合格した（wave-acoustics-validation.md 8.3.2 節）。
+- REAPER 7.86: 低域の設定の保存と開き直し、開いた直後の書き出し（Manual 200 Hz と Auto。冒頭から低域が入り、2 回の書き出しはビット単位で同じ）、予算を超える Manual 200 Hz の書き出し（Off と同じ）、低域のタブと音場の表示を確かめた（8.3.3 節）。リアルタイムの音は聞いていない。
+- PFFDTD との比較: 格子に沿った箱で、剛壁ではモードの周波数の差が 6.6 × 10⁻⁸ Hz 以下。周波数によらない吸音の壁では、辺と角の吸音の面積の数え方の違いで、信号が rms で約 5 %、T30 が 6〜8 % 違った（8.3.1 節）。
+- 少ない CPU（wave-acoustics-benchmark.md 17.1 節）: その数の CPU の機械が選ぶスレッドの数では、2 CPU と 4 CPU のどの段階でも、`processBlock` が締め切りを超えたブロックはなかった。既定の数（8 と 16）のままでは、部屋を変えたときに超えたブロックが出た（2 CPU の 128 サンプルで最大 19 個、最大 13.6 ms）。低域を Off にした部屋の変更でも出て、低域だけを計算し直すあいだは出なかったので、原因はレイトレーシングの 16 本のスレッド（版 1.0.0 からある）だと考える。決まったことの 1 に従って直すかを問い、所有者は直さないと決めた（2026-12-09）。制約として known-limitations.md 2.21 節に残した。
+- 推定時間（17.3 節）: 予算を超える 4 部屋の Manual 200 Hz で、推定時間は実際の 0.42〜8.96 倍。同じ部屋の Auto のあとでは 0.44〜1.25 倍で、大きい 2 部屋では実際の約半分になった。
+- 再計測（performance.md 27.3、27.4 節）: 低域を含む IR が届くまで、Manual 200 Hz で 0.30〜1.27 秒、Auto で 0.71〜8.28 秒。低域の計算の時間は LF-Step 6 と比べて −1.1〜+21.1 %（2 回目は +0.1〜+10.1 %）。表示の時間とメモリは LF-Step 7c とほぼ同じ。オーディオの設定の前に始めた低域の計算が、15 回のうち 2 回キャッシュに入らず、`prepareToPlay` の要求が FDTD をやり直した（理由は調べていない。known-limitations.md 2.21 節）。
+- 試聴: WAV と確かめの一覧を渡した。所有者は REAPER のリアルタイムの再生で、On と Off の切り替え、Early Level と Late Level、聴き比べ、2 つの方式での低域の左右、音場の表示、操作感、開き直したあとの書き出しを確かめ、不自然さやクリック、途切れはなかった（2026-12-09。wave-acoustics-validation.md 9.1 節）。
+- 低域の初期値（決まったことの 7）: 試聴と確認のあと、所有者は Off のままにすると決めた。Manual 200 Hz と Auto も今のままにする（2026-12-09。wave-acoustics-design.md 11 節の 9）。
+- Pull Request #31 の CI: `tsan` で、既存の低域のオフラインの待機のテスト（短い上限を使う）が 2 回続けて `stalled` で失敗した（ほかの 4 つの構成は合格）。生存通知を出さない段階（最後のステップのあとの低域 IR、IR の生成と合成）が、負荷の下で 3 秒の上限を超えたため。手元の `tsan` を 8 CPU に絞って 8 本を同時に動かすと再現した（8 本のうち 5 本で 3.04〜4.06 秒止まった。単独では 0.77 秒）。所有者の決定（2026-12-09）で、このテストだけ段階の上限を短い上限の 3 倍にした（同じ条件で、直す前は 8 本のうち 3 本が失敗し、直したあとは 16 本すべて合格した。test-strategy.md 5.1 節）。LF-Step 7b の決定（短い上限を今は変えない。6.11 節）は、ほかのテストについてそのまま。
+- Windows と macOS の確認（ラベル `windows-macos`）: 1 回目（run 48227325880）は、macOS（Apple Clang。ctest 622 件、pluginval の strictness 10）は合格し、Windows（MSVC）はビルドで止まった。LF-Step 8 で足した `tests/bench/PffdtdComparisonBenchmarks.cpp` の `std::getenv` に MSVC が警告 C4996 を出し、警告をエラーにする設定で止まった。既存の計測（`WaveSpeedBenchmarks.cpp`）と同じく、その行だけ警告を止めた。
+- CI（2026-12-09、Pull Request #31）: 直したあとの run 48223579633（コミット c75d0e4）と run 48229360883（コミット 16da91d）で、Linux の 5 構成（`core-only`、`release`＋pluginval＋手元のソースの確認、`asan`、`tsan`、`rtsan`）がすべて合格した（ctest は 411、627、628、627、628 件で、手元と同じ）。16da91d の ctest の時間は、`core-only` 44.2 秒、`release` 15.7 秒、`asan` 269.2 秒、`tsan` 574.6 秒、`rtsan` 86.5 秒。Windows と macOS の確認（run 48236894523。ラベル `windows-macos` を外して付け直した）も合格した。ctest は両方とも 622 件（Linux だけのテストを除く。LF-Step 7c と同じ数）で、Windows 164.5 秒、macOS 243.8 秒。pluginval（strictness 10）も両方で合格した。Windows のビルドには、この Pull Request で変えていないファイルの警告が 2 つ出た（`tests/support/DisplayConnection.cpp` の C4996、`tests/plugin/WavePanelTests.cpp` の C4702。エラーにはならない）。ラベル `macos-measure` の計測は、ラベルが合わないので飛ばされた（想定どおり）。

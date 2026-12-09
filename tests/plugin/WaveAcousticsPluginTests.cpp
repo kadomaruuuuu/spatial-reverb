@@ -1550,10 +1550,15 @@ TEST_CASE ("Wave plugin: shutdown during a simulation ends at its next step", "[
 
 TEST_CASE ("Offline wait: a long low-frequency simulation, and the wait for its turn, are waited for", "[plugin][wave][offline]")
 {
-    // Both instances have the short stage limit; each simulation's steps go
-    // on for twice that limit, beating at every step.
+    // Both instances have a short stage limit; each simulation's steps go on
+    // for twice that limit, beating at every step. The limit is three times
+    // the short one: it also holds the stages that do not beat (the low
+    // band's IR after the last step, the IR and the combination), which took
+    // up to 4.1 s with ThreadSanitizer on a loaded machine (8 copies on 8
+    // CPUs), against 0.8 s alone (LF-Step 8).
     const auto gate = std::make_shared<WaveSimulationGate>();
-    const auto slowFor = 2 * spatial::test::stageLimit;
+    const auto longerStageLimit = 3 * spatial::test::stageLimit;
+    const auto slowFor = 2 * longerStageLimit;
     const auto slow = [slowFor] {
         auto start = std::make_shared<std::optional<Clock::time_point>>();
         return [start, slowFor] (double fraction) {
@@ -1565,7 +1570,7 @@ TEST_CASE ("Offline wait: a long low-frequency simulation, and the wait for its 
     };
     const auto options = [&] {
         auto result = testOptions();
-        result.timeouts.stage = spatial::test::stageLimit;
+        result.timeouts.stage = longerStageLimit;
         result.timeouts.convolverPreparation = spatial::test::convolverLimit;
         result.waveGate = gate;
         result.waveProgressHook = slow();
