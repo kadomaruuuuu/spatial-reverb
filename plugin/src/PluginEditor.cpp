@@ -16,6 +16,9 @@ constexpr int stripHeight = 146;
 constexpr int gap = 8;
 // The line below the room view (the version).
 constexpr int versionHeight = 22;
+// The editors that are open (all on the message thread). JUCE's default look
+// is theirs while one is.
+int openEditors = 0;
 } // namespace
 
 SpatialReverbEditor::SpatialReverbEditor (SpatialReverbProcessor& owner)
@@ -27,7 +30,12 @@ SpatialReverbEditor::SpatialReverbEditor (SpatialReverbProcessor& owner)
       analysisPanel (owner),
       strip (owner.parameterState())
 {
-    setLookAndFeel (&lookAndFeel);
+    setLookAndFeel (&lookAndFeel.get());
+    // JUCE makes the menus and dialogs with the default look before they
+    // join the editor (their text is measured then), and finds a menu's
+    // parent through it (EditorLookAndFeel::getParentComponentForMenuOptions).
+    juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel.get());
+    ++openEditors;
     // paint fills the whole editor with an opaque colour. Saying so lets JUCE
     // skip what lies behind it, and is required on Windows for a window with
     // a native title bar (the window tests put the editor in one).
@@ -79,6 +87,8 @@ SpatialReverbEditor::~SpatialReverbEditor()
 {
     stopTimer();
     setLookAndFeel (nullptr);
+    if (--openEditors == 0)
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
 }
 
 void SpatialReverbEditor::timerCallback()

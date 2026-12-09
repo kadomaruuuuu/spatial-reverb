@@ -1,5 +1,7 @@
 #include "EditorTheme.h"
 
+#include <juce_audio_processors/juce_audio_processors.h>
+
 #include <cmath>
 
 namespace spatial::plugin
@@ -38,6 +40,20 @@ juce::Font withEditorTypeface (juce::Font font)
     return font.withPointHeight (font.getHeightInPoints());
 }
 
+juce::Component* popupParentFor (juce::Component& from)
+{
+    if (auto* editor = dynamic_cast<juce::AudioProcessorEditor*> (&from))
+        return editor;
+    return from.findParentComponentOfClass<juce::AudioProcessorEditor>();
+}
+
+juce::MessageBoxOptions messageBoxFrom (juce::MessageBoxOptions options, juce::Component* owner)
+{
+    if (auto* parent = owner != nullptr ? popupParentFor (*owner) : nullptr)
+        return options.withParentComponent (parent);
+    return options.withAssociatedComponent (owner);
+}
+
 namespace
 {
 // As LookAndFeel_V2 lays out a tooltip, with the editor's font.
@@ -58,6 +74,12 @@ EditorLookAndFeel::EditorLookAndFeel()
 {
     setColourScheme ({ theme::background, theme::panel, theme::field, theme::panelBorder, theme::primaryText, theme::accent,
                        theme::primaryText, theme::accent, theme::primaryText });
+    // JUCE's own text in JUCE's default font (the "?" of a message box's
+    // icon) in the editor's font while this look is JUCE's default (JUCE
+    // looks a font up through the default look). Under Wine, JUCE's default
+    // font on Windows drew no "?".
+    if (editorTypefaceName().isNotEmpty())
+        setDefaultSansSerifTypefaceName (editorTypefaceName());
 
     setColour (juce::ResizableWindow::backgroundColourId, theme::background);
     setColour (juce::Label::textColourId, theme::primaryText);
@@ -120,6 +142,29 @@ void EditorLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
     g.drawLine ({ centre, tip }, 2.0f);
 }
 
+juce::Component* EditorLookAndFeel::getParentComponentForMenuOptions (const juce::PopupMenu::Options& options)
+{
+    if (auto* parent = options.getParentComponent())
+        return parent;
+    if (auto* target = options.getTargetComponent())
+        return popupParentFor (*target);
+    return nullptr;
+}
+
+juce::PopupMenu::Options EditorLookAndFeel::getOptionsForComboBoxPopupMenu (juce::ComboBox& box, juce::Label& label)
+{
+    auto options = LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label);
+    if (auto* parent = popupParentFor (box))
+    {
+        const auto spaceBelow = parent->getHeight() - parent->getLocalArea (&box, box.getLocalBounds()).getBottom();
+        // One row more than the items, for separators and the menu's border.
+        const auto menuHeight = (box.getNumItems() + 1) * label.getHeight();
+        if (menuHeight <= spaceBelow)
+            return options.withItemThatMustBeVisible (0); // No item lined up with the box.
+    }
+    return options;
+}
+
 juce::Font EditorLookAndFeel::getLabelFont (juce::Label& label)
 {
     return withEditorTypeface (label.getFont());
@@ -138,6 +183,21 @@ juce::Font EditorLookAndFeel::getTextButtonFont (juce::TextButton&, int buttonHe
 juce::Font EditorLookAndFeel::getPopupMenuFont()
 {
     return uiFont (theme::bodyFontHeight + 1.0f);
+}
+
+juce::Font EditorLookAndFeel::getAlertWindowTitleFont()
+{
+    return uiFont (theme::headingFontHeight + 2.0f, juce::Font::bold);
+}
+
+juce::Font EditorLookAndFeel::getAlertWindowMessageFont()
+{
+    return uiFont (theme::bodyFontHeight + 1.0f);
+}
+
+juce::Font EditorLookAndFeel::getAlertWindowFont()
+{
+    return uiFont (theme::bodyFontHeight);
 }
 
 juce::Rectangle<int> EditorLookAndFeel::getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea)

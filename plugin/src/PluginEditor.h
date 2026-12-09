@@ -51,8 +51,11 @@ private:
     void timerCallback() override;
 
     SpatialReverbProcessor& reverb;
-    // Declared first, so it outlives the components that use it.
-    EditorLookAndFeel lookAndFeel;
+    // Declared first, so it outlives the components that use it. Shared by
+    // the open editors, and JUCE's default look while one is open, so that
+    // the menus and dialogs JUCE makes take it too (SpatialReverbEditor's
+    // constructor).
+    juce::SharedResourcePointer<EditorLookAndFeel> lookAndFeel;
     juce::TooltipWindow tooltipWindow { this, 500 };
     HeaderBar headerBar;
     SpacePanel spacePanel;

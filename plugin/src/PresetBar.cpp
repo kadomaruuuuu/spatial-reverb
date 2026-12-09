@@ -16,7 +16,7 @@ namespace
 constexpr int cancelResult = 0;
 constexpr int acceptResult = 1;
 
-// JUCE's dialogs, over the editor.
+// JUCE's dialogs, inside the editor (messageBoxFrom).
 PresetBar::Dialogs juceDialogs (juce::Component& owner)
 {
     PresetBar::Dialogs dialogs;
@@ -39,6 +39,13 @@ PresetBar::Dialogs juceDialogs (juce::Component& owner)
         }
         window->addButton (ui ("保存"), acceptResult, juce::KeyPress (juce::KeyPress::returnKey));
         window->addButton (ui ("キャンセル"), cancelResult, juce::KeyPress (juce::KeyPress::escapeKey));
+        // Inside the editor, centred in it, as messageBoxFrom puts JUCE's
+        // message boxes.
+        if (auto* parent = safeOwner != nullptr ? popupParentFor (*safeOwner) : nullptr)
+        {
+            parent->addAndMakeVisible (*window);
+            window->setCentrePosition (parent->getLocalBounds().getCentre());
+        }
         auto* shown = window.release();
         shown->enterModalState (true, juce::ModalCallbackFunction::create ([shown, answer = std::move (onAnswer)] (int result) {
                                     if (result == acceptResult)
@@ -49,22 +56,22 @@ PresetBar::Dialogs juceDialogs (juce::Component& owner)
                                 true);
     };
     dialogs.confirm = [safeOwner] (const juce::String& question, const juce::String& action, std::function<void (bool)> onAnswer) {
-        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
-                                          .withIconType (juce::MessageBoxIconType::QuestionIcon)
-                                          .withTitle (ui ("プリセット"))
-                                          .withMessage (question)
-                                          .withButton (action, acceptResult)
-                                          .withButton (ui ("キャンセル"), cancelResult)
-                                          .withAssociatedComponent (safeOwner.getComponent()),
+        juce::AlertWindow::showAsync (messageBoxFrom (juce::MessageBoxOptions()
+                                                          .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                                          .withTitle (ui ("プリセット"))
+                                                          .withMessage (question)
+                                                          .withButton (action, acceptResult)
+                                                          .withButton (ui ("キャンセル"), cancelResult),
+                                                      safeOwner.getComponent()),
                                       [answer = std::move (onAnswer)] (int result) { answer (result == acceptResult); });
     };
     dialogs.showError = [safeOwner] (const juce::String& message) {
-        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
-                                          .withIconType (juce::MessageBoxIconType::WarningIcon)
-                                          .withTitle (ui ("プリセット"))
-                                          .withMessage (message)
-                                          .withButton ("OK", acceptResult)
-                                          .withAssociatedComponent (safeOwner.getComponent()),
+        juce::AlertWindow::showAsync (messageBoxFrom (juce::MessageBoxOptions()
+                                                          .withIconType (juce::MessageBoxIconType::WarningIcon)
+                                                          .withTitle (ui ("プリセット"))
+                                                          .withMessage (message)
+                                                          .withButton ("OK", acceptResult),
+                                                      safeOwner.getComponent()),
                                       // A callback, though it does nothing: without one, JUCE
                                       // shows the box in a modal loop where modal loops are
                                       // permitted (the tests' build), and the caller waits.

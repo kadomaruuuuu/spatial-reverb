@@ -554,6 +554,20 @@ LF-Step 8（品質の検証）で足した道具のテスト。CLI のテスト�
 | CLI の `--wave-threads`（`tests/cli/CliOptionsTests.cpp` の既存の 3 件に足した） | 既定が 1 で、低域の設定（`makeWaveSettings`）のスレッドの数も 1。`--wave-threads 6` で 6 になり、低域の設定にも渡る。0、257（`FdtdParallelSolver::maxThreadCount` を超える）、−1、2.5 は受け付けない |
 | 試聴のスクリプトの `--crossover` の複数の値（`tests/scripts/render-listening-irs-tests.sh`。Linux だけ。ctest の名前は「scripts: render-listening-irs.sh renders a hybrid IR for each crossover ...」） | 引数を記録して出力のファイルを作るだけの偽の `spatial_cli` を渡して、呼び出しを数える（ffmpeg を使わないよう `--sound` なし）。オプションなしで 13 回、値が 1 つで 26 回（名前は `部屋-hybrid` のままで、新しいオプションを渡さない）、`--crossover 200,auto --wave-over-budget --wave-threads 4` で 39 回（`部屋-hybrid-200` には `--wave-over-budget` と `--wave-threads 4` を、`部屋-hybrid-auto` には `--wave-threads 4` だけを渡し、Studio Live Room を分けたファイルもできる）。`--crossover auto --amplitude-late --wave-threads 2` で 39 回。空の値、値が 2 つでの `--amplitude-late`、`--crossover` のない `--wave-over-budget` と `--wave-threads` は、終了コード 2 で 1 回も呼ばない。直す前のスクリプトでは 55 か所が失敗した |
 
+### 5.18 メニューとダイアログをエディタの中に出す変更で入れたテスト
+
+v1.1.0 のあとの変更（gui-design.md 15 節）。`tests/plugin/EditorPopupTests.cpp`（新規。5 件）。
+
+| 確かめること | 方法 |
+|---|---|
+| JUCE の既定の `LookAndFeel` | エディタを開くと、既定がエディタのものになる。2 つ目のエディタは同じものを共有する。1 つ目を閉じても既定のままで、最後のエディタを閉じると、既定はエディタのものでなくなる |
+| メニューとダイアログの親 | `getParentComponentForMenuOptions` が、対象の部品（プリセットのボタン、空間エディタ、エディタそのもの）のあるエディタを返す。呼ぶ側が決めた親はそのまま返し、エディタの外の部品のときと対象がないときは返さない。`messageBoxFrom` は、エディタの中では親をエディタにして関連付ける部品を渡さず、エディタの外では関連付ける部品だけを渡す |
+| プルダウンのメニューの位置 | 最小の大きさのエディタで、品質のプルダウンは選んである項目を部品に重ねない（JUCE の値 0）。エディタの下端に置いた 5 項目のプルダウンと、エディタの外のプルダウンは、選んである項目を重ねる |
+| ダイアログの字 | 題、説明、入力欄の字がエディタの字で、本文の大きさ以上、題は太字。日本語の字のあるフォントが見つかる環境では、エディタの `LookAndFeel` が JUCE の既定の字（太字）をそのフォントにする |
+| 実際に出したメニューとダイアログ（`[gui]`。Xvfb の窓。`DISPLAY` がなければスキップ） | プリセットのメニュー、品質のメニュー（部品より下に出る）、空間エディタの面のクリックの材質のメニュー、名前のダイアログ、確かめ、誤りの知らせが、エディタの子として出て、デスクトップのウィンドウが増えず、エディタの中に収まる。ダイアログのボタンの幅が、エディタの字で測った字の幅以上 |
+
+直しの一部を外したビルド（エディタの `LookAndFeel` を既定にしない、`messageBoxFrom` が親を渡さない、プルダウンの置き方を JUCE のままにする）で、5 件のうち 4 件（23 か所）が失敗することを確かめた。確かめとエラーのダイアログがエディタの外にはみ出す問題（gui-design.md 15 節）は、このテストで見つけた。既存の名前のダイアログのテスト（`PresetEditorTests.cpp`）は、ダイアログがエディタの中に入っても変えずに通る。
+
 ## 6. パフォーマンステスト
 
 計測する項目と条件は performance.md。サンプルレート 44.1 / 48 / 96 kHz、ブロックサイズ 32 / 64 / 128 / 256 / 512 / 1024 の全組み合わせで、`processBlock` の平均、p99、最大を記録する。IR 切り替え中（2 スロット動作）も測る。

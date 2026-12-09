@@ -55,10 +55,33 @@ inline constexpr float tooltipFontHeight = 13.0f;
 // sized in points.
 [[nodiscard]] juce::Font withEditorTypeface (juce::Font font);
 
+// The component that the editor's menus and dialogs are shown in: the
+// plugin editor that `from` is in, so that they are children of the editor
+// and not windows of their own (they take the editor's look and font, and
+// no separate window or its drop shadow reaches the window manager). Null if
+// `from` is in no editor; JUCE then opens a window of its own.
+[[nodiscard]] juce::Component* popupParentFor (juce::Component& from);
+
+// The options of a message box shown inside the editor that `owner` is in,
+// centred in it (popupParentFor), or, in no editor, in a window of its own
+// around `owner`. A box inside the editor gets no associated component:
+// JUCE centres a box around that component in screen coordinates before the
+// box joins its parent, which put the boxes above the editor's top.
+[[nodiscard]] juce::MessageBoxOptions messageBoxFrom (juce::MessageBoxOptions options, juce::Component* owner);
+
 class EditorLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
     EditorLookAndFeel();
+
+    // Menus that use this look (combo boxes, and the editor's own menus)
+    // open inside the editor (popupParentFor).
+    juce::Component* getParentComponentForMenuOptions (const juce::PopupMenu::Options& options) override;
+    // A combo box's menu that fits below the box opens there. JUCE lines the
+    // ticked item up with the box, and inside the editor a menu cannot reach
+    // above the editor's top, so a box near the top (the quality) had the
+    // items above the ticked one scrolled out of sight.
+    juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox& box, juce::Label& label) override;
 
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider& slider) override;
@@ -66,6 +89,9 @@ public:
     juce::Font getComboBoxFont (juce::ComboBox& box) override;
     juce::Font getTextButtonFont (juce::TextButton& button, int buttonHeight) override;
     juce::Font getPopupMenuFont() override;
+    juce::Font getAlertWindowTitleFont() override;
+    juce::Font getAlertWindowMessageFont() override;
+    juce::Font getAlertWindowFont() override;
     juce::Rectangle<int> getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea) override;
     void drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height) override;
 };
