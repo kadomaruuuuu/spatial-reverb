@@ -1,6 +1,7 @@
 #include "CliOptions.h"
 
 #include <spatial/AcousticMaterial.h>
+#include <spatial/FdtdParallelSolver.h>
 #include <spatial/IrTimeFrame.h>
 #include <spatial/Medium.h>
 
@@ -210,6 +211,12 @@ ParseResult parseArguments (std::span<const std::string_view> arguments)
             if (! parseInteger (value, options.threads))
                 return badValue();
         }
+        else if (name == "--wave-threads")
+        {
+            if (! parseInteger (value, options.waveThreads) || options.waveThreads < 1
+                || options.waveThreads > FdtdParallelSolver::maxThreadCount)
+                return badValue();
+        }
         else if (name == "--output" || name == "-o")
         {
             options.output = std::filesystem::path (std::string (value));
@@ -384,15 +391,17 @@ Low frequencies (wave simulation, docs/wave-acoustics-design.md)
   --wave-ir FILE.wav       also write the low-frequency IR of the FDTD
                            simulation (direct sound removed, as it is, not
                            combined; channels, length and rate as above).
-                           It runs on one thread; the work grows with the
-                           room's volume times the 4th power of the band's
-                           upper edge (docs/performance.md 18).
+                           It runs on --wave-threads threads; the work
+                           grows with the room's volume times the 4th power
+                           of the band's upper edge (docs/performance.md 18).
   --wave-max-frequency HZ  upper edge of its band (default 2 times the
                            crossover with --crossover, otherwise 400; at most
                            half of the sample rate; at least 1.782 times the
                            crossover)
   --wave-points-per-wavelength N
                            grid points per wavelength at that edge (default 8)
+  --wave-threads N         threads of the FDTD simulation, 1..256 (default 1;
+                           the result is the same on any number)
   --wave-over-budget       compute the low-frequency IR even when it needs
                            more than 3e10 cell updates (the budget;
                            docs/wave-acoustics-design.md 6.2). The memory
@@ -493,6 +502,7 @@ WaveImpulseResponseSettings makeWaveSettings (const Options& options, std::optio
     settings.pointsPerWavelength = options.wavePointsPerWavelength;
     settings.sampleRateHz = options.sampleRateHz;
     settings.lengthSeconds = options.lengthSeconds;
+    settings.threadCount = options.waveThreads;
     if (options.waveOverBudget)
         settings.budget.maxCellUpdates = WaveFieldBudget::unlimited().maxCellUpdates;
     return settings;

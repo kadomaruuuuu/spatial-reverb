@@ -71,6 +71,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/install-local-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/install-local.sh")
 endif()
 
+# Tests of scripts/render-listening-irs.sh with a made-up spatial_cli (bash,
+# without ffmpeg: the script runs without --sound). Linux only, like the
+# script's other users.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME "scripts: render-listening-irs.sh renders a hybrid IR for each crossover and passes the budget and thread options"
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/render-listening-irs-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/render-listening-irs.sh")
+endif()
+
 # Benchmarks of spatial_core and the HRTF preparation (docs/performance.md).
 # Built with the tests, but not run by ctest: run
 # build/<preset>/tests/spatial_core_bench by hand, preferably in the release
@@ -78,6 +86,7 @@ endif()
 add_executable(spatial_core_bench
     bench/CoreBenchmarks.cpp
     bench/HybridBenchmarks.cpp
+    bench/PffdtdComparisonBenchmarks.cpp
     bench/WaveBudgetBenchmarks.cpp
     bench/WaveSpeedBenchmarks.cpp
     bench/WaveThreadBenchmarks.cpp)

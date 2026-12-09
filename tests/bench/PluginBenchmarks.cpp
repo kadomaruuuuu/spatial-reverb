@@ -19,6 +19,7 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "PresetManager.h"
+#include "RayTracingPool.h"
 #include "RoomViewport.h"
 #include "SpaceState.h"
 #include "WaveDisplay.h"
@@ -53,6 +54,7 @@
 #include <vector>
 
 #include <malloc.h>
+#include <sched.h>
 #include <sys/resource.h>
 
 namespace
@@ -1147,12 +1149,27 @@ void printReport (const char* label, const SimulationManager& simulation, const 
     else
         std::cout << "off - - - - - - - -";
     std::cout << ' ' << std::setprecision (1) << gaps.simulationMs << ' ' << std::setprecision (3) << gaps.simulationGapAtFraction << ' '
-              << std::setprecision (1) << gaps.waitingMs << std::endl;
+              << std::setprecision (1) << gaps.waitingMs;
+    // The cell updates of the estimate and the speed the screen keeps for
+    // the estimated time of a request over the budget (LF-Step 8): the
+    // updates over the time of the simulation stage, as SimulationManager
+    // records it (WaveSimulationGate::recordSpeed), when it computed.
+    if (report && report->estimate)
+    {
+        std::cout << ' ' << std::setprecision (0) << static_cast<double> (report->estimate->cellUpdates) << ' ';
+        if (report->outcome == spatial::WaveAcousticsOutcome::combined && ! report->fromCache && timings.waveSimulationSeconds > 0.0)
+            std::cout << std::setprecision (3) << static_cast<double> (report->estimate->cellUpdates) / timings.waveSimulationSeconds / 1.0e9;
+        else
+            std::cout << '-';
+    }
+    else
+        std::cout << " - -";
+    std::cout << std::endl;
 }
 
 const char* const reportColumns
     = "total_ms ray_tracing_ms wave_wait_ms wave_ms ir_ms convolver_ms outcome requested_hz crossover_hz lowered_steps f_max_hz from_cache threads cells "
-      "estimate_mib max_beat_gap_simulation_ms gap_at_fraction max_beat_gap_waiting_ms";
+      "estimate_mib max_beat_gap_simulation_ms gap_at_fraction max_beat_gap_waiting_ms cell_updates speed_g_updates_per_s";
 
 } // namespace
 
@@ -1268,6 +1285,141 @@ TEST_CASE ("processBlock during a low-frequency simulation", "[report][wave]")
         REQUIRE (waitForOffer (processor->simulation()));
         std::cout << idle << " -\n"
                   << simulating << ' ' << std::setprecision (1) << processor->simulation().lastTimings().waveSimulationSeconds * 1000.0 << std::endl;
+    }
+}
+
+// 3b. processBlock with few CPUs (LF-Step 8, docs/wave-acoustics-benchmark.md
+// 17): run the program under taskset (e.g. taskset -c 0,2 for 2 CPUs).
+// std::thread::hardware_concurrency() does not follow the affinity mask on
+// Linux (32 on the development machine under taskset), so the plug-in's
+// default thread counts stay those of the whole machine. Two sets of thread
+// counts per block size: "machine", the counts the plug-in picks on a
+// machine with as many CPUs as the mask holds (the low band clamp(n/2, 1, 8),
+// the ray tracing pool clamp(n - 2, 1, 16), at least 1), passed through
+// SimulationManager::Options; and "default", the counts it picks here. Room
+// 03 at 48 kHz with blocks of 512 and 128 samples, paced like an audio
+// callback on a thread of normal priority (a DAW's audio thread usually has a
+// real-time priority, which this does not give). Phases: idle (3 s of
+// blocks with the IR without the low band), wave (from the request of the
+// low band at Manual 200 Hz until its IR is offered) and room (from moving
+// the listener 0.5 m, which traces the room and simulates the low band
+// again, until the IR is offered) and room_off (moving the listener another
+// 0.5 m with the low band off: the ray tracing and the IR alone, as in
+// 1.0.0). late is how long after its planned start
+// a block began; missed counts the blocks that ended after their planned
+// start plus one block's duration.
+namespace
+{
+
+std::size_t affinityCpuCount()
+{
+    cpu_set_t set;
+    CPU_ZERO (&set);
+    if (sched_getaffinity (0, sizeof set, &set) != 0)
+        return std::thread::hardware_concurrency();
+    return static_cast<std::size_t> (CPU_COUNT (&set));
+}
+
+} // namespace
+
+TEST_CASE ("processBlock with few CPUs", "[report][wave-cpus]")
+{
+    const auto cpus = affinityCpuCount();
+    std::cout << "CPUs in the affinity mask: " << cpus << ", std::thread::hardware_concurrency(): " << std::thread::hardware_concurrency() << '\n'
+              << "counts wave_threads tracing_threads block phase blocks mean_us p50_us p99_us max_us max_%_of_block late_p99_us late_max_us "
+                 "missed process_cpu_% total_ms ray_tracing_ms wave_ms outcome\n";
+    constexpr double rateHz = 48000.0;
+    struct Counts
+    {
+        const char* name;
+        std::size_t wave;
+        unsigned tracing;
+    };
+    const Counts machine { "machine", std::clamp<std::size_t> (cpus / 2, 1, 8),
+                           static_cast<unsigned> (std::clamp<std::size_t> (cpus > 2 ? cpus - 2 : 1, 1, 16)) };
+    const Counts defaults { "default", SimulationManager::defaultWaveThreadCount(), spatial::plugin::RayTracingPool::defaultThreadCount() };
+    const auto base = spatial::plugin::defaultSimulationSettings();
+    const auto wave = withWave (base, spatial::CrossoverMode::manual, 200.0);
+    auto moved = wave;
+    moved.scene.listener.positionM.x -= 0.5;
+    // Without the low band, at a third position (so the room is traced again).
+    auto movedOff = base;
+    movedOff.scene.listener.positionM.x -= 1.0;
+    for (const auto& counts : { machine, defaults })
+    {
+        for (const int blockSize : { 512, 128 })
+        {
+            SimulationManager::Options options;
+            options.waveThreadCount = counts.wave;
+            options.pool = std::make_shared<spatial::plugin::RayTracingPool> (counts.tracing);
+            auto processor = makeReadyProcessorWith (options, base, rateHz, blockSize);
+            REQUIRE (processor->lastWaitResult() == SimulationManager::WaitResult::ready);
+            auto& simulation = processor->simulation();
+
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            juce::MidiBuffer midi;
+            std::mt19937 random (5);
+            std::uniform_real_distribution<float> noise (-0.5f, 0.5f);
+            const auto blockDuration = std::chrono::duration_cast<Clock::duration> (std::chrono::duration<double> (blockSize / rateHz));
+            const auto run = [&] (const char* phase, const std::function<bool()>& goOn) {
+                std::vector<double> timesUs;
+                std::vector<double> lateUs;
+                std::size_t missed = 0;
+                const auto cpuStart = processCpuSeconds();
+                const auto wallStart = Clock::now();
+                auto planned = Clock::now();
+                const auto end = wallStart + std::chrono::seconds (120);
+                while (goOn() && Clock::now() < end)
+                {
+                    for (int channel = 0; channel < 2; ++channel)
+                        for (int sample = 0; sample < blockSize; ++sample)
+                            buffer.setSample (channel, sample, noise (random));
+                    const auto start = Clock::now();
+                    processor->processBlock (buffer, midi);
+                    const auto finish = Clock::now();
+                    timesUs.push_back (std::chrono::duration<double, std::micro> (finish - start).count());
+                    lateUs.push_back (std::max (0.0, std::chrono::duration<double, std::micro> (start - planned).count()));
+                    if (finish - planned > blockDuration)
+                        ++missed;
+                    planned += blockDuration;
+                    std::this_thread::sleep_until (planned);
+                }
+                const auto wallSeconds = std::chrono::duration<double> (Clock::now() - wallStart).count();
+                const auto cpu = 100.0 * (processCpuSeconds() - cpuStart) / wallSeconds;
+                REQUIRE (! timesUs.empty());
+                const auto blocks = timesUs.size();
+                const auto d = summarise (std::move (timesUs));
+                const auto late = summarise (std::move (lateUs));
+                const auto blockUs = 1.0e6 * blockSize / rateHz;
+                std::cout << std::fixed << std::setprecision (1) << counts.name << ' ' << counts.wave << ' ' << counts.tracing << ' ' << blockSize << ' '
+                          << phase << ' ' << blocks << ' ' << d.meanUs << ' ' << d.p50Us << ' ' << d.p99Us << ' ' << d.maxUs << ' '
+                          << 100.0 * d.maxUs / blockUs << ' ' << late.p99Us << ' ' << late.maxUs << ' ' << missed << ' ' << cpu;
+            };
+            const auto notOffered = [&] { return simulation.completedGeneration() != simulation.latestRequestedGeneration(); };
+            const auto printTimings = [&] {
+                const auto timings = simulation.lastTimings();
+                const auto report = simulation.offeredWaveReport();
+                std::cout << ' ' << timings.totalSeconds * 1000.0 << ' ' << timings.rayTracingSeconds * 1000.0 << ' '
+                          << timings.waveSimulationSeconds * 1000.0 << ' ' << (report ? outcomeName (report->outcome) : "off") << std::endl;
+            };
+
+            const auto idleBlocks = static_cast<int> (3.0 * rateHz / blockSize);
+            auto counted = 0;
+            run ("idle", [&] { return ++counted <= idleBlocks; });
+            std::cout << " - - - -" << std::endl;
+            simulation.setSettings (wave);
+            run ("wave", notOffered);
+            REQUIRE (waitForOffer (simulation));
+            printTimings();
+            simulation.setSettings (moved);
+            run ("room", notOffered);
+            REQUIRE (waitForOffer (simulation));
+            printTimings();
+            simulation.setSettings (movedOff);
+            run ("room_off", notOffered);
+            REQUIRE (waitForOffer (simulation));
+            printTimings();
+        }
     }
 }
 

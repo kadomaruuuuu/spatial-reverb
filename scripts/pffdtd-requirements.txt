@@ -1,0 +1,14 @@
+# Packages of scripts/compare-pffdtd.py (the comparison with PFFDTD,
+# LF-Step 8). Not used by the build or the tests.
+# Python 3.9 (3.9.25 was used). PFFDTD (commit aa319f6, 2021) uses np.float,
+# which numpy 1.24 removed, and its voxelizer stopped with "BufferError:
+# cannot close exported pointers exist" under Python 3.10.22 with
+# numpy 1.23.5; these versions of 2021-2022 run it.
+h5py==3.6.0
+llvmlite==0.38.1
+memory-profiler==0.61.0
+numba==0.55.2
+numpy==1.21.6
+psutil==6.1.1
+scipy==1.7.3
+tqdm==4.67.1

@@ -253,8 +253,9 @@ void printWaveReport (const spatial::cli::Options& options, const spatial::WaveI
 {
     const auto& grid = wave.grid;
     const auto& reference = wave.referenceGrid;
-    std::printf ("wave IR     band %.1f Hz (high-pass, -3 dB) .. %.1f Hz flat .. %.1f Hz, %.1f points per wavelength at the top, built in %.3f s (one thread)\n",
-                 wave.band.lowerHz, wave.band.flatUpperHz, wave.band.upperHz, options.wavePointsPerWavelength, seconds);
+    std::printf ("wave IR     band %.1f Hz (high-pass, -3 dB) .. %.1f Hz flat .. %.1f Hz, %.1f points per wavelength at the top, built in %.3f s (%zu thread%s)\n",
+                 wave.band.lowerHz, wave.band.flatUpperHz, wave.band.upperHz, options.wavePointsPerWavelength, seconds, options.waveThreads,
+                 options.waveThreads == 1 ? "" : "s");
     std::printf ("            grid %zu x %zu x %zu cells of %.4f x %.4f x %.4f m (%zu cells, %.2f MB), internal rate %.1f Hz\n", grid.cellCounts[0],
                  grid.cellCounts[1], grid.cellCounts[2], grid.spacingM[0], grid.spacingM[1], grid.spacingM[2], grid.cellCount,
                  static_cast<double> (grid.memoryBytes) / 1e6, wave.internalSampleRateHz);

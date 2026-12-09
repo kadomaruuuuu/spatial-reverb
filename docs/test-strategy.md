@@ -543,6 +543,15 @@ Step 10 で足したテストは 7 件（PR #12 のレビューで足した 1 �
 | タブの欄 | 周波数の一覧の項目が表示の周波数と同じ文で、最初が選ばれる。選ぶとプロセッサーの値が変わり、説明の文の幅が替わる。「時間」で一覧が消え、再生のボタンとスライダー（0〜199）が出る。スライダーでフレームが変わる。再生で 1 回に 1 フレーム進み、最後のあとは 0 に戻る。止めると進まない。周波数は進まない。エディタのタイマーで進む。断面のない表示では選ぶものがなく、文が「音場はありません」 |
 | 状態 | 「音場」の層が属性 `field` で保存され、読み込むと戻る。選んだ値（種類、周波数、再生、フレーム）は状態のバイト列を変えず、読み込んだ側は初期値。属性のない前の状態では、ほかの層は保存どおりで、音場は Off |
 
+### 5.17 LF-Step 8 で入れたテスト
+
+LF-Step 8（品質の検証）で足した道具のテスト。CLI のテストは既存の 3 件に確かめを足し、スクリプトのテストを 1 件足した。
+
+| 確かめること | 方法 |
+|---|---|
+| CLI の `--wave-threads`（`tests/cli/CliOptionsTests.cpp` の既存の 3 件に足した） | 既定が 1 で、低域の設定（`makeWaveSettings`）のスレッドの数も 1。`--wave-threads 6` で 6 になり、低域の設定にも渡る。0、257（`FdtdParallelSolver::maxThreadCount` を超える）、−1、2.5 は受け付けない |
+| 試聴のスクリプトの `--crossover` の複数の値（`tests/scripts/render-listening-irs-tests.sh`。Linux だけ。ctest の名前は「scripts: render-listening-irs.sh renders a hybrid IR for each crossover ...」） | 引数を記録して出力のファイルを作るだけの偽の `spatial_cli` を渡して、呼び出しを数える（ffmpeg を使わないよう `--sound` なし）。オプションなしで 13 回、値が 1 つで 26 回（名前は `部屋-hybrid` のままで、新しいオプションを渡さない）、`--crossover 200,auto --wave-over-budget --wave-threads 4` で 39 回（`部屋-hybrid-200` には `--wave-over-budget` と `--wave-threads 4` を、`部屋-hybrid-auto` には `--wave-threads 4` だけを渡し、Studio Live Room を分けたファイルもできる）。`--crossover auto --amplitude-late --wave-threads 2` で 39 回。空の値、値が 2 つでの `--amplitude-late`、`--crossover` のない `--wave-over-budget` と `--wave-threads` は、終了コード 2 で 1 回も呼ばない。直す前のスクリプトでは 55 か所が失敗した |
+
 ## 6. パフォーマンステスト
 
 計測する項目と条件は performance.md。サンプルレート 44.1 / 48 / 96 kHz、ブロックサイズ 32 / 64 / 128 / 256 / 512 / 1024 の全組み合わせで、`processBlock` の平均、p99、最大を記録する。IR 切り替え中（2 スロット動作）も測る。
